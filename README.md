@@ -81,6 +81,8 @@ License: MIT License
 
 Кнопка GitHub Pages завантажує поточну гілку `GITHUB_PAGES_BRANCH` з репозиторію `GITHUB_URL` у тимчасовий клон. Застосунок публікує лише `index.html`. EXE можна запускати з будь-якого каталогу. Для публікації потрібні Git у PATH, ім’я та email автора комітів, а також збережені облікові дані з правом запису в цільову гілку. `GITHUB_PAGE_URL` відкриває готовий сайт.
 
+У MovieList2 вихідний код зберігається в `main`, а GitHub Pages публікує вітрину з кореня `gh-pages`. Явно задайте `GITHUB_PAGES_BRANCH=gh-pages` у `.env` поруч із готовим EXE та перезапустіть програму. У версії 3.0.2 за відсутності параметра застосунок використовує `main`.
+
 Якщо вітрина вже актуальна, синхронізація завершується без коміту й push. Якщо під час публікації хтось оновив гілку, застосунок повторює спробу зі свіжого клону, щонайбільше тричі загалом. Причину відмови показує повідомлення про завершення. Очищену діагностику Git можна знайти в `logs/app.jsonl` за подією `git_command_failed`.
 
 ### ⚡ Production-Grade архітектура
@@ -232,7 +234,7 @@ LOG_LEVEL=info               # debug для детальної діагност�
 # GitHub Pages (опційно)
 GITHUB_URL=https://github.com/owner/repo  # Репозиторій для публікації
 GITHUB_PAGE_URL=https://owner.github.io/repo  # Адреса готової вітрини
-GITHUB_PAGES_BRANCH=main       # Гілка для публікації (default: main)
+GITHUB_PAGES_BRANCH=gh-pages   # Джерело публікації MovieList2
 EXCLUDE_FOLDERS=downloads,temp # Папки для ігнорування при скануванні
 ```
 
