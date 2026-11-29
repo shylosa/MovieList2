@@ -5,7 +5,7 @@ import { createFolderTables } from './folder-tables.js';
 import { createConfigEditor } from './config-editor.js';
 import { bindAboutDialog } from './about-dialog.js';
 
-import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, SearchTMDBCandidates, ConfirmTMDBCandidate, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig } from '../wailsjs/go/main/App.js';
+import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, SearchTMDBCandidates, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig } from '../wailsjs/go/main/App.js';
 import { Quit, WindowMinimise, WindowToggleMaximise, EventsOn } from '../wailsjs/runtime/runtime.js';
 import logoUrl from './assets/images/appicon.png';
 import noPosterUrl from './assets/images/no-poster.jpg';
@@ -97,7 +97,7 @@ document.querySelector('#app').innerHTML = `
             <div class="movie-view-body">
                 <div class="movie-view-art"><img id="movie-poster" alt="" /></div>
                 <div class="movie-view-info">
-                    <div id="movie-status" class="movie-status"></div>
+                    <div class="movie-status-row"><div id="movie-status" class="movie-status"></div><button id="movie-quick-confirm" class="movie-confirm" type="button" hidden>✓ Підтвердити</button></div>
                     <h1 id="movie-title"></h1>
                     <p id="movie-original-title" class="movie-original-title" hidden></p>
                     <div id="movie-facts" class="movie-facts"></div>
@@ -538,6 +538,34 @@ let libraryFilter = 'all';
 
 function needsReview(movie) { return !movie.tmdb_id || movie.needs_review; }
 
+// Швидке підтвердження поточної TMDB identity: один клік — без TMDB/AI запитів.
+const confirmingReviewFilenames = new Set();
+
+async function confirmMovieIdentity(movie, button) {
+    if (confirmingReviewFilenames.has(movie.filename)) return;
+    confirmingReviewFilenames.add(movie.filename);
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = '…';
+    try {
+        const updated = await ConfirmMovieReview(movie.filename, movie.tmdb_id, movie.media_type);
+        allMovies = allMovies.map(item => item.filename === movie.filename
+            ? { ...updated, file_label: item.file_label, file_path: item.file_path }
+            : item);
+        renderLibrary();
+        renderFilteredMovies(true);
+        if (editorActiveFilename === movie.filename) renderEditorInspector();
+        if (document.getElementById('panel-movie').classList.contains('active') && activeMovieFilename === movie.filename) renderMovieView(allMovies.find(item => item.filename === movie.filename));
+        await loadStats();
+    } catch (error) {
+        button.disabled = false;
+        button.textContent = label;
+        alert(`Не вдалося підтвердити запис: ${error}`);
+    } finally {
+        confirmingReviewFilenames.delete(movie.filename);
+    }
+}
+
 function safePosterURL(value) {
     try {
         const url = new URL(value);
@@ -583,6 +611,14 @@ function renderMovieView(movie) {
     status.textContent = reviewRequired ? 'Потребує перевірки' : '';
     status.hidden = !reviewRequired;
     status.classList.toggle('needs-review', reviewRequired);
+    const quickConfirm = document.getElementById('movie-quick-confirm');
+    const canQuickConfirm = movie.tmdb_id > 0 && movie.needs_review;
+    quickConfirm.hidden = !canQuickConfirm;
+    if (canQuickConfirm) {
+        quickConfirm.disabled = confirmingReviewFilenames.has(movie.filename);
+        quickConfirm.title = 'Підтвердити поточний запис TMDB без повторного пошуку';
+        quickConfirm.onclick = () => confirmMovieIdentity(movie, quickConfirm);
+    }
     const facts = document.getElementById('movie-facts');
     facts.replaceChildren();
     const items = [
@@ -704,6 +740,20 @@ function renderLibrary() {
             badge.className = 'library-review-badge';
             badge.textContent = 'Перевірити';
             art.appendChild(badge);
+            if (movie.tmdb_id > 0 && movie.needs_review) {
+                const confirm = document.createElement('button');
+                confirm.type = 'button';
+                confirm.className = 'library-confirm';
+                confirm.textContent = 'Підтвердити';
+                const cardTitle = movie.title_ua || movie.title_en || movie.file_label || movie.filename;
+                confirm.title = 'Підтвердити поточний запис TMDB без повторного пошуку';
+                confirm.setAttribute('aria-label', `Підтвердити запис: ${cardTitle}`);
+                confirm.onclick = event => {
+                    event.stopPropagation();
+                    confirmMovieIdentity(movie, confirm);
+                };
+                card.appendChild(confirm);
+            }
         }
         const title = document.createElement('strong');
         title.textContent = movie.title_ua || movie.title_en || movie.file_label || 'Невідомий запис';
@@ -1026,6 +1076,15 @@ function renderEditorInspector() {
     const status = editorStatus(movie);
     const meta = editorElement('div', 'inspector-meta');
     meta.appendChild(editorElement('span', `inspector-status status-${status.kind}`, `${status.icon} ${status.label}`));
+    if (movie.tmdb_id > 0 && movie.needs_review) {
+        const confirmButton = editorElement('button', 'inspector-confirm', '✓ Підтвердити');
+        confirmButton.type = 'button';
+        confirmButton.title = 'Підтвердити поточний запис TMDB без повторного пошуку';
+        confirmButton.setAttribute('aria-label', `Підтвердити запис: ${movie.title_ua || movie.title_en || movie.file_label || movie.filename}`);
+        confirmButton.disabled = !!repairingFilename || confirmingReviewFilenames.has(movie.filename);
+        confirmButton.onclick = () => confirmMovieIdentity(movie, confirmButton);
+        meta.appendChild(confirmButton);
+    }
     meta.appendChild(editorElement('span', '', movie.year || 'Рік невідомий'));
     if (movie.media_type === 'tv') meta.appendChild(editorElement('span', '', 'TV'));
     const tmdbURL = candidateTMDBURL(movie);
