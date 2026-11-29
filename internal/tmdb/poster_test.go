@@ -21,15 +21,20 @@ func TestDownloadPosterAtomicSuccessAndCacheHit(t *testing.T) {
 	}))
 	defer server.Close()
 
-	postersDir := t.TempDir()
-	client := NewClient(&config.Config{PostersDir: postersDir})
+	baseDir := t.TempDir()
+	postersDir := filepath.Join(baseDir, "cache", "posters")
+	cfg := &config.Config{BaseDir: baseDir, PostersDir: postersDir}
+	client := NewClient(cfg)
 	defer client.Close()
 
 	path, err := client.DownloadPoster(context.Background(), server.URL, "movie")
 	if err != nil {
 		t.Fatalf("DownloadPoster() error = %v", err)
 	}
-	data, err := os.ReadFile(path)
+	if want := filepath.Join("cache", "posters", "movie.jpg"); path != want {
+		t.Fatalf("poster reference = %q, want %q", path, want)
+	}
+	data, err := os.ReadFile(filepath.Join(postersDir, "movie.jpg"))
 	if err != nil {
 		t.Fatal(err)
 	}

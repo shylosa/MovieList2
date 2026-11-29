@@ -19,8 +19,13 @@ import (
 var assets embed.FS
 
 func main() {
+	baseDir, err := config.BaseDir()
+	if err != nil {
+		slog.Error("base_dir_failed", slog.Any("error", err))
+		os.Exit(1)
+	}
 	// Ініціалізуємо логування при старті
-	utils.InitLogger()
+	utils.InitLogger(config.LogsDir(baseDir))
 	defer utils.CloseLogger()
 
 	// 2. 🛡️ ГЛОБАЛЬНИЙ ПЕРЕХОПЛЮВАЧ КРАХІВ (ПАНІК)
@@ -35,11 +40,16 @@ func main() {
 		}
 	}()
 
+	cfg, err := config.Load(baseDir)
+	if err != nil {
+		slog.Error("config_load_failed", slog.Any("error", err))
+		os.Exit(1)
+	}
 	app := NewApp()
-	app.cfg = config.Load()
+	app.cfg = cfg
 	utils.SetLogLevel(app.cfg.LogLevel)
 
-	err := wails.Run(&options.App{
+	err = wails.Run(&options.App{
 		Title:     "MovieList " + version.Current,
 		Width:     1100,
 		Height:    650,

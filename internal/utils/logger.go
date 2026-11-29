@@ -37,14 +37,7 @@ var (
 )
 
 // InitLogger ініціалізує структуроване логування (slog) з виводом у консоль та файл.
-func InitLogger() {
-	// Визначаємо базовий каталог відносно .exe, як це робить config.Load().
-	// Це гарантує коректний шлях незалежно від CWD (подвійний клік, ярлик тощо).
-	logsDir := "logs"
-	if exePath, err := os.Executable(); err == nil {
-		logsDir = filepath.Join(filepath.Dir(exePath), "logs")
-	}
-
+func InitLogger(logsDir string) {
 	if err := os.MkdirAll(logsDir, 0755); err != nil {
 		slog.Error("failed_to_create_logs_dir", slog.Any("error", err))
 	}

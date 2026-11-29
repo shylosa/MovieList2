@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 
 // Config зберігає всі налаштування програми
 type Config struct {
+	BaseDir            string
 	EnvPath            string
 	LogLevel           string
 	GithubName         string
@@ -35,29 +38,72 @@ type Config struct {
 	GitHubPagesBranch  string
 }
 
-// Load зчитує .env та заповнює структуру Config
-func Load() *Config {
-	envPath, _ := filepath.Abs(".env")
-	// 1. Отримуємо точний шлях до нашого .exe файлу
+func ExecutableDir() (string, error) {
 	exePath, err := os.Executable()
-	if err == nil {
-		exeDir := filepath.Dir(exePath)
-		// Шукаємо .env поруч з .exe
-		candidate := filepath.Join(exeDir, ".env")
+	if err != nil {
+		return "", fmt.Errorf("find executable: %w", err)
+	}
+	if !filepath.IsAbs(exePath) {
+		return "", errors.New("executable path is not absolute")
+	}
+	return filepath.Dir(exePath), nil
+}
 
-		// Спробуємо завантажити його звідти
-		if err := godotenv.Load(candidate); err != nil {
-			// Якщо не вийшло (наприклад, при wails dev), пробуємо стандартний fallback
-			_ = godotenv.Load(".env")
-			if _, err := os.Stat(envPath); os.IsNotExist(err) {
-				envPath = candidate
-			}
-		} else {
-			envPath = candidate
-			slog.Info("env_loaded", slog.String("path", envPath))
+// BaseDir визначає базову директорію внутрішніх файлів програми.
+// Dev-збірка Wails розміщує EXE у <проєкт>/build/bin і запускається з CWD
+// кореня проєкту, тому в dev-режимі базою є CWD (папка розробки).
+// Для звичайного запуску базою є каталог EXE, CWD ігнорується.
+func BaseDir() (string, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("find executable: %w", err)
+	}
+	if !filepath.IsAbs(exePath) {
+		return "", errors.New("executable path is not absolute")
+	}
+	return baseDirForExe(exePath), nil
+}
+
+func baseDirForExe(exePath string) string {
+	exeDir := filepath.Dir(exePath)
+	if isDevBuildDir(exeDir) {
+		if cwd, err := os.Getwd(); err == nil && filepath.IsAbs(cwd) {
+			slog.Info("dev_base_dir_from_cwd", slog.String("exe_dir", exeDir), slog.String("base_dir", cwd))
+			return cwd
 		}
-	} else {
-		_ = godotenv.Load(".env")
+	}
+	return exeDir
+}
+
+// isDevBuildDir reports whether dir is the Wails build output directory
+// (<project>/build/bin), куди wails dev і wails build кладуть бінарник.
+func isDevBuildDir(dir string) bool {
+	return filepath.Base(dir) == "bin" && filepath.Base(filepath.Dir(dir)) == "build"
+}
+
+// Load зчитує .env та заповнює структуру Config
+func Load(baseDir string) (*Config, error) {
+	if !filepath.IsAbs(baseDir) {
+		return nil, errors.New("executable directory is not absolute")
+	}
+	envPath := filepath.Join(baseDir, ".env")
+	if err := godotenv.Load(envPath); err == nil {
+		slog.Info("env_loaded", slog.String("path", envPath))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("cannot read or parse .env beside the executable")
+	}
+
+	dbPath, err := internalPath(baseDir, "DB_PATH", "movies.db")
+	if err != nil {
+		return nil, err
+	}
+	htmlPath, err := internalPath(baseDir, "HTML_PATH", "local_index.html")
+	if err != nil {
+		return nil, err
+	}
+	postersDir, err := internalPath(baseDir, "POSTERS_DIR", "posters")
+	if err != nil {
+		return nil, err
 	}
 
 	// Парсимо список виключень
@@ -86,6 +132,7 @@ func Load() *Config {
 		groqKey = os.Getenv("GROK_API_KEY")
 	}
 	return &Config{
+		BaseDir:            baseDir,
 		EnvPath:            envPath,
 		LogLevel:           getEnvOrDefault("LOG_LEVEL", "info"),
 		GithubName:         getEnvOrDefault("GITHUB_NAME", "shylosa"),
@@ -96,9 +143,9 @@ func Load() *Config {
 		GeminiAPIKey:       os.Getenv("GEMINI_API_KEY"),
 		GeminiModels:       modelsList,
 		TMDBAPIKey:         getEnvOrDefault("TMDB_API_KEY", ""),
-		DBPath:             getEnvOrDefault("DB_PATH", "movies.db"),
-		HTMLPath:           getEnvOrDefault("HTML_PATH", "local_index.html"),
-		PostersDir:         getEnvOrDefault("POSTERS_DIR", "posters"),
+		DBPath:             dbPath,
+		HTMLPath:           htmlPath,
+		PostersDir:         postersDir,
 		GoogleSheetURL:     getEnvOrDefault("GOOGLE_SHEET_URL", ""),
 		SheetWorksheetName: getEnvOrDefault("GOOGLE_SHEET_WORKSHEET_NAME", "base"),
 		GrokAPIKey:         os.Getenv("GROK_API_KEY"),
@@ -106,7 +153,7 @@ func Load() *Config {
 		GroqAPIKey:         groqKey,
 		GroqModel:          getEnvOrDefault("GROQ_MODEL", "openai/gpt-oss-120b"),
 		GitHubPagesBranch:  getEnvOrDefault("GITHUB_PAGES_BRANCH", "main"),
-	}
+	}, nil
 }
 
 // getEnvOrDefault дістає значення або повертає передане дефолтне

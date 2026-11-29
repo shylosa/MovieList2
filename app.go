@@ -107,20 +107,20 @@ func (a *App) getDiskFiles(ctx context.Context) ([]string, error) {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	if a.cfg == nil {
-		a.cfg = config.Load()
-	}
 	slog.Info("app_started", slog.String("version", version.Current))
 
+	if _, err := os.Stat(a.cfg.DBPath); errors.Is(err, os.ErrNotExist) {
+		slog.Info("db_initializing", slog.String("path", a.cfg.DBPath))
+	}
 	var err error
 	a.db, err = storage.New(a.cfg.DBPath)
 	if err != nil {
-		slog.Error("db_critical_error", slog.Any("error", err))
+		slog.Error("db_critical_error", slog.String("path", a.cfg.DBPath), slog.Any("error", err))
 		os.Exit(1)
 	}
 	// 🔴 ХІРУРГІЧНЕ ВТРУЧАННЯ: Перевіряємо та логуємо помилку ініціалізації
 	if err := a.db.InitSchema(ctx); err != nil {
-		slog.Error("db_schema_init_error", slog.Any("error", err))
+		slog.Error("db_schema_init_error", slog.String("path", a.cfg.DBPath), slog.Any("error", err))
 		os.Exit(1)
 	}
 	a.restoreMediaFolder(ctx)
@@ -259,7 +259,9 @@ func (a *App) GetAppVersion() string {
 func (a *App) DeleteMovie(filename string) error {
 	m, err := a.db.GetMovieByFilename(a.ctx, filename)
 	if err == nil && m != nil && m.LocalPosterPath != "" {
-		_ = os.Remove(m.LocalPosterPath)
+		if path := a.cfg.ResolvePosterPath(m.LocalPosterPath); path != "" {
+			_ = os.Remove(path)
+		}
 	}
 	if err = a.db.DeleteMovieByFilename(a.ctx, filename); err != nil {
 		a.logFront(fmt.Sprintf("❌ Помилка видалення %s: %v", filename, err))
@@ -281,11 +283,7 @@ func (a *App) OpenURL(url string) {
 }
 
 func (a *App) OpenLogs() {
-	path, err := filepath.Abs("logs")
-	if err != nil {
-		slog.Warn("logs_abs_path_failed", slog.Any("error", err))
-		path = "logs"
-	}
+	path := config.LogsDir(a.cfg.BaseDir)
 	if err := os.MkdirAll(path, 0755); err != nil {
 		slog.Warn("logs_dir_create_failed", slog.Any("error", err))
 	}
@@ -379,12 +377,7 @@ func (a *App) OpenShowcase() {
 		a.logFront(fmt.Sprintf("❌ Помилка генерації вітрини: %v", err))
 		return
 	}
-	path, err := filepath.Abs(a.cfg.HTMLPath)
-	if err != nil {
-		slog.Warn("showcase_abs_path_failed", slog.Any("error", err))
-		path = a.cfg.HTMLPath
-	}
-	a.openInExplorer(path)
+	a.openInExplorer(a.cfg.HTMLPath)
 	a.logFront("✅ Вітрину відкрито!")
 }
 
@@ -839,7 +832,7 @@ func (a *App) backfillMissingRatings(ctx context.Context) error {
 
 func (a *App) cleanOrphanPostersAfterSuccess(ctx context.Context) {
 	utils.LoggerWithTrace(ctx).Info("poster_cleanup_started")
-	checked, deleted, err := a.db.CleanOrphanPosters(ctx, a.cfg.PostersDir)
+	checked, deleted, err := a.db.CleanOrphanPosters(ctx, a.cfg)
 	if err != nil {
 		utils.LoggerWithTrace(ctx).Warn("poster_cleanup_failed", slog.Any("error", err))
 		return

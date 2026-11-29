@@ -18,22 +18,22 @@ var configEnvKeys = []string{
 func TestLoadGroqSettingsAndLegacyKeyCompatibility(t *testing.T) {
 	clearConfigEnv(t)
 	t.Setenv("GROK_API_KEY", "gsk_legacy")
-	if cfg := Load(); cfg.GroqAPIKey != "gsk_legacy" || cfg.GroqModel != "openai/gpt-oss-120b" {
+	if cfg := mustLoad(t); cfg.GroqAPIKey != "gsk_legacy" || cfg.GroqModel != "openai/gpt-oss-120b" {
 		t.Fatal("Groq legacy key compatibility failed")
 	}
 	t.Setenv("GROQ_API_KEY", "gsk_current")
 	t.Setenv("GROQ_MODEL", "openai/gpt-oss-20b")
-	if cfg := Load(); cfg.GroqAPIKey != "gsk_current" || cfg.GroqModel != "openai/gpt-oss-20b" {
+	if cfg := mustLoad(t); cfg.GroqAPIKey != "gsk_current" || cfg.GroqModel != "openai/gpt-oss-20b" {
 		t.Fatal("Groq settings not applied")
 	}
 	t.Setenv("GROQ_API_KEY", "")
 	t.Setenv("GROK_API_KEY", "xai-real")
-	if cfg := Load(); cfg.GroqAPIKey != "" {
+	if cfg := mustLoad(t); cfg.GroqAPIKey != "" {
 		t.Fatal("xAI credential must not be used for Groq")
 	}
 }
 
-func TestLoadUsesFallbackEnvAsEditorPath(t *testing.T) {
+func TestLoadUsesExecutableEnvAsEditorPath(t *testing.T) {
 	clearConfigEnv(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -41,9 +41,27 @@ func TestLoadUsesFallbackEnvAsEditorPath(t *testing.T) {
 	if err := os.WriteFile(path, []byte("# config for editor\nGROK_MODEL=test-model\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := Load().EnvPath; got != path {
-		t.Fatalf("editor path = %q; want %q", got, path)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
+	want := filepath.Join(filepath.Dir(exe), ".env")
+	if got := mustLoad(t).EnvPath; got != want {
+		t.Fatalf("editor path = %q; want %q", got, want)
+	}
+}
+
+func mustLoad(t *testing.T) *Config {
+	t.Helper()
+	baseDir, err := ExecutableDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(baseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 func clearConfigEnv(t *testing.T) {
@@ -55,11 +73,13 @@ func clearConfigEnv(t *testing.T) {
 
 func TestLoadDefaults(t *testing.T) {
 	clearConfigEnv(t)
-	cfg := Load()
+	cfg := mustLoad(t)
 	if cfg.LogLevel != "info" {
 		t.Fatalf("default LogLevel = %q; want info", cfg.LogLevel)
 	}
-	if cfg.DBPath != "movies.db" || cfg.HTMLPath != "local_index.html" || cfg.PostersDir != "posters" {
+	if cfg.DBPath != filepath.Join(cfg.BaseDir, "movies.db") ||
+		cfg.HTMLPath != filepath.Join(cfg.BaseDir, "local_index.html") ||
+		cfg.PostersDir != filepath.Join(cfg.BaseDir, "posters") {
 		t.Fatalf("unexpected path defaults: %+v", cfg)
 	}
 	if cfg.SheetWorksheetName != "base" || cfg.GrokModel != "grok-3-mini" || cfg.GitHubPagesBranch != "main" {
@@ -80,7 +100,7 @@ func TestLoadEnvironmentOverrides(t *testing.T) {
 	t.Setenv("GROK_API_KEY", "test-grok")
 	t.Setenv("GITHUB_PAGES_BRANCH", "pages")
 	t.Setenv("LOG_LEVEL", "debug")
-	cfg := Load()
+	cfg := mustLoad(t)
 	if cfg.LogLevel != "debug" {
 		t.Fatalf("LogLevel override = %q; want debug", cfg.LogLevel)
 	}
@@ -92,5 +112,41 @@ func TestLoadEnvironmentOverrides(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cfg.GeminiModels, []string{"model-a", "model-b"}) {
 		t.Fatalf("GeminiModels = %v", cfg.GeminiModels)
+	}
+}
+
+func TestBaseDirDevBuildUsesProjectCWD(t *testing.T) {
+	project := t.TempDir()
+	t.Chdir(project)
+	exe := filepath.Join(project, "build", "bin", "movielist-app-dev.exe")
+	if got := baseDirForExe(exe); got != project {
+		t.Fatalf("dev base dir = %q; want project CWD %q", got, project)
+	}
+}
+
+func TestBaseDirInstalledExecutableIgnoresCWD(t *testing.T) {
+	install := t.TempDir()
+	foreign := t.TempDir()
+	t.Chdir(foreign)
+	for _, exe := range []string{
+		filepath.Join(install, "movielist-app.exe"),
+		filepath.Join(install, "build", "movielist-app.exe"),
+		filepath.Join(install, "bin", "movielist-app.exe"),
+	} {
+		if got := baseDirForExe(exe); got != filepath.Dir(exe) {
+			t.Fatalf("base dir for %q = %q; want executable directory %q", exe, got, filepath.Dir(exe))
+		}
+	}
+}
+
+func TestLoadRejectsInternalPathsOutsideInstallation(t *testing.T) {
+	clearConfigEnv(t)
+	for _, key := range []string{"DB_PATH", "HTML_PATH", "POSTERS_DIR"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, filepath.Join("..", "elsewhere"))
+			if _, err := Load(t.TempDir()); err == nil {
+				t.Fatalf("%s escaped the installation directory", key)
+			}
+		})
 	}
 }

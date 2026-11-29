@@ -31,7 +31,7 @@ func TestGeneratePosterSourcesAndStableIDs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "index.html")
-			if err := Generate(&config.Config{HTMLPath: path}, []storage.Movie{movie}, tc.mobile); err != nil {
+			if err := Generate(&config.Config{BaseDir: filepath.Dir(path), HTMLPath: path}, []storage.Movie{movie}, tc.mobile); err != nil {
 				t.Fatal(err)
 			}
 			content, err := os.ReadFile(path)

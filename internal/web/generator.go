@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html/template"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -30,12 +31,15 @@ func Generate(cfg *config.Config, movies []storage.Movie, isMobile bool) error {
 	displayMovies := make([]storage.Movie, len(movies))
 	for i, m := range movies {
 		var posterSrc string
-		if isMobile && m.PosterURL != "" {
-			posterSrc = m.PosterURL
-		} else if m.LocalPosterPath != "" {
+		if isMobile {
 			posterSrc = m.LocalPosterPath
-			if !isMobile {
-				posterSrc = filepath.ToSlash(posterSrc)
+			if m.PosterURL != "" {
+				posterSrc = m.PosterURL
+			}
+		} else if path := cfg.ResolvePosterPath(m.LocalPosterPath); path != "" {
+			if rel, err := filepath.Rel(filepath.Dir(cfg.HTMLPath), path); err == nil {
+				link := url.URL{Path: filepath.ToSlash(rel)}
+				posterSrc = link.EscapedPath()
 			}
 		}
 		m.LocalPosterPath = posterSrc
@@ -69,21 +73,10 @@ func Generate(cfg *config.Config, movies []storage.Movie, isMobile bool) error {
 		Movies:         displayMovies, // Відправляємо виправлені дані
 		GridIcon:       template.HTML(gridIconSVG),
 		ListIcon:       template.HTML(listIconSVG),
-		FaviconBase64:  appIconBase64(isMobile),
+		FaviconBase64:  base64.StdEncoding.EncodeToString(build.AppIcon),
 	}
 
 	return tmpl.Execute(f, data)
-}
-
-func appIconBase64(mobile bool) string {
-	if mobile {
-		return base64.StdEncoding.EncodeToString(build.AppIcon)
-	}
-	icon, err := os.ReadFile(filepath.Join("build", "appicon.png"))
-	if err != nil {
-		return ""
-	}
-	return base64.StdEncoding.EncodeToString(icon)
 }
 
 const htmlLayout = `<!DOCTYPE html>

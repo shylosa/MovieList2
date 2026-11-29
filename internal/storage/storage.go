@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"movielist-app/internal/config"
 	"movielist-app/internal/utils"
 
 	_ "modernc.org/sqlite"
@@ -119,8 +121,8 @@ func New(dbPath string) (*DB, error) {
 	// "file:" URI form when a plain path is provided.
 	connStr := dbPath
 	if !strings.HasPrefix(connStr, "file:") {
-		// Normalize path separators for URI form
-		connStr = "file:" + filepath.ToSlash(connStr) + "?_busy_timeout=5000&_journal_mode=WAL"
+		path := url.URL{Path: filepath.ToSlash(connStr)}
+		connStr = "file:" + path.EscapedPath() + "?_busy_timeout=5000&_journal_mode=WAL"
 	} else {
 		// If already a file: URI, append params if missing
 		if !strings.Contains(connStr, "_busy_timeout=") {
@@ -593,7 +595,7 @@ func (db *DB) CleanMissingMovies(ctx context.Context, actualFiles []string) (int
 	return len(toDelete), nil
 }
 
-func (db *DB) CleanOrphanPosters(ctx context.Context, postersDir string) (int, int, error) {
+func (db *DB) CleanOrphanPosters(ctx context.Context, cfg *config.Config) (int, int, error) {
 	rows, err := db.db.QueryContext(ctx, "SELECT local_poster_path, filename FROM movies")
 	if err != nil {
 		return 0, 0, err
@@ -603,22 +605,18 @@ func (db *DB) CleanOrphanPosters(ctx context.Context, postersDir string) (int, i
 	for rows.Next() {
 		var dbPath, filename string
 		if err := rows.Scan(&dbPath, &filename); err == nil {
-			if dbPath != "" {
-				// safe to ignore: non-absolute paths still compare consistently as cleaned fallbacks.
-				abs, _ := filepath.Abs(dbPath)
-				allValid[abs] = true
+			if path := cfg.ResolvePosterPath(dbPath); path != "" {
+				allValid[path] = true
 			}
 			ext := filepath.Ext(filename)
 			stem := filename[:len(filename)-len(ext)]
-			// safe to ignore: non-absolute paths still compare consistently as cleaned fallbacks.
-			manualPath, _ := filepath.Abs(filepath.Join(postersDir, stem+".jpg"))
-			allValid[manualPath] = true
+			allValid[filepath.Join(cfg.PostersDir, stem+".jpg")] = true
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return 0, 0, err
 	}
-	entries, err := os.ReadDir(postersDir)
+	entries, err := os.ReadDir(cfg.PostersDir)
 	if err != nil {
 		return 0, 0, nil
 	}
@@ -632,10 +630,8 @@ func (db *DB) CleanOrphanPosters(ctx context.Context, postersDir string) (int, i
 			continue
 		}
 		checkedCount++
-		fullPath := filepath.Join(postersDir, entry.Name())
-		// safe to ignore: non-absolute paths still compare consistently as cleaned fallbacks.
-		absPath, _ := filepath.Abs(fullPath)
-		if !allValid[absPath] {
+		fullPath := filepath.Join(cfg.PostersDir, entry.Name())
+		if !allValid[fullPath] {
 			if err := os.Remove(fullPath); err == nil {
 				deletedCount++
 			}

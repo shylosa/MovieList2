@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"movielist-app/internal/config"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -433,7 +435,7 @@ func TestCleanOrphanPostersReportsCheckedAndPreservesDatabasePaths(t *testing.T)
 	if err := db.SaveMoviesBatch(ctx, []Movie{{Filename: "Valid.mkv", TmdbID: 1, LocalPosterPath: valid}}); err != nil {
 		t.Fatal(err)
 	}
-	checked, deleted, err := db.CleanOrphanPosters(ctx, posters)
+	checked, deleted, err := db.CleanOrphanPosters(ctx, &config.Config{BaseDir: dir, PostersDir: posters})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +470,7 @@ func TestCleanOrphanPostersHonorsCancellation(t *testing.T) {
 	if err := os.WriteFile(orphan, []byte("data"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	checked, deleted, err := db.CleanOrphanPosters(ctx, posters)
+	checked, deleted, err := db.CleanOrphanPosters(ctx, &config.Config{BaseDir: dir, PostersDir: posters})
 	if !errors.Is(err, context.Canceled) || checked != 0 || deleted != 0 {
 		t.Fatalf("checked=%d deleted=%d err=%v", checked, deleted, err)
 	}

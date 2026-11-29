@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -27,8 +28,7 @@ func NewClient(ctx context.Context, cfg *config.Config) (*Client, error) {
 		return nil, fmt.Errorf("GOOGLE_SHEET_URL не знайдено")
 	}
 
-	// Переконайся, що credentials.json лежить у корені проєкту
-	srv, err := sheets.NewService(ctx, option.WithCredentialsFile("credentials.json"))
+	srv, err := sheets.NewService(ctx, option.WithCredentialsFile(filepath.Join(cfg.BaseDir, "credentials.json")))
 	if err != nil {
 		slog.Error("google_sheets_auth_failed", slog.Any("error", err))
 		return nil, fmt.Errorf("помилка авторизації Google: %v", err)

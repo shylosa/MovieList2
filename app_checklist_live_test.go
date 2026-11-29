@@ -20,7 +20,14 @@ func TestChecklistLiveTMDB(t *testing.T) {
 	if os.Getenv("MOVIELIST_LIVE_TMDB") != "1" {
 		t.Skip("opt-in live TMDB check")
 	}
-	cfg := config.Load()
+	baseDir, err := config.ExecutableDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(baseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if cfg.TMDBAPIKey == "" {
 		t.Fatal("TMDB key unavailable")
 	}
@@ -89,7 +96,15 @@ func TestChecklistLiveModelsCleanup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	a := NewApp()
-	a.ctx, a.db, a.cfg = ctx, db, config.Load()
+	baseDir, err := config.ExecutableDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(baseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ctx, a.db, a.cfg = ctx, db, cfg
 	current := a.configuredGeminiModels()
 	selected := []string{}
 	for _, model := range current {

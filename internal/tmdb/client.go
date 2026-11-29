@@ -74,14 +74,15 @@ func maskAPIKey(rawURL string) string {
 
 // Client — HTTP-клієнт для TMDB API
 type Client struct {
-	client      *http.Client
-	transport   *http.Transport
-	apiKey      string
-	postersDir  string
-	mediaRoot   string
-	mediaRoots  []string
-	mediaRootMu sync.RWMutex
-	rateLimiter *rate.Limiter
+	client       *http.Client
+	transport    *http.Transport
+	apiKey       string
+	postersDir   string
+	posterRefDir string
+	mediaRoot    string
+	mediaRoots   []string
+	mediaRootMu  sync.RWMutex
+	rateLimiter  *rate.Limiter
 
 	searchCalls  atomic.Int64
 	detailsCalls atomic.Int64
@@ -104,11 +105,12 @@ func NewClient(cfg *config.Config) *Client {
 			Timeout:   15 * time.Second,
 			Transport: transport,
 		},
-		transport:  transport,
-		apiKey:     cfg.TMDBAPIKey,
-		postersDir: cfg.PostersDir,
-		mediaRoot:  cfg.MediaFolderPath,
-		mediaRoots: append(append([]string(nil), cfg.ScanRoots()...), cfg.MediaSources...),
+		transport:    transport,
+		apiKey:       cfg.TMDBAPIKey,
+		postersDir:   cfg.PostersDir,
+		posterRefDir: cfg.PosterReference(cfg.PostersDir),
+		mediaRoot:    cfg.MediaFolderPath,
+		mediaRoots:   append(append([]string(nil), cfg.ScanRoots()...), cfg.MediaSources...),
 		// 🟡 ХІРУРГІЧНЕ ВТРУЧАННЯ: 20 req/s (1 запит кожні 50мс), burst 5.
 		// Ідеальний баланс між швидкістю і безпекою від 429 помилок.
 		rateLimiter: rate.NewLimiter(rate.Every(50*time.Millisecond), 5),
@@ -845,11 +847,17 @@ func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string)
 	flatName := strings.NewReplacer("\\", "_", "/", "_").Replace(filename)
 	// Безпечне ім'я файлу — прибираємо все крім букв, цифр і дефісу
 	safeName := reInvalidFilenameChars.ReplaceAllString(filepath.Base(flatName), "_")
-	path := filepath.Join(c.postersDir, safeName+".jpg")
+	name := safeName + ".jpg"
+	path := filepath.Join(c.postersDir, name)
+	refDir := c.posterRefDir
+	if refDir == "" {
+		refDir = c.postersDir
+	}
+	reference := filepath.Join(refDir, name)
 
 	// Вже є на диску — не качаємо повторно
 	if _, err := os.Stat(path); err == nil {
-		return path, nil
+		return reference, nil
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "GET", posterURL, nil)
@@ -892,12 +900,12 @@ func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string)
 	if err := os.Rename(tempPath, path); err != nil {
 		// Another concurrent download may have completed first.
 		if _, statErr := os.Stat(path); statErr == nil {
-			return path, nil
+			return reference, nil
 		}
 		return "", err
 	}
 	keepTemp = false
-	return path, nil
+	return reference, nil
 }
 
 // mustAtoi — strconv.Atoi без помилки (повертає 0 при невалідному вводі)
