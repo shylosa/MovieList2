@@ -41,11 +41,11 @@ func TestLoadUsesExecutableEnvAsEditorPath(t *testing.T) {
 	if err := os.WriteFile(path, []byte("# config for editor\nGROK_MODEL=test-model\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
+	baseDir, err := BaseDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(filepath.Dir(exe), ".env")
+	want := filepath.Join(baseDir, ".env")
 	if got := mustLoad(t).EnvPath; got != want {
 		t.Fatalf("editor path = %q; want %q", got, want)
 	}
@@ -53,7 +53,8 @@ func TestLoadUsesExecutableEnvAsEditorPath(t *testing.T) {
 
 func mustLoad(t *testing.T) *Config {
 	t.Helper()
-	baseDir, err := ExecutableDir()
+	// той самий механізм, що й у main.go
+	baseDir, err := BaseDir()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,23 +116,27 @@ func TestLoadEnvironmentOverrides(t *testing.T) {
 	}
 }
 
-func TestBaseDirDevBuildUsesProjectCWD(t *testing.T) {
-	project := t.TempDir()
-	t.Chdir(project)
-	exe := filepath.Join(project, "build", "bin", "movielist-app-dev.exe")
-	if got := baseDirForExe(exe); got != project {
-		t.Fatalf("dev base dir = %q; want project CWD %q", got, project)
+// TestBaseDirRegularBuildAlwaysUsesExecutableDir перевіряє механізм main.go:
+// у звичайній збірці (без build tag "dev", як у `go test`) базою є каталог
+// EXE незалежно від CWD — зокрема для production-збірки в build/bin.
+func TestBaseDirRegularBuildAlwaysUsesExecutableDir(t *testing.T) {
+	if devMode {
+		t.Skip("dev build uses CWD; see config_dev_test.go")
 	}
-}
-
-func TestBaseDirInstalledExecutableIgnoresCWD(t *testing.T) {
-	install := t.TempDir()
 	foreign := t.TempDir()
 	t.Chdir(foreign)
+	exeDir, err := ExecutableDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := BaseDir(); err != nil || got != exeDir {
+		t.Fatalf("BaseDir() = %q, %v; want executable directory %q", got, err, exeDir)
+	}
 	for _, exe := range []string{
-		filepath.Join(install, "movielist-app.exe"),
-		filepath.Join(install, "build", "movielist-app.exe"),
-		filepath.Join(install, "bin", "movielist-app.exe"),
+		filepath.Join(foreign, "movielist-app.exe"),
+		filepath.Join(foreign, "build", "movielist-app.exe"),
+		filepath.Join(foreign, "bin", "movielist-app.exe"),
+		filepath.Join(foreign, "build", "bin", "movielist-app.exe"),
 	} {
 		if got := baseDirForExe(exe); got != filepath.Dir(exe) {
 			t.Fatalf("base dir for %q = %q; want executable directory %q", exe, got, filepath.Dir(exe))

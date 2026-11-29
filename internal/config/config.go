@@ -49,10 +49,13 @@ func ExecutableDir() (string, error) {
 	return filepath.Dir(exePath), nil
 }
 
-// BaseDir визначає базову директорію внутрішніх файлів програми.
-// Dev-збірка Wails розміщує EXE у <проєкт>/build/bin і запускається з CWD
-// кореня проєкту, тому в dev-режимі базою є CWD (папка розробки).
-// Для звичайного запуску базою є каталог EXE, CWD ігнорується.
+// BaseDir визначає базову директорію внутрішніх файлів програми — ту саму
+// функцію, що використовує main.go.
+// Будь-яка звичайна збірка (`wails build`, `go build`), де б не лежав EXE,
+// завжди використовує каталог фактичного EXE; CWD процесу ігнорується, тому
+// каталог програми можна копіювати в будь-яке місце.
+// Dev-збірка `wails dev` компілюється з build tag "dev" і запускається з
+// CWD = корінь проєкту, тому лише в ній базою є CWD (папка розробки).
 func BaseDir() (string, error) {
 	exePath, err := os.Executable()
 	if err != nil {
@@ -66,19 +69,13 @@ func BaseDir() (string, error) {
 
 func baseDirForExe(exePath string) string {
 	exeDir := filepath.Dir(exePath)
-	if isDevBuildDir(exeDir) {
+	if devMode {
 		if cwd, err := os.Getwd(); err == nil && filepath.IsAbs(cwd) {
 			slog.Info("dev_base_dir_from_cwd", slog.String("exe_dir", exeDir), slog.String("base_dir", cwd))
 			return cwd
 		}
 	}
 	return exeDir
-}
-
-// isDevBuildDir reports whether dir is the Wails build output directory
-// (<project>/build/bin), куди wails dev і wails build кладуть бінарник.
-func isDevBuildDir(dir string) bool {
-	return filepath.Base(dir) == "bin" && filepath.Base(filepath.Dir(dir)) == "build"
 }
 
 // Load зчитує .env та заповнює структуру Config

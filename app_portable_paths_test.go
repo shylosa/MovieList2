@@ -137,6 +137,16 @@ func TestPortableInstallation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { run(t, "existing", install, tc.cwd) })
 	}
 
+	// Звичайна production-збірка в build/bin зі стороннім CWD має взяти
+	// базовою директорією каталог цього EXE (build/bin), а не CWD і не
+	// батьківський каталог встановлення.
+	binInstall := filepath.Join(sandbox, "BinInstall")
+	binBase := filepath.Join(binInstall, "build", "bin")
+	if err := os.CopyFS(binBase, os.DirFS(install)); err != nil { // CopyFS копіює й тестовий EXE
+		t.Fatal(err)
+	}
+	t.Run("exe_in_build_bin_foreign_cwd", func(t *testing.T) { run(t, "existing", binBase, foreign) })
+
 	copyParent := sandbox
 	// An optional writable directory on a second drive exercises actual cross-volume copying.
 	if dir := os.Getenv("MOVIELIST_PORTABLE_COPY_PARENT"); dir != "" {
@@ -181,7 +191,7 @@ func TestPortableInstallation(t *testing.T) {
 	if entries, err := os.ReadDir(foreign); err != nil || len(entries) != 3 {
 		t.Fatalf("unexpected files in foreign CWD: %v / %v", entries, err)
 	}
-	for _, dir := range []string{install, moved, sandbox} {
+	for _, dir := range []string{install, moved, sandbox, binBase} {
 		if data, err := os.ReadFile(filepath.Join(dir, ".env")); err != nil || string(data) != dotenv {
 			t.Fatalf("portable .env was changed: %v", err)
 		}
@@ -194,7 +204,8 @@ func checkPortableInstallation(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	dir := filepath.Dir(self)
-	baseDir, err := config.ExecutableDir()
+	// той самий механізм визначення базового каталогу, що й у main.go
+	baseDir, err := config.BaseDir()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,15 +324,17 @@ func checkPortableInstallation(t *testing.T, mode string) {
 	}
 }
 
-// TestDevBuildUsesProjectRootAsBaseDir перевіряє dev-режим: EXE у <проєкт>/build/bin
-// з CWD кореня проєкту (як при wails dev) бере .env, БД і постери з папки розробки,
-// а не з каталогу бінарника.
+// TestDevBuildUsesProjectRootAsBaseDir перевіряє справжній dev-режим `wails dev`:
+// wails dev компілює застосунок із build tag "dev" у <проєкт>/build/bin і запускає
+// його з CWD = корінь проєкту. Тест збирає тестовий бінарник internal/config із
+// тим самим тегом dev, кладе його в <проєкт>/build/bin і запускає з CWD = корінь
+// проєкту: той має взяти .env, БД і постери з папки розробки, а не з каталогу
+// бінарника чи стороннього CWD.
 func TestDevBuildUsesProjectRootAsBaseDir(t *testing.T) {
-	if os.Getenv("MOVIELIST_PORTABLE_TEST_CHILD") == "dev" {
-		checkDevBaseDir(t)
-		return
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go toolchain unavailable for the dev-tag test build")
 	}
-
 	sandbox := t.TempDir()
 	project := filepath.Join(sandbox, "project")
 	bin := filepath.Join(project, "build", "bin")
@@ -332,76 +345,43 @@ func TestDevBuildUsesProjectRootAsBaseDir(t *testing.T) {
 	if err := os.Mkdir(foreign, 0755); err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
+
+	moduleRoot, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe := filepath.Base(self)
-	input, err := os.Open(self)
-	if err != nil {
-		t.Fatal(err)
+	devTest := filepath.Join(bin, "config-dev.test")
+	build := exec.CommandContext(t.Context(), goBin, "test", "-tags", "dev", "-c", "-o", devTest, "movielist-app/internal/config")
+	build.Dir = moduleRoot
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("dev-tag test build: %v\n%s", err, out)
 	}
-	output, err := os.OpenFile(filepath.Join(bin, exe), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0755)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, copyErr := io.Copy(output, input)
-	closeErr := output.Close()
-	input.Close()
-	if copyErr != nil || closeErr != nil {
-		t.Fatalf("copy test executable: %v / %v", copyErr, closeErr)
-	}
+
 	portableWrite(t, project, ".env", "LOG_LEVEL=debug\nDB_PATH=movies.db\nPOSTERS_DIR=posters\nHTML_PATH=local_index.html\n")
 	portableWrite(t, foreign, ".env", "LOG_LEVEL=warn\nDB_PATH=decoy.db\nPOSTERS_DIR=decoy\nHTML_PATH=decoy.html\n")
 
-	cmd := exec.CommandContext(t.Context(), filepath.Join(bin, exe), "-test.run=^TestDevBuildUsesProjectRootAsBaseDir$", "-test.v")
+	cmd := exec.CommandContext(t.Context(), devTest, "-test.run=^TestBaseDirDevBuildUsesProjectCWD$", "-test.v")
 	cmd.Dir = project // wails dev запускає бінарник із CWD = корінь проєкту
 	for _, entry := range cmd.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch strings.ToUpper(key) {
-		case "DB_PATH", "POSTERS_DIR", "HTML_PATH", "LOG_LEVEL", "MOVIELIST_PORTABLE_TEST_CHILD":
+		case "DB_PATH", "POSTERS_DIR", "HTML_PATH", "LOG_LEVEL", "MOVIELIST_DEV_BASE_DIR_CHILD":
 			continue
 		}
 		cmd.Env = append(cmd.Env, entry)
 	}
-	cmd.Env = append(cmd.Env, "MOVIELIST_PORTABLE_TEST_CHILD=dev")
+	cmd.Env = append(cmd.Env, "MOVIELIST_DEV_BASE_DIR_CHILD=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("dev subprocess: %v\n%s", err, out)
 	}
 	if entries, err := os.ReadDir(foreign); err != nil || len(entries) != 1 {
 		t.Fatalf("foreign CWD was touched: %v / %v", entries, err)
 	}
-}
-
-func checkDevBaseDir(t *testing.T) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(bin, "movies.db")); !os.IsNotExist(err) {
+		t.Fatalf("dev run touched the binary directory: movies.db exists (%v)", err)
 	}
-	baseDir, err := config.BaseDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if baseDir != cwd {
-		t.Fatalf("dev base dir = %q; want project CWD %q", baseDir, cwd)
-	}
-	cfg, err := config.Load(baseDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for path, want := range map[string]string{
-		cfg.BaseDir:    cwd,
-		cfg.EnvPath:    filepath.Join(cwd, ".env"),
-		cfg.DBPath:     filepath.Join(cwd, "movies.db"),
-		cfg.PostersDir: filepath.Join(cwd, "posters"),
-		cfg.HTMLPath:   filepath.Join(cwd, "local_index.html"),
-	} {
-		if path != want {
-			t.Fatalf("path = %q, want %q", path, want)
-		}
-	}
-	if cfg.LogLevel != "debug" {
-		t.Fatalf("dev .env was not loaded from the project root: LogLevel = %q", cfg.LogLevel)
+	if _, err := os.Stat(filepath.Join(bin, ".env")); !os.IsNotExist(err) {
+		t.Fatalf("dev run touched the binary directory: .env exists (%v)", err)
 	}
 }
 

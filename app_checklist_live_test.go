@@ -20,7 +20,7 @@ func TestChecklistLiveTMDB(t *testing.T) {
 	if os.Getenv("MOVIELIST_LIVE_TMDB") != "1" {
 		t.Skip("opt-in live TMDB check")
 	}
-	baseDir, err := config.ExecutableDir()
+	baseDir, err := config.BaseDir() // той самий механізм, що й у main.go
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestChecklistLiveModelsCleanup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	a := NewApp()
-	baseDir, err := config.ExecutableDir()
+	baseDir, err := config.BaseDir() // той самий механізм, що й у main.go
 	if err != nil {
 		t.Fatal(err)
 	}
