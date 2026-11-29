@@ -79,9 +79,9 @@ License: MIT License
 | `local_index.html` | Офлайн-перегляд на ПК | Локальні (`posters/`) |
 | `index.html` | GitHub Pages (мобільний) | TMDB CDN |
 
-`index.html` публікується через `SyncToGitHub` → `git push origin <GITHUB_PAGES_BRANCH>`.
+Кнопка GitHub Pages завантажує поточну гілку `GITHUB_PAGES_BRANCH` з репозиторію `GITHUB_URL` у тимчасовий клон. Застосунок публікує лише `index.html`. EXE можна запускати з будь-якого каталогу. Для публікації потрібні Git у PATH, ім’я та email автора комітів, а також збережені облікові дані з правом запису в цільову гілку. `GITHUB_PAGE_URL` відкриває готовий сайт.
 
-Помилки Git записуються в `logs/app.jsonl` як `git_command_failed` із підкомандою, причиною відмови та помилкою виконання. URL, можливі облікові дані й локальні Windows-шляхи приховуються. Відсутність змін для коміту записується як інформаційна подія `git_commit_no_changes`; push продовжується. При `non-fast-forward` слід окремо узгодити локальну гілку з віддаленою: застосунок автоматично не виконує pull або merge.
+Якщо вітрина вже актуальна, синхронізація завершується без коміту й push. Якщо під час публікації хтось оновив гілку, застосунок повторює спробу зі свіжого клону, щонайбільше тричі загалом. Причину відмови показує повідомлення про завершення. Очищену діагностику Git можна знайти в `logs/app.jsonl` за подією `git_command_failed`.
 
 ### ⚡ Production-Grade архітектура
 
@@ -230,6 +230,8 @@ POSTERS_DIR=posters
 LOG_LEVEL=info               # debug для детальної діагностики; також warn/error
 
 # GitHub Pages (опційно)
+GITHUB_URL=https://github.com/owner/repo  # Репозиторій для публікації
+GITHUB_PAGE_URL=https://owner.github.io/repo  # Адреса готової вітрини
 GITHUB_PAGES_BRANCH=main       # Гілка для публікації (default: main)
 EXCLUDE_FOLDERS=downloads,temp # Папки для ігнорування при скануванні
 ```

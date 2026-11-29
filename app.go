@@ -53,7 +53,8 @@ type App struct {
 	scanCancel                 context.CancelFunc
 	isScanning                 bool
 	scanMutex                  sync.Mutex
-	isGitHubSyncing            bool
+	githubSyncCancel           context.CancelFunc
+	githubSyncClosing          bool
 	githubSyncMutex            sync.Mutex
 	isCloudSyncing             bool
 	cloudSyncMutex             sync.Mutex
@@ -86,12 +87,8 @@ var (
 func NewApp() *App {
 	return &App{
 		aiModelsHTTPClient: &http.Client{Timeout: 10 * time.Second},
-		gitRunner: func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, name, args...)
-			cmd.Dir = dir
-			return cmd.CombinedOutput()
-		},
-		eventEmitter: wailsRuntime.EventsEmit,
+		gitRunner:          runPagesGit,
+		eventEmitter:       wailsRuntime.EventsEmit,
 	}
 }
 
@@ -156,6 +153,12 @@ func (a *App) shutdown(ctx context.Context) {
 		a.repairCancel()
 	}
 	a.repairMutex.Unlock()
+	a.githubSyncMutex.Lock()
+	a.githubSyncClosing = true
+	if a.githubSyncCancel != nil {
+		a.githubSyncCancel()
+	}
+	a.githubSyncMutex.Unlock()
 	a.cancelScan() // спочатку сигналізуємо зупинку всім горутинам
 	a.wg.Wait()    // потім чекаємо graceful завершення
 	if a.tmdbClient != nil {
@@ -426,20 +429,25 @@ func (a *App) SyncToCloud() {
 
 func (a *App) SyncToGitHub() {
 	a.githubSyncMutex.Lock()
-	if a.isGitHubSyncing {
+	if a.githubSyncClosing {
+		a.githubSyncMutex.Unlock()
+		return
+	}
+	if a.githubSyncCancel != nil {
 		a.githubSyncMutex.Unlock()
 		a.logFront("⚠️ Синхронізація GitHub вже йде. Ігнорую повторний виклик.")
 		return
 	}
-	a.isGitHubSyncing = true
-	a.githubSyncMutex.Unlock()
-
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
+	a.githubSyncCancel = cancel
 	a.wg.Add(1)
+	a.githubSyncMutex.Unlock()
 	go func() {
 		defer a.wg.Done()
 		defer func() {
 			a.githubSyncMutex.Lock()
-			a.isGitHubSyncing = false
+			cancel()
+			a.githubSyncCancel = nil
 			a.githubSyncMutex.Unlock()
 		}()
 
@@ -452,75 +460,9 @@ func (a *App) SyncToGitHub() {
 
 		a.emitEvent(a.ctx, "github-sync-started")
 		a.logFront("📱 Підготовка мобільної вітрини для GitHub Pages...")
-		success, msg := a.syncToGitHub()
+		success, msg := a.syncToGitHub(ctx)
 		emitFinished(success, msg)
 	}()
-}
-
-func (a *App) syncToGitHub() (bool, string) {
-	movies, err := a.db.GetAllMovies(a.ctx)
-	if err != nil {
-		return false, "❌ Помилка читання БД: " + err.Error()
-	}
-	if len(movies) == 0 {
-		return false, "⚠️ База порожня, нічого публікувати."
-	}
-
-	repoDir, err := a.gitRepoRoot()
-	if err != nil {
-		return false, "❌ Git репозиторій не знайдено: " + err.Error()
-	}
-	mobileCfg := *a.cfg
-	mobileCfg.HTMLPath = filepath.Join(repoDir, "index.html")
-	if err := web.Generate(&mobileCfg, movies, true); err != nil {
-		return false, fmt.Sprintf("❌ Помилка генерації index.html: %v", err)
-	}
-	if err := a.deployToGitHubPagesIn(repoDir); err != nil {
-		return false, "❌ GitHub Pages: " + err.Error()
-	}
-	return true, "✅ GitHub Pages оновлено!"
-}
-
-func (a *App) gitRepoRoot() (string, error) {
-	out, err := a.gitRunner(a.ctx, "", "git", "rev-parse", "--show-toplevel")
-	if err != nil {
-		a.logGitFailure("rev-parse", out, err)
-		diagnostic := safeGitDiagnostic(string(out))
-		if diagnostic == "" {
-			diagnostic = safeGitDiagnostic(err.Error())
-		}
-		return "", fmt.Errorf("%s", diagnostic)
-	}
-	root := strings.TrimSpace(string(out))
-	if root == "" {
-		return "", fmt.Errorf("empty git root")
-	}
-	return filepath.FromSlash(root), nil
-}
-
-func (a *App) deployToGitHubPagesIn(workDir string) error {
-	run := func(args ...string) error {
-		out, err := a.gitRunner(a.ctx, workDir, args[0], args[1:]...)
-		if err != nil {
-			a.logGitFailure(args[1], out, err)
-			a.logFront(fmt.Sprintf("❌ git %s: %s", args[1], safeGitDiagnostic(string(out))))
-		}
-		return err
-	}
-
-	if err := run("git", "add", "-f", "index.html"); err != nil {
-		return err
-	}
-
-	// commit може повернути ненульовий код якщо "nothing to commit" — це не помилка
-	_ = run("git", "commit", "--only", "-m", fmt.Sprintf("Update mobile showcase %s",
-		time.Now().Format("2006-01-02 15:04")), "--", "index.html")
-
-	if err := run("git", "push", "origin", a.cfg.GitHubPagesBranch); err != nil {
-		return fmt.Errorf("push failed: %w", err)
-	}
-
-	return nil
 }
 
 // GetAIModels is the exported Wails method (no context param).

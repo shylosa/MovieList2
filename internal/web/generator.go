@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"movielist-app/build"
 	"movielist-app/internal/config"
 	"movielist-app/internal/storage"
 	"movielist-app/internal/utils"
@@ -68,13 +69,16 @@ func Generate(cfg *config.Config, movies []storage.Movie, isMobile bool) error {
 		Movies:         displayMovies, // Відправляємо виправлені дані
 		GridIcon:       template.HTML(gridIconSVG),
 		ListIcon:       template.HTML(listIconSVG),
-		FaviconBase64:  appIconBase64(),
+		FaviconBase64:  appIconBase64(isMobile),
 	}
 
 	return tmpl.Execute(f, data)
 }
 
-func appIconBase64() string {
+func appIconBase64(mobile bool) string {
+	if mobile {
+		return base64.StdEncoding.EncodeToString(build.AppIcon)
+	}
 	icon, err := os.ReadFile(filepath.Join("build", "appicon.png"))
 	if err != nil {
 		return ""

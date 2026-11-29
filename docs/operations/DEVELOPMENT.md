@@ -18,7 +18,7 @@ go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
 
 - Єдине редаговане джерело версії — [VERSION](../../internal/version/VERSION). `internal/version` вбудовує його в EXE. Wails title, `GetAppVersion`, `app_started`, About і нові вітрини читають цю версію. Runtime `.env` не має version override. [version.go](../../internal/version/version.go), [main.go](../../main.go), [app.go](../../app.go#L252), [generator.go](../../internal/web/generator.go)
 - Wrapper синхронізує `wails.json` → `info.productVersion`, version-поля у `frontend/package.json` та `frontend/package-lock.json`, і `<title>` у `frontend/index.html` перед Wails. npm `prebuild` та `predev` викликають цей самий скрипт. Він приймає `major.minor.patch` з компонентами 0–65535 і без зайвих початкових нулів. `npm --prefix frontend test` тестує sync у тимчасовій директорії. [sync-version.mjs](../../scripts/sync-version.mjs), [sync-version.test.mjs](../../scripts/sync-version.test.mjs)
-- `frontend/wailsjs` — згенеровані tracked bindings, `frontend/dist` і `build/bin` — ігноровані результати збірки. Кореневий `index.html` генерує окремий workflow GitHub Pages. [main.go](../../main.go), [.gitignore](../../.gitignore), [WAILS_UI_CONTRACTS.md](../architecture/WAILS_UI_CONTRACTS.md)
+- `frontend/wailsjs` — згенеровані tracked bindings, `frontend/dist` і `build/bin` — ігноровані результати збірки. GitHub Pages Sync генерує `index.html` у корені тимчасового клону цільової гілки. [main.go](../../main.go), [.gitignore](../../.gitignore), [WAILS_UI_CONTRACTS.md](../architecture/WAILS_UI_CONTRACTS.md)
 
 ## Налаштування, логи й експорт
 
@@ -37,7 +37,7 @@ go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
 
 [movielist-verify](../../.agents/skills/movielist-verify/SKILL.md), [movielist-build](../../.agents/skills/movielist-build/SKILL.md), [movielist-docs](../../.agents/skills/movielist-docs/SKILL.md)
 
-Go suite має локальні fake transports/servers, тимчасові БД, stub диска, подій і Git. JS suite перевіряє модулі та sync-version через Node. Для живих запитів і локальної БД є окремі опт-іни, які слід залишати невстановленими в звичайних прогонах. [app_lifecycle_github_test.go](../../app_lifecycle_github_test.go), [gemini_test.go](../../internal/ai/gemini_test.go), [frontend/package.json](../../frontend/package.json)
+Go suite має локальні fake transports/servers, тимчасові БД та підміни диска й подій. Для інтеграційних тестів GitHub Pages потрібен системний Git у PATH. Тести створюють тимчасові bare-репозиторії та дозволяють лише файловий транспорт. JS suite перевіряє модулі та sync-version через Node. Для живих запитів і локальної БД є окремі опт-іни, які слід залишати невстановленими в звичайних прогонах. [app_github_test.go](../../app_github_test.go), [app_lifecycle_github_test.go](../../app_lifecycle_github_test.go), [gemini_test.go](../../internal/ai/gemini_test.go), [frontend/package.json](../../frontend/package.json)
 
 Перевірки, які компілюють root package, потребують згенерованих assets у `frontend/dist`, бо `main.go` вбудовує цей каталог. У чистому clone, коли завдання потребує цих перевірок, підготуйте frontend через `npm --prefix frontend ci` та `npm --prefix frontend run build`. Враховуйте, що build запускає sync версії. [main.go](../../main.go#L18), [.gitignore](../../.gitignore), [frontend/package.json](../../frontend/package.json)
 

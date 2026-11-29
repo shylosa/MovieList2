@@ -36,7 +36,7 @@ func newTestAppDB(t *testing.T, movies []storage.Movie) (*App, string) {
 	a := NewApp()
 	a.ctx = context.Background()
 	a.db = db
-	a.cfg = &config.Config{HTMLPath: filepath.Join(dir, "local.html"), GitHubPagesBranch: "pages-test"}
+	a.cfg = &config.Config{HTMLPath: filepath.Join(dir, "local.html"), GithubURL: "https://github.com/example/catalog", GitHubPagesBranch: "pages-test"}
 	a.eventEmitter = func(context.Context, string, ...interface{}) {}
 	return a, dir
 }
@@ -156,64 +156,6 @@ func TestSyncToGitHubEmptyDBDoesNotRunGit(t *testing.T) {
 	}
 }
 
-func TestSyncToGitHubMissingRepository(t *testing.T) {
-	a, _ := newTestAppDB(t, []storage.Movie{{Filename: "Enemy.mkv", TmdbID: 181886}})
-	a.gitRunner = func(context.Context, string, string, ...string) ([]byte, error) {
-		return []byte("not a git repository"), errors.New("exit status 128")
-	}
-	var payload map[string]interface{}
-	a.eventEmitter = func(_ context.Context, name string, data ...interface{}) {
-		if name == "github-sync-finished" && len(data) == 1 {
-			payload, _ = data[0].(map[string]interface{})
-		}
-	}
-	a.SyncToGitHub()
-	a.wg.Wait()
-	if payload == nil || payload["success"] != false || !strings.Contains(payload["message"].(string), "not a git repository") {
-		t.Fatalf("payload=%#v; want repository failure event", payload)
-	}
-}
-
-func TestSyncToGitHubCommandOrderAndMobileOutput(t *testing.T) {
-	a, _ := newTestAppDB(t, []storage.Movie{{Filename: "Enemy.mkv", TmdbID: 181886, TitleEN: "Enemy", PosterURL: "https://image.example/enemy.jpg", LocalPosterPath: "posters/local.jpg"}})
-	repo := t.TempDir()
-	var calls []string
-	a.gitRunner = func(_ context.Context, dir, name string, args ...string) ([]byte, error) {
-		calls = append(calls, strings.Join(append([]string{name}, args...), " "))
-		if len(args) >= 2 && args[0] == "rev-parse" {
-			return []byte(repo + "\n"), nil
-		}
-		if dir != repo {
-			t.Fatalf("git command dir = %q; want %q", dir, repo)
-		}
-		return nil, nil
-	}
-	success, msg := a.syncToGitHub()
-	if !success {
-		t.Fatal(msg)
-	}
-	want := []string{"git rev-parse --show-toplevel", "git add -f index.html", "git commit --only -m Update mobile showcase", "git push origin pages-test"}
-	if len(calls) != len(want) {
-		t.Fatalf("calls = %v", calls)
-	}
-	for i := range want {
-		if !strings.HasPrefix(calls[i], want[i]) {
-			t.Fatalf("call[%d] = %q; want prefix %q", i, calls[i], want[i])
-		}
-	}
-	if !strings.HasSuffix(calls[2], "-- index.html") {
-		t.Fatalf("showcase commit is not path-limited: %q", calls[2])
-	}
-	content, err := os.ReadFile(filepath.Join(repo, "index.html"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	html := string(content)
-	if !strings.Contains(html, "https://image.example/enemy.jpg") || strings.Contains(html, "posters/local.jpg") {
-		t.Fatal("mobile showcase did not use the TMDB CDN poster URL")
-	}
-}
-
 func TestSetMediaFolderAppliesAndPersistsSelection(t *testing.T) {
 	a, _ := newTestAppDB(t, nil)
 	mediaDir := t.TempDir()
@@ -243,56 +185,15 @@ func TestFixSelectedCompletionTreatsCancellationAsFailure(t *testing.T) {
 	}
 }
 
-func TestDeployToGitHubPagesCommitFailureStillPushes(t *testing.T) {
-	a, _ := newTestAppDB(t, nil)
-	var calls []string
-	logged := false
-	a.eventEmitter = func(_ context.Context, name string, _ ...interface{}) {
-		if name == "log-message" {
-			logged = true
-		}
-	}
-	a.gitRunner = func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
-		calls = append(calls, strings.Join(append([]string{name}, args...), " "))
-		if len(args) > 0 && args[0] == "commit" {
-			return []byte("nothing to commit"), errors.New("exit status 1")
-		}
-		return nil, nil
-	}
-	if err := a.deployToGitHubPagesIn(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	if len(calls) != 3 || !strings.HasPrefix(calls[2], "git push origin pages-test") {
-		t.Fatalf("push was not attempted after commit failure: %v", calls)
-	}
-	if !logged {
-		t.Fatal("commit failure was not logged")
-	}
-}
-
-func TestDeployToGitHubPagesPushFailure(t *testing.T) {
-	a, _ := newTestAppDB(t, nil)
-	a.gitRunner = func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
-		if len(args) > 0 && args[0] == "push" {
-			return []byte("rejected"), errors.New("exit status 1")
-		}
-		return nil, nil
-	}
-	if err := a.deployToGitHubPagesIn(t.TempDir()); err == nil || !strings.Contains(err.Error(), "push failed") {
-		t.Fatalf("error = %v; want push failed", err)
-	}
-}
-
 func TestSyncToGitHubEventsWaitGroupAndDuplicateGuard(t *testing.T) {
 	a, _ := newTestAppDB(t, []storage.Movie{{Filename: "Enemy.mkv", TmdbID: 181886, TitleEN: "Enemy"}})
-	repo := t.TempDir()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
 	a.gitRunner = func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
-		if len(args) > 0 && args[0] == "rev-parse" {
+		if len(args) > 0 && args[0] == "clone" {
 			once.Do(func() { close(entered); <-release })
-			return []byte(repo + "\n"), nil
+			return nil, nil
 		}
 		return nil, nil
 	}
@@ -327,10 +228,9 @@ func TestSyncToGitHubEventsWaitGroupAndDuplicateGuard(t *testing.T) {
 
 func TestSyncToGitHubPushFailureEmitsFailure(t *testing.T) {
 	a, _ := newTestAppDB(t, []storage.Movie{{Filename: "Enemy.mkv", TmdbID: 181886}})
-	repo := t.TempDir()
 	a.gitRunner = func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
-		if len(args) > 0 && args[0] == "rev-parse" {
-			return []byte(repo), nil
+		if args[0] == "diff" {
+			return nil, pagesTestExit(1)
 		}
 		if len(args) > 0 && args[0] == "push" {
 			return []byte("rejected"), errors.New("exit status 1")

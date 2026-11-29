@@ -38,8 +38,7 @@ func (a *App) logGitFailure(command string, output []byte, err error) {
 	logger := utils.LoggerWithTrace(ctx)
 	attrs := []any{slog.String("command", command), slog.String("output", diagnostic),
 		slog.String("error", safeGitDiagnostic(err.Error()))}
-	// Git exits nonzero for an unchanged showcase; the following push still runs.
-	if command == "commit" && (strings.Contains(diagnostic, "nothing to commit") || strings.Contains(diagnostic, "nothing added to commit")) {
+	if command == "commit" && unchangedGitCommit(output, err) {
 		logger.Info("git_commit_no_changes", attrs...)
 		return
 	}

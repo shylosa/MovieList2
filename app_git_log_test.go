@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"strings"
 	"testing"
 )
 
 func TestGitFailureLogsCauseWithoutCredentials(t *testing.T) {
-	for _, command := range []string{"rev-parse", "add", "commit", "push"} {
+	for _, command := range []string{"clone", "add", "commit", "push"} {
 		t.Run(command, func(t *testing.T) {
 			a, _ := newTestAppDB(t, nil)
 			var output bytes.Buffer
@@ -25,16 +24,19 @@ func TestGitFailureLogsCauseWithoutCredentials(t *testing.T) {
 				}
 			}
 			a.gitRunner = func(_ context.Context, _, _ string, args ...string) ([]byte, error) {
+				if args[0] == "diff" {
+					return nil, pagesTestExit(1)
+				}
 				if args[0] != command {
 					return nil, nil
 				}
-				return []byte("To https://user:private-password@github.com/example/repo.git?token=private-query\n! [rejected] main -> main (non-fast-forward)\nAuthorization: Bearer private-header\npassword=private-value\nghp_privateToken\nC:\\private\\repo"), errors.New("exit status 1")
+				return []byte("To https://user:private-password@github.com/example/repo.git?token=private-query\n! [rejected] main -> main (non-fast-forward)\nAuthorization: Bearer private-header\npassword=private-value\nghp_privateToken\nC:\\private\\repo"), pagesTestExit(1)
 			}
-			if command == "rev-parse" {
-				_, _ = a.gitRepoRoot()
-			} else {
-				_ = a.deployToGitHubPagesIn(t.TempDir())
+			_, err := a.publishPagesAttempt(a.ctx, *a.cfg, nil)
+			if err == nil {
+				t.Fatal("expected publication failure")
 			}
+			ui += err.Error()
 			var event map[string]any
 			if err := json.Unmarshal(bytes.TrimSpace(output.Bytes()), &event); err != nil {
 				t.Fatal(err)
@@ -51,7 +53,7 @@ func TestGitFailureLogsCauseWithoutCredentials(t *testing.T) {
 	}
 }
 
-func TestGitUnchangedCommitIsInformationalAndStillPushes(t *testing.T) {
+func TestGitUnchangedCommitIsInformationalAndSkipsPush(t *testing.T) {
 	a, _ := newTestAppDB(t, nil)
 	var output bytes.Buffer
 	previous := slog.Default()
@@ -59,22 +61,25 @@ func TestGitUnchangedCommitIsInformationalAndStillPushes(t *testing.T) {
 	defer slog.SetDefault(previous)
 	pushed := false
 	a.gitRunner = func(_ context.Context, _, _ string, args ...string) ([]byte, error) {
+		if args[0] == "diff" {
+			return nil, pagesTestExit(1)
+		}
 		if args[0] == "commit" {
-			return []byte("nothing to commit, working tree clean"), errors.New("exit status 1")
+			return []byte("nothing to commit, working tree clean"), pagesTestExit(1)
 		}
 		if args[0] == "push" {
 			pushed = true
 		}
 		return nil, nil
 	}
-	if err := a.deployToGitHubPagesIn(t.TempDir()); err != nil {
+	if _, err := a.publishPagesAttempt(a.ctx, *a.cfg, nil); err != nil {
 		t.Fatal(err)
 	}
 	var event map[string]any
 	if err := json.Unmarshal(bytes.TrimSpace(output.Bytes()), &event); err != nil {
 		t.Fatal(err)
 	}
-	if !pushed || event["msg"] != "git_commit_no_changes" || event["level"] != "INFO" {
+	if pushed || event["msg"] != "git_commit_no_changes" || event["level"] != "INFO" {
 		t.Fatalf("unchanged commit handling: %v, pushed=%v", event, pushed)
 	}
 }
