@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,14 +42,16 @@ func (c *Client) SearchCandidates(ctx context.Context, title string, year int, r
 	}
 	norm := normalizeForCompare(title)
 	queryNorms := map[string]bool{norm: true}
-	seen := make(map[string]bool)
 	out := make([]TMDBCandidate, 0, 10)
+	logger := utils.LoggerWithTrace(ctx)
 	search := func(query, language string) error {
 		for _, mediaType := range types {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			results, err := c.searchTyped(ctx, mediaType, query, language, 0)
+			logger.Info("candidate_search_locale", slog.String("query", query), slog.String("lang", language),
+				slog.String("media_type", string(mediaType)), slog.Int("count", len(results)), slog.Bool("success", err == nil))
 			if err != nil {
 				return err
 			}
@@ -56,11 +59,6 @@ func (c *Client) SearchCandidates(ctx context.Context, title string, year int, r
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				key := fmt.Sprintf("%s:%d", mediaType, result.ID)
-				if result.ID <= 0 || seen[key] {
-					continue
-				}
-				seen[key] = true
 				display, original := coalesce(result.Title, result.Name), coalesce(result.OriginalTitle, result.OriginalName)
 				resultYear := 0
 				date := coalesce(result.ReleaseDate, result.FirstAirDate)
@@ -72,38 +70,37 @@ func (c *Client) SearchCandidates(ctx context.Context, title string, year int, r
 		}
 		return nil
 	}
-	if err := search(title, "en-US"); err != nil {
-		return nil, err
-	}
-	hasYearMatch := func(items []TMDBCandidate) bool {
-		if year == 0 {
-			return true
-		}
-		for _, c := range items {
-			if c.Year == 0 || abs(c.Year-year) <= 1 {
+	hasReliableMatch := func() bool {
+		for _, candidate := range out {
+			if candidate.Exact && (year <= 0 || (candidate.Year > 0 && abs(candidate.Year-year) <= 1)) {
 				return true
 			}
 		}
 		return false
 	}
-	if len(out) == 0 || !hasYearMatch(out) {
-		for _, transliterated := range transliterationVariants(title) {
-			queryNorms[normalizeForCompare(transliterated)] = true
-			if err := search(transliterated, "uk-UA"); err != nil {
+	transliterated := transliterationVariants(title)
+	queries := append([]string{title}, transliterated...)
+	if len(transliterated) > 0 {
+		if variant := softSignTransliteration(title); variant != "" {
+			queries = append(queries, variant)
+		}
+	}
+	stopReason := "locales_exhausted"
+searchQueries:
+	for _, query := range queries {
+		queryNorms[normalizeForCompare(query)] = true
+		languages := []string{"en-US"}
+		if utils.HasCyrillic(query) {
+			languages = []string{"uk-UA", "ru-RU", "en-US"}
+		}
+		for _, language := range languages {
+			if err := search(query, language); err != nil {
+				logger.Info("candidate_search_cascade_completed", slog.String("query", title), slog.String("reason", "search_error"), slog.Int("count", 0))
 				return nil, err
 			}
-			if len(out) == 0 || !hasYearMatch(out) {
-				if err := search(transliterated, "ru-RU"); err != nil {
-					return nil, err
-				}
-			}
-			if len(out) == 0 || !hasYearMatch(out) {
-				if err := search(transliterated, "en-US"); err != nil {
-					return nil, err
-				}
-			}
-			if len(out) > 0 && hasYearMatch(out) {
-				break
+			if hasReliableMatch() {
+				stopReason = "exact_match"
+				break searchQueries
 			}
 		}
 	}
@@ -124,10 +121,26 @@ func (c *Client) SearchCandidates(ctx context.Context, title string, year int, r
 		}
 		return a.TMDBID < b.TMDBID
 	})
-	if len(out) > 5 {
-		out = out[:5]
+	// Keep the highest-ranked representation when the same identity appears in multiple locales.
+	type candidateIdentity struct {
+		mediaType MediaType
+		id        int
 	}
-	return out, nil
+	seen := make(map[candidateIdentity]bool, 5)
+	unique := out[:0]
+	for _, candidate := range out {
+		key := candidateIdentity{mediaType: candidate.MediaType, id: candidate.TMDBID}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, candidate)
+		if len(unique) == 5 {
+			break
+		}
+	}
+	logger.Info("candidate_search_cascade_completed", slog.String("query", title), slog.String("reason", stopReason), slog.Int("count", len(unique)))
+	return unique, nil
 }
 
 // tmdbSearchResult — один результат типізованого пошуку.
@@ -595,18 +608,28 @@ func (c *Client) searchAndFetch(
 	originalFilename string,
 	parsed ParsedFile,
 ) (*MovieInfo, error) {
+	langs := []string{"en-US"}
+	if utils.HasCyrillic(query) {
+		langs = []string{"uk-UA", "ru-RU"}
+	}
+	attempt := searchAttempt{query: query, queryYear: queryYear, targetYear: targetYear, mediaType: preferredType}
+	return c.searchAndFetchInLocales(ctx, attempt, originalFilename, parsed, langs, false)
+}
+
+func (c *Client) searchAndFetchInLocales(
+	ctx context.Context,
+	attempt searchAttempt,
+	originalFilename string,
+	parsed ParsedFile,
+	langs []string,
+	requireExact bool,
+) (*MovieInfo, error) {
+	query, queryYear, targetYear, preferredType := attempt.query, attempt.queryYear, attempt.targetYear, attempt.mediaType
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(query) == "" {
 		return nil, nil
-	}
-
-	// 🔴 КАСКАД ПОШУКУ: Шукаємо в обох індексах для кириличних запитів
-	langs := []string{"en-US"}
-	if utils.HasCyrillic(query) {
-		// Для кириличних запитів пробуємо спочатку UA, потім RU
-		langs = []string{"uk-UA", "ru-RU"}
 	}
 
 	types := []MediaType{MediaTypeMovie, MediaTypeTV}
@@ -648,6 +671,10 @@ func (c *Client) searchAndFetch(
 				firstErr = cmp.Or(firstErr, err)
 				continue
 			}
+			if requireExact && !compatibleExactSearchYear(mustAtoi(info.Year), targetYear) {
+				logger.Debug("exact_fallback_details_year_rejected", slog.Int("tmdb_id", info.TMDBID), slog.String("year", info.Year))
+				continue
+			}
 			if !verifySearchYear(ctx, info, parsed) {
 				return nil, &searchYearRejection{priorFailure: firstErr}
 			}
@@ -675,6 +702,11 @@ func (c *Client) searchAndFetch(
 				continue
 			}
 
+			if requireExact {
+				results = slices.DeleteFunc(results, func(result tmdbSearchResult) bool {
+					return result.MediaType != "" && result.MediaType != string(mediaType)
+				})
+			}
 			for i := range results {
 				if results[i].MediaType == "" {
 					if preferredType != "" {
@@ -690,7 +722,7 @@ func (c *Client) searchAndFetch(
 				continue
 			}
 
-			bestForLang, err := c.rankResults(ctx, results, query, targetYear, preferredType)
+			bestForLang, err := c.rankResults(ctx, results, query, targetYear, preferredType, requireExact)
 			if canceled := searchCancellation(ctx, err); canceled != nil {
 				return nil, canceled
 			}
@@ -777,6 +809,7 @@ func (c *Client) rankResults(
 	query string,
 	targetYear int,
 	preferredType MediaType,
+	requireExact bool,
 ) (*scoredResult, error) {
 	normQuery := normalizeForCompare(query)
 
@@ -793,7 +826,7 @@ func (c *Client) rankResults(
 			continue
 		}
 
-		scored, err := c.scoreResult(ctx, res, i, normQuery, targetYear, preferredType)
+		scored, err := c.scoreResult(ctx, res, i, normQuery, targetYear, preferredType, requireExact)
 		if canceled := searchCancellation(ctx, err); canceled != nil {
 			return nil, canceled
 		}
@@ -852,6 +885,13 @@ func (c *Client) rankResults(
 		}
 		return ranked[i].result.ID < ranked[j].result.ID
 	})
+	if requireExact {
+		for _, candidate := range ranked {
+			if candidate.result.ID != best.result.ID && (targetYear <= 0 || abs(candidate.year-targetYear) == abs(best.year-targetYear)) {
+				return nil, firstErr
+			}
+		}
+	}
 	for _, candidate := range ranked {
 		if candidate.result.ID == best.result.ID {
 			continue
@@ -886,6 +926,7 @@ func (c *Client) scoreResult(
 	normQuery string,
 	targetYear int,
 	preferredType MediaType,
+	requireExact bool,
 ) (scoredResult, error) {
 	score := 0
 	yearScore := 0
@@ -896,6 +937,9 @@ func (c *Client) scoreResult(
 	resYear := 0
 	if len(dateStr) >= 4 {
 		resYear, _ = strconv.Atoi(dateStr[:4])
+	}
+	if requireExact && !compatibleExactSearchYear(resYear, targetYear) {
+		return scoredResult{result: res, score: -1000, year: resYear}, nil
 	}
 
 	// --- Нормалізовані назви ---
@@ -913,6 +957,9 @@ func (c *Client) scoreResult(
 
 	// --- Збіг назви: точний → contains → fuzzy ---
 	titleScore := matchScore(normQuery, resTitle, resOrig)
+	if requireExact && titleScore != ScoreExactMatch {
+		titleScore = 0
+	}
 
 	// --- ПЕРЕВІРКА АЛІАСІВ (ПУНКТ 1) ---
 	// Якщо базовий збіг низький, але це топовий результат TMDB — перевіряємо аліаси
@@ -933,12 +980,25 @@ func (c *Client) scoreResult(
 			for _, alt := range alts {
 				altNorm := normalizeForCompare(alt)
 				altScore := fuzzyMatchScoreJW(normQuery, altNorm)
+				if requireExact {
+					if altNorm != normQuery {
+						continue
+					}
+					altScore = ScoreExactMatch
+				}
 				if altScore > titleScore {
 					titleScore = altScore
 					matchedAlias = alt
 					if altScore >= 150 { // Ідеальний збіг в аліасах
 						break
 					}
+				}
+			}
+			if requireExact && titleScore == 0 {
+				matchedAlias, err = c.findExactTranslatedTitle(ctx, mediaType, res.ID, normQuery)
+				aliasErr = cmp.Or(aliasErr, err)
+				if matchedAlias != "" {
+					titleScore = ScoreExactMatch
 				}
 			}
 		}
@@ -1024,6 +1084,10 @@ func (c *Client) scoreResult(
 	)
 
 	return scoredResult{result: res, score: score, identityScore: identityScore, year: resYear, matchedAlias: matchedAlias}, aliasErr
+}
+
+func compatibleExactSearchYear(found, target int) bool {
+	return target <= 0 || (found > 0 && abs(found-target) <= 1)
 }
 
 // matchScore повертає бал за збіг запиту з назвами результату.

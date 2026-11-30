@@ -183,7 +183,7 @@ func TestTypedSearchBaselineCandidates(t *testing.T) {
 	c, calls := newSearchFixture(t, func(call string) (int, string) {
 		switch call {
 		case movie + "en-US" + query:
-			return 200, `{"results":[{"id":9,"title":"Zhertva obstoyatelstv","release_date":"2000-01-01","popularity":100}]}`
+			return 200, `{"results":[{"id":9,"title":"Another Movie","release_date":"2024-01-01","popularity":100}]}`
 		case movie + "en-US" + cyrillic:
 			return 200, `{"results":[{"id":42,"title":"Жертва обстоятельств","release_date":"2024-01-01","popularity":5},{"id":13,"title":"Жертва обстоятельств","release_date":"2024-01-01","popularity":1},{"id":12,"title":"Жертва обстоятельств","release_date":"2024-01-01","popularity":1},{"id":8,"title":"Other","release_date":"2024-01-01","popularity":900}]}`
 		case tv + "en-US" + cyrillic:

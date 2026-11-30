@@ -61,6 +61,45 @@ func TestSearchTMDBCandidatesUsesFilenameInsteadOfWrongStoredTitle(t *testing.T)
 	}
 }
 
+func TestSearchTMDBCandidatesRestoresSoftSignInFilenameFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/3/search/movie" || q.Has("year") {
+			t.Errorf("unexpected search endpoint or year filter: %s", r.URL.Path)
+		}
+		if q.Get("query") == "Гениальный план" && q.Get("language") == "en-US" {
+			io.WriteString(w, `{"results":[{"id":1561726,"title":"Masterplan","release_date":"2026-01-01"}]}`)
+			return
+		}
+		io.WriteString(w, `{"results":[]}`)
+	}))
+	defer server.Close()
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	db, err := storage.New(filepath.Join(t.TempDir(), "movies.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	client := tmdb.NewClient(&config.Config{TMDBAPIKey: "test", PostersDir: t.TempDir()})
+	defer client.Close()
+	client.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
+	app := NewApp()
+	app.ctx, app.db, app.tmdbClient = ctx, db, client
+	got, err := app.SearchTMDBCandidates(CandidateSearchRequest{
+		Filename: "Genialnyj.plan.2026.mkv", Title: "Геніальний план", MediaType: "movie",
+	})
+	if err != nil || len(got) != 1 || got[0].TMDBID != 1561726 || got[0].MediaType != tmdb.MediaTypeMovie {
+		t.Fatalf("candidates = %+v, %v; want movie:1561726", got, err)
+	}
+}
+
 func TestSearchTMDBCandidatesIgnoresHistoricalAIResolution(t *testing.T) {
 	ctx := context.Background()
 	var mu sync.Mutex

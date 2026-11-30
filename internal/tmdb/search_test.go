@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestRankResultsInfoLogHasSummaryWithoutCandidateDebugSpam(t *testing.T) {
 		{ID: 1, Title: "Dune", OriginalTitle: "Dune", ReleaseDate: "2021-01-01", MediaType: "movie"},
 		{ID: 2, Title: "Dune", OriginalTitle: "Dune", ReleaseDate: "2024-01-01", MediaType: "movie"},
 	}
-	best, _ := c.rankResults(context.Background(), results, "Dune", 2021, MediaTypeMovie)
+	best, _ := c.rankResults(context.Background(), results, "Dune", 2021, MediaTypeMovie, false)
 	if best == nil {
 		t.Fatal("expected winner")
 	}
@@ -75,7 +76,7 @@ func TestScoreResult_DiamondMatch(t *testing.T) {
 	}
 
 	// 1. Перевіряємо Діамантовий Збіг (назва + точний рік)
-	scored, _ := c.scoreResult(ctx, res, 0, "inception", 2010, MediaTypeMovie)
+	scored, _ := c.scoreResult(ctx, res, 0, "inception", 2010, MediaTypeMovie, false)
 
 	// ExactMatch(200) + Diamond(300) + YearExact(150) + TypeMatch(30) = 680
 	if scored.score < 500 {
@@ -83,7 +84,7 @@ func TestScoreResult_DiamondMatch(t *testing.T) {
 	}
 
 	// 2. Перевіряємо жорстке відхилення сміття
-	scoredTrash, _ := c.scoreResult(ctx, res, 0, "batman", 2010, MediaTypeMovie)
+	scoredTrash, _ := c.scoreResult(ctx, res, 0, "batman", 2010, MediaTypeMovie, false)
 	if scoredTrash.score != -1000 {
 		t.Errorf("Сміттєвий результат не був жорстко відхилений. Score: %d", scoredTrash.score)
 	}
@@ -210,12 +211,13 @@ func TestSearchCandidatesAutoTypedRankedAndLimited(t *testing.T) {
 }
 
 func TestSearchCandidatesRetriesTransliteratedFilenameWhenDirectSearchIsEmpty(t *testing.T) {
-	queries := make([]string, 0, 4)
+	const transliterated = "Ебигейл"
+	var queries []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		query := r.URL.Query().Get("query")
-		queries = append(queries, query)
-		if query == latinToCyrillic("Ebigejl") && strings.HasSuffix(r.URL.Path, "/search/movie") {
+		queries = append(queries, r.URL.Query().Get("language")+":"+query)
+		if query == transliterated && strings.HasSuffix(r.URL.Path, "/search/movie") {
 			w.Write([]byte(`{"results":[{"id":1111873,"title":"Ебіґейл","original_title":"Abigail","release_date":"2024-04-18","popularity":50}]}`))
 			return
 		}
@@ -227,11 +229,17 @@ func TestSearchCandidatesRetriesTransliteratedFilenameWhenDirectSearchIsEmpty(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].TMDBID != 1111873 {
+	if len(got) != 1 || got[0].TMDBID != 1111873 || got[0].Exact {
 		t.Fatalf("candidates=%+v queries=%v", got, queries)
 	}
-	if len(queries) != 4 || queries[0] != "Ebigejl" || queries[2] != latinToCyrillic("Ebigejl") {
-		t.Fatalf("queries=%v", queries)
+	want := []string{
+		"en-US:Ebigejl", "en-US:Ebigejl",
+		"uk-UA:" + transliterated, "uk-UA:" + transliterated,
+		"ru-RU:" + transliterated, "ru-RU:" + transliterated,
+		"en-US:" + transliterated, "en-US:" + transliterated,
+	}
+	if !slices.Equal(queries, want) {
+		t.Fatalf("queries=%v; want %v", queries, want)
 	}
 }
 
@@ -568,7 +576,7 @@ func TestRankResultsFallbackStillUsesTargetYear(t *testing.T) {
 		{ID: 1, Title: "Master i Margarita", OriginalTitle: "Master i Margarita", ReleaseDate: "2025-01-01", MediaType: "movie", OriginalLanguage: "uk"},
 		{ID: 2, Title: "Master i Margarita", OriginalTitle: "Master i Margarita", ReleaseDate: "2024-01-01", MediaType: "movie", OriginalLanguage: "en"},
 	}
-	best, _ := c.rankResults(context.Background(), results, "Master i Margarita", 2023, MediaTypeMovie)
+	best, _ := c.rankResults(context.Background(), results, "Master i Margarita", 2023, MediaTypeMovie, false)
 	if best == nil || best.result.ID != 2 {
 		t.Fatalf("expected year-compatible candidate 2, got %+v", best)
 	}
@@ -582,7 +590,7 @@ func TestRankResultsLanguageIsOnlyTieBreaker(t *testing.T) {
 		{ID: 1, Title: "Enemy", OriginalTitle: "Enemy", ReleaseDate: "2014-01-01", MediaType: "movie", OriginalLanguage: "ru"},
 		{ID: 2, Title: "Enemy", OriginalTitle: "Enemy", ReleaseDate: "2020-01-01", MediaType: "movie", OriginalLanguage: "uk", Popularity: 1000},
 	}
-	best, _ := c.rankResults(context.Background(), results, "Enemy", 2013, MediaTypeMovie)
+	best, _ := c.rankResults(context.Background(), results, "Enemy", 2013, MediaTypeMovie, false)
 	if best == nil || best.result.ID != 1 {
 		t.Fatalf("identity winner was overridden by language/popularity: %+v", best)
 	}
@@ -592,7 +600,7 @@ func TestRankResultsLanguageIsOnlyTieBreaker(t *testing.T) {
 		{ID: 3, Title: "Dune", OriginalTitle: "Dune", ReleaseDate: "2021-01-01", MediaType: "movie", OriginalLanguage: "en"},
 		{ID: 4, Title: "Dune", OriginalTitle: "Dune", ReleaseDate: "2021-01-01", MediaType: "movie", OriginalLanguage: "uk"},
 	}
-	best, _ = c.rankResults(context.Background(), tied, "Dune", 2021, MediaTypeMovie)
+	best, _ = c.rankResults(context.Background(), tied, "Dune", 2021, MediaTypeMovie, false)
 	if best == nil || best.result.ID != 4 {
 		t.Fatalf("language did not break equal identity tie: %+v", best)
 	}

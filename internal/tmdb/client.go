@@ -285,7 +285,59 @@ func (c *Client) FetchFromParsed(ctx context.Context, parsed ParsedFile, filenam
 	if info != nil {
 		return info, nil
 	}
-	return nil, cmp.Or(imdbErr, err)
+	if err := cmp.Or(imdbErr, err); err != nil {
+		return nil, err
+	}
+	return c.searchExactAfterMiss(ctx, parsed, filename)
+}
+
+// searchExactAfterMiss retries localized titles only after ordinary recognition
+// has exhausted its fallbacks. It uses the parsed type and keeps the target year
+// for verification even though the supplemental requests omit the year filter.
+func (c *Client) searchExactAfterMiss(ctx context.Context, parsed ParsedFile, filename string) (*MovieInfo, error) {
+	if parsed.MediaType == MediaTypeMovie && isCyrillicSeries(filename) {
+		parsed.MediaType = MediaTypeTV
+	}
+	if parsed.MediaType != MediaTypeMovie && parsed.MediaType != MediaTypeTV {
+		return nil, ctx.Err()
+	}
+	logger := utils.LoggerWithTrace(ctx)
+	search := func(query string, locales []string) (*MovieInfo, error) {
+		if !utils.HasCyrillic(query) {
+			return nil, ctx.Err()
+		}
+		attempt := searchAttempt{query: query, targetYear: parsed.Year, mediaType: parsed.MediaType}
+		logger.Debug("exact_fallback_query", slog.String("query", query), slog.Any("locales", locales), slog.String("media_type", string(parsed.MediaType)))
+		info, err := c.searchAndFetchInLocales(ctx, attempt, filename, parsed, locales, true)
+		if canceled := searchCancellation(ctx, err); canceled != nil {
+			return nil, canceled
+		}
+		if err != nil {
+			// Failure of an optional lookup preserves the ordinary clean miss.
+			logger.Warn("exact_fallback_failed", slog.Any("error", err))
+		}
+		if info != nil {
+			logger.Info("exact_fallback_resolved", slog.Int("tmdb_id", info.TMDBID), slog.String("media_type", string(info.MediaType)))
+		}
+		return info, nil
+	}
+
+	title := cleanReleaseTitle(parsed.CleanTitle, filepath.Base(filename))
+	en := []string{"en-US"}
+	if utils.HasCyrillic(title) {
+		return search(title, en)
+	}
+	variants, _, _ := transliterationVariantsForFile(parsed, filename)
+	for _, variant := range variants {
+		if info, err := search(variant, en); info != nil || err != nil {
+			return info, err
+		}
+	}
+	// Use the same conservative spelling variant as the manual candidate search.
+	if len(variants) > 0 {
+		return search(softSignTransliteration(title), []string{"uk-UA", "ru-RU", "en-US"})
+	}
+	return nil, ctx.Err()
 }
 
 type imdbFindResponse struct {
@@ -621,6 +673,18 @@ func transliterationVariants(title string) []string {
 		return nil
 	}
 	return []string{converted}
+}
+
+var missingSoftSignSuffix = regexp.MustCompile(`(?i)(al)(nyj)\b`)
+
+// Some release names omit the apostrophe in the Slavic suffix -al'nyj.
+// Callers only use this additional variant after detecting transliteration.
+func softSignTransliteration(title string) string {
+	withSoftSign := missingSoftSignSuffix.ReplaceAllString(title, `${1}'${2}`)
+	if withSoftSign == title {
+		return ""
+	}
+	return latinToCyrillic(withSoftSign)
 }
 
 // transliterationVariantsForFile applies release-name cleanup before conversion.
@@ -980,4 +1044,31 @@ func (c *Client) getAlternativeTitles(ctx context.Context, id int, mediaType Med
 		return nil, err
 	}
 	return resp.titles, nil
+}
+
+// TMDB text search can match a translation absent from alternative_titles.
+func (c *Client) findExactTranslatedTitle(ctx context.Context, mediaType MediaType, id int, normalizedTitle string) (string, error) {
+	url := fmt.Sprintf("%s/%s/%d/translations?api_key=%s", baseURL, mediaType, id, c.apiKey)
+	var resp struct {
+		ID           int `json:"id"`
+		Translations []struct {
+			Data struct {
+				Title string `json:"title"`
+				Name  string `json:"name"`
+			} `json:"data"`
+		} `json:"translations"`
+	}
+	if err := c.doRequestWithRetry(ctx, url, &resp); err != nil {
+		return "", fmt.Errorf("TMDB translations %s:%d: %w", mediaType, id, err)
+	}
+	if resp.ID != id || resp.Translations == nil {
+		return "", fmt.Errorf("invalid TMDB translations for %s:%d", mediaType, id)
+	}
+	for _, translation := range resp.Translations {
+		title := coalesce(translation.Data.Title, translation.Data.Name)
+		if title != "" && normalizeForCompare(title) == normalizedTitle {
+			return title, nil
+		}
+	}
+	return "", nil
 }
