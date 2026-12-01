@@ -741,6 +741,36 @@ func (a *App) RunScan() {
 		}
 		diskTotal = len(diskPaths)
 
+		// F1: успішний обхід, який не знайшов жодного відеофайла, не повинен
+		// запускати очищення наявної бібліотеки. Порожній результат при непорожній
+		// БД означає тимчасово порожні/переміщені джерела — зупиняємо скан із
+		// попередженням до CleanMissingMovies, інакше видаляться всі записи разом
+		// із ручними підтвердженнями, локалізацією та постерами.
+		if diskTotal == 0 {
+			total, _, _, countErr := a.db.GetStatsCounts(scanCtx)
+			switch {
+			case countErr != nil && scanCtx.Err() != nil:
+				// Скасування під час перевірки — завершення обробить deferred finalizeScan.
+				return
+			case countErr != nil:
+				// Не змогли підтвердити порожність бібліотеки — fail-safe, не чистимо.
+				utils.LoggerWithTrace(scanCtx).Warn("empty_scan_library_check_failed", slog.Any("error", countErr))
+				a.finalizeScan("❌ Не вдалося перевірити бібліотеку перед очищенням. Очищення бібліотеки зупинено для захисту даних.", false)
+				scanFinished = true
+				return
+			case total > 0:
+				msg := "⚠️ Сканування не знайшло жодного відеофайлу, але в бібліотеці є записи. Очищення бібліотеки зупинено для захисту даних."
+				utils.LoggerWithTrace(scanCtx).Warn("empty_scan_cleanup_blocked", slog.Int("movies_in_db", total))
+				a.logFront(msg)
+				a.finalizeScan(msg, false)
+				scanFinished = true
+				return
+			default:
+				// Порожня бібліотека + порожній диск: штатний перший скан нової бібліотеки.
+				utils.LoggerWithTrace(scanCtx).Info("empty_scan_empty_library")
+			}
+		}
+
 		// Clean up database records for missing disk files
 		diskIDs := make([]string, 0, len(diskPaths))
 		for _, p := range diskPaths {
