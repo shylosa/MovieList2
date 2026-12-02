@@ -104,3 +104,43 @@ func TestFileMovieAmbiguity(t *testing.T) {
 		})
 	}
 }
+
+func TestFileMovieAmbiguityDoesNotFlagTVWinner(t *testing.T) {
+	filename := filepath.FromSlash("Beacon.2001.S01/Signal.2001.S01E01.mkv")
+	client, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+		query := req.URL.Query().Get("query")
+		switch req.URL.Path {
+		case "/3/search/tv":
+			if query == "Beacon" {
+				return r2Response(http.StatusOK, `{"results":[{"id":201,"name":"Beacon","original_name":"Beacon","first_air_date":"2001-01-01"}]}`)
+			}
+			return r2Response(http.StatusOK, r2Empty)
+		case "/3/search/movie":
+			// Both names match the filename, but both candidates score below the movie threshold.
+			return r2Response(http.StatusOK, `{"results":[
+				{"id":301,"title":"Signal","original_title":"Signal","release_date":"2000-01-01","original_language":"ru"},
+				{"id":302,"title":"Signal","original_title":"Signal","release_date":"2002-01-01","original_language":"ru"}
+			]}`)
+		case "/3/tv/201":
+			return r2Response(http.StatusOK, `{"id":201,"name":"Маяк","original_name":"Beacon","first_air_date":"2001-01-01","overview":"Український опис."}`)
+		default:
+			t.Fatalf("unexpected request %s", req.URL.Path)
+			return nil, nil
+		}
+	})
+
+	got, err := client.FetchFromParsed(t.Context(), ParseFilename(filename), filename)
+	r2Check(t, filename, got, err, r2Identity{MediaTypeTV, 201}, *calls)
+	r2CheckCalls(t, *calls, []string{
+		"/search/tv?first_air_date_year=2001&language=en-US&query=Signal",
+		"/search/tv?language=en-US&query=Signal",
+		"/search/tv?first_air_date_year=2001&language=en-US&query=Signal+S01E01",
+		"/search/tv?language=en-US&query=Signal+S01E01",
+		"/search/movie?language=en-US&query=Signal",
+		"/search/tv?first_air_date_year=2001&language=en-US&query=Beacon",
+		"/tv/201?append_to_response=credits&language=uk-UA",
+	})
+	if got != nil && (got.NeedsReview || got.ReviewReason != "" || got.AmbiguousExact) {
+		t.Errorf("movie ambiguity flagged TV winner: %+v", got)
+	}
+}

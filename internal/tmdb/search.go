@@ -706,7 +706,7 @@ func (c *Client) searchAndFetchInLocales(
 			if !verifySearchYear(ctx, info, parsed) {
 				return nil, &searchYearRejection{priorFailure: firstErr}
 			}
-			if fileMatches != nil && fileMatches.ambiguous && !info.NeedsReview {
+			if info.MediaType == MediaTypeMovie && fileMatches != nil && fileMatches.ambiguous && !info.NeedsReview {
 				info.NeedsReview, info.ReviewReason = true, "ambiguous_exact"
 			}
 			return info, nil
