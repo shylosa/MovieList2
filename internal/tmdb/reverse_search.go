@@ -55,7 +55,7 @@ func reverseSpellings(title string) []string {
 	return variants
 }
 
-// Search only the file's typed endpoint. Collect exact same-year identities
+// Search only the file's typed endpoint. Collect exact year-compatible identities
 // before any alias/details lookup, so a spelling's order cannot select a work.
 func (c *Client) searchReverseSpellings(ctx context.Context, parsed ParsedFile, filename, triedSoftSign string) (*MovieInfo, error) {
 	title := parsed.CleanTitle
@@ -66,34 +66,42 @@ func (c *Client) searchReverseSpellings(ctx context.Context, parsed ParsedFile, 
 		return nil, ctx.Err()
 	}
 	var candidate tmdbSearchResult
-	var winningQuery string
+	var winningQuery, originalTitle string
 	originalMatches := false
 	for _, query := range reverseSpellings(title) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// Ordinary Cyrillic attempts already covered this spelling with the year.
-		if strings.EqualFold(query, triedSoftSign) || !claimSearchAttempt(ctx, query, parsed.Year, parsed.Year, parsed.MediaType) {
+		if strings.EqualFold(query, triedSoftSign) {
 			continue
 		}
 		lang := "ru-RU"
 		if strings.ContainsAny(query, "іїєґ") {
 			lang = "uk-UA"
 		}
-		results, err := c.searchTyped(ctx, parsed.MediaType, query, lang, parsed.Year)
-		if err != nil {
-			return nil, err
+		// The filtered page can surface a match missing from the broad page.
+		// The broad page can expose a homonym hidden by the exact-year filter.
+		var results []tmdbSearchResult
+		for _, queryYear := range []int{parsed.Year, 0} {
+			if !claimSearchAttempt(ctx, query, queryYear, parsed.Year, parsed.MediaType) {
+				continue
+			}
+			page, err := c.searchTyped(ctx, parsed.MediaType, query, lang, queryYear)
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, page...)
 		}
 		norm := normalizeForCompare(query)
 		for _, r := range results {
-			if r.MediaType != "" && r.MediaType != string(parsed.MediaType) {
+			if r.ID <= 0 || (r.MediaType != "" && r.MediaType != string(parsed.MediaType)) {
 				continue
 			}
 			display, original, date := r.Title, r.OriginalTitle, r.ReleaseDate
 			if parsed.MediaType == MediaTypeTV {
 				display, original, date = r.Name, r.OriginalName, r.FirstAirDate
 			}
-			if len(date) < 4 || mustAtoi(date[:4]) != parsed.Year || (norm != normalizeForCompare(display) && norm != normalizeForCompare(original)) {
+			if len(date) < 4 || !compatibleExactSearchYear(mustAtoi(date[:4]), parsed.Year) || (norm != normalizeForCompare(display) && norm != normalizeForCompare(original)) {
 				continue
 			}
 			if candidate.ID != 0 && candidate.ID != r.ID {
@@ -104,6 +112,7 @@ func (c *Client) searchReverseSpellings(ctx context.Context, parsed ParsedFile, 
 				r.MediaType = string(parsed.MediaType)
 				candidate = r
 				winningQuery = query
+				originalTitle = original
 			}
 		}
 	}
@@ -114,7 +123,19 @@ func (c *Client) searchReverseSpellings(ctx context.Context, parsed ParsedFile, 
 	if winner == nil || err != nil {
 		return nil, err
 	}
+	parentConfirmed := false
 	if !originalMatches {
+		// A dated release folder can independently name the original work.
+		// A folder repeating the generated spelling adds no evidence.
+		parent := ParseFilename(parsed.ParentDir)
+		folder := strings.ToLower(parent.CleanTitle)
+		if parent.Year == winner.year && strings.EqualFold(parent.CleanTitle, originalTitle) &&
+			reverseSource.MatchString(folder) && !genericParentDirs[folder] && !isScanRootParent(filename, c.mediaRootForFile(filename)) {
+			parentConfirmed = normalizeForCompare(folder) != normalizeForCompare(title) &&
+				normalizeForCompare(latinToCyrillic(folder)) != normalizeForCompare(winningQuery)
+		}
+	}
+	if !originalMatches && !parentConfirmed {
 		aliases, err := c.getAlternativeTitles(ctx, winner.result.ID, parsed.MediaType)
 		if err != nil {
 			return nil, err
@@ -133,7 +154,10 @@ func (c *Client) searchReverseSpellings(ctx context.Context, parsed ParsedFile, 
 	if err != nil {
 		return nil, err
 	}
-	if info.NeedsReview || mustAtoi(info.Year) != parsed.Year {
+	if info.NeedsReview || !compatibleExactSearchYear(mustAtoi(info.Year), parsed.Year) {
+		return nil, ctx.Err()
+	}
+	if parentConfirmed && (mustAtoi(info.Year) != winner.year || !strings.EqualFold(info.TitleEN, originalTitle)) {
 		return nil, ctx.Err()
 	}
 	utils.LoggerWithTrace(ctx).Info("reverse_spelling_resolved", "query", winningQuery, "tmdb_id", info.TMDBID)

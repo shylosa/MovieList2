@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,7 +43,22 @@ func TestReverseRecognition(t *testing.T) {
 		{"conflicting_variants", "Knivka.2024.mkv", movie, []hit{{"Книвка", 71}, {"Кнівка", 72}}, "Knivka", "", 72, 0, 0},
 		{"duplicate_id", "Knivka.2024.mkv", movie, []hit{{"Книвка", 72}, {"Кнівка", 72}, {"Кнівка", 72}}, "Knivka", "", 72, 0, 72},
 		{"same_response_conflict", "Vrenok.2024.mkv", movie, []hit{{"Вренок", 51}, {"Вренок", 52}}, "Vrenok", "", 52, 0, 0},
-		{"generated_collision", "Vrenok.2024.mkv", movie, one, "Other title", "", 53, 0, 0},
+		{"generated_collision", "Vrenok.2024.mkv", movie, one, "", "", 53, 0, 0},
+		{"bare_correct", "Vrenok.2024.mkv", movie, one, "", "", 51, 0, 0},
+		{"adjacent_movie", "Vrenok.2024.mkv", movie, one, "Vrenok", "previous", 51, 0, 51},
+		{"adjacent_tv", "Knivka.2024.S01E01.mkv", tv, ukrainian, "Knivka", "next", 72, 0, 72},
+		{"adjacent_without_source", "Vrenok.2024.mkv", movie, one, "", "previous", 53, 0, 0},
+		{"adjacent_homonym", "Vrenok.2024.mkv", movie, []hit{{"Вренок", 51}, {"Вренок", 52}}, "Vrenok", "homonym", 52, 0, 0},
+		{"filtered_only", "Vrenok.2024.mkv", movie, one, "Vrenok", "filtered_only", 51, 0, 51},
+		{"dated_parent", "Other Original 2024/Vrenok.2024.mkv", movie, one, "", "", 51, 0, 51},
+		{"parent_wrong_title", "Other Story 2024/Vrenok.2024.mkv", movie, one, "", "", 53, 0, 0},
+		{"parent_wrong_year", "Other Original 2019/Vrenok.2024.mkv", movie, one, "", "", 53, 0, 0},
+		{"parent_no_year", "Other Original/Vrenok.2024.mkv", movie, one, "", "", 53, 0, 0},
+		{"parent_is_root", "Other Original 2024/Vrenok.2024.mkv", movie, one, "", "root", 53, 0, 0},
+		{"parent_repeats_spelling", "Vrenoq 2024/Vrenok.2024.mkv", movie, one, "", "respelling", 53, 0, 0},
+		{"parent_details_disagree", "Other Original 2024/Vrenok.2024.mkv", movie, one, "", "details_title", 53, 0, 0},
+		{"missing_date", "Vrenok.2024.mkv", movie, one, "Vrenok", "missing_date", 51, 0, 0},
+		{"missing_details_date", "Vrenok.2024.mkv", movie, one, "Vrenok", "missing_details_date", 51, 0, 0},
 		{"wrong_year", "Vrenok.2024.mkv", movie, one, "Vrenok", "year", 51, 0, 0},
 		{"details_year", "Vrenok.2024.mkv", movie, one, "Vrenok", "details_year", 51, 0, 0},
 		{"wrong_type", "Vrenok.2024.mkv", movie, one, "Vrenok", "type", 51, 0, 0},
@@ -88,10 +104,25 @@ func TestReverseRecognition(t *testing.T) {
 							original := "Other Original"
 							if f.fault == "original" {
 								original = parsed.CleanTitle
+							} else if f.fault == "respelling" {
+								original = "Vrenoq"
 							}
 							date := "2024-01-01"
-							if f.fault == "year" {
+							switch {
+							case f.fault == "year":
 								date = "2019-01-01"
+							case f.fault == "previous" || (f.fault == "homonym" && h.id == 52):
+								date = "2023-01-01"
+							case f.fault == "next":
+								date = "2025-01-01"
+							case f.fault == "missing_date":
+								date = ""
+							}
+							if f.fault == "filtered_only" && year == "" {
+								continue
+							}
+							if year != "" && !strings.HasPrefix(date, year) {
+								continue
 							}
 							record := map[string]any{"id": h.id, "title": h.query, "original_title": original, "release_date": date}
 							if f.kind == tv {
@@ -118,12 +149,23 @@ func TestReverseRecognition(t *testing.T) {
 						t.Fatalf("unexpected path %q", path)
 					}
 					year = "2024"
-					if f.fault == "details_year" {
+					switch f.fault {
+					case "details_year":
 						year = "2019"
+					case "previous":
+						year = "2023"
+					case "next":
+						year = "2025"
+					case "missing_details_date":
+						year = ""
 					}
 					original := "Other Original"
 					if f.fault == "original" {
 						original = parsed.CleanTitle
+					} else if f.fault == "details_title" {
+						original = "A Different Original"
+					} else if f.fault == "respelling" {
+						original = "Vrenoq"
 					}
 					field, date := "title", "release_date"
 					if f.kind == tv {
@@ -132,11 +174,26 @@ func TestReverseRecognition(t *testing.T) {
 					body, _ := json.Marshal(map[string]any{"id": id, field: "Українська назва", "original_" + field: original, date: year + "-01-01", "overview": "Українська історія."})
 					return r2Response(200, string(body))
 				})
+				if f.fault == "root" {
+					abs, err := filepath.Abs(f.file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					c.mediaRoot = filepath.Dir(abs)
+					f.file = abs
+				}
 				info, err := c.FetchFromFilename(ctx, f.file)
 				baseline := os.Getenv("MOVIELIST_REVERSE_BASELINE") == "1"
 				want := f.acceptedB
 				if baseline {
 					want = f.acceptedA
+				} else if os.Getenv("MOVIELIST_REVERSE_BASELINE") == "strict" {
+					switch f.name {
+					case "dated_parent", "adjacent_movie", "adjacent_tv":
+						want = 0
+					case "adjacent_homonym":
+						want = 51 // The exact-year filter hides the correct adjacent work.
+					}
 				}
 				got := 0
 				review := false
@@ -169,7 +226,7 @@ func TestReverseRecognition(t *testing.T) {
 				if f.name == "direct" && (logical != 1 || len(wire) != 2) {
 					t.Fatalf("direct match issued extra requests: %v", wire)
 				}
-				row, _ := json.Marshal(map[string]any{"case": f.name, "file": f.file, "title": parsed.CleanTitle, "year": parsed.Year, "type": f.kind, "score": score, "logical": logical, "wire": wire, "found": found, "selected": got, "oracle": f.oracle, "review": review, "outcome": outcome})
+				row, _ := json.Marshal(map[string]any{"case": f.name, "file": filepath.ToSlash(filepath.Join(parsed.ParentDir, filepath.Base(f.file))), "title": parsed.CleanTitle, "year": parsed.Year, "type": f.kind, "score": score, "variants": reverseSpellings(parsed.CleanTitle), "logical": logical, "wire": wire, "found": found, "selected": got, "oracle": f.oracle, "review": review, "outcome": outcome})
 				t.Log("REVERSE_AB", string(row))
 			})
 		})
@@ -182,15 +239,19 @@ func TestReverseSearchBudget(t *testing.T) {
 	c, _ := r2Fixture(func(r *http.Request) (*http.Response, error) {
 		p := r.URL.Query()
 		if lang := p.Get("language"); lang != "en-US" {
-			if r.URL.Path != "/3/search/movie" || p.Get("year") != "2024" {
+			if r.URL.Path != "/3/search/movie" {
 				t.Fatal(r.URL)
 			}
-			tried = append(tried, p.Get("query")+"/"+lang)
+			tried = append(tried, p.Get("query")+"/"+lang+"/"+p.Get("year"))
 		}
 		return r2Response(200, r2Empty)
 	})
 	got, err := c.FetchFromFilename(t.Context(), filename)
-	want := []string{"есна доливка/ru-RU", "эсна доливка/ru-RU", "есна долівка/uk-UA"}
+	want := []string{
+		"есна доливка/ru-RU/2024", "есна доливка/ru-RU/",
+		"эсна доливка/ru-RU/2024", "эсна доливка/ru-RU/",
+		"есна долівка/uk-UA/2024", "есна долівка/uk-UA/",
+	}
 	if got != nil || err != nil || !slices.Equal(tried, want) {
 		t.Fatalf("got %v err=%v queries=%v", got, err, tried)
 	}
