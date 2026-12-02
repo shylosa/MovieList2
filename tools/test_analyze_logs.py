@@ -33,7 +33,8 @@ def schema2(scan="scan", file="source:one/Example.mkv", identity=42):
         event("ai_batch_completed", **batch, input_count=1, api_calls=1, received_count=1, valid_count=1),
         event("recognition_completed", **unit, saved_tmdb_id=identity, saved_media_type="movie",
               saved_needs_review=False, saved_review_reason="", outcome="ai_accepted", persistence="committed",
-              ai_queued=True, ai_reason="tmdb_no_match", duration_ms=240),
+              ai_queued=True, ai_reason="tmdb_no_match", duration_ms=240,
+              requests={"recognition.started": 1, "tmdb.logical_search": 1, "tmdb.search": 2}),
         event("scan_completed", outcome="completed", planned_total=1, disk_total=10, duration_ms=700,
               tmdb_accepted=0, ai_accepted=1, unresolved=0, needs_review=0, requests_and_outcomes={
                   "tmdb.logical_search": 1, "tmdb.search": 2, "groq.generation": 1,
@@ -105,6 +106,21 @@ class AnalyzeLogsTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             main([str(file), "--scan-id", "a", "--compare-scan-id", "b", "--format", "json"])
         self.assertEqual(json.loads(output.getvalue())["comparison"]["matched"], 1)
+
+    def test_unit_counter_categories_match_independently(self):
+        for name, value, issue in (
+            ("tmdb.search", 1, "unit_request_count_mismatch"),
+            ("groq.generation", 1, "unit_request_count_mismatch"),
+            ("tmdb.logical_search", 2, "unit_logical_search_count_mismatch"),
+            ("recognition.started", 0, "unit_lifecycle_count_mismatch"),
+            ("recognition.started", True, "unit_lifecycle_count_mismatch"),
+        ):
+            with self.subTest(name=name, value=value):
+                events = schema2()
+                events[-2]["requests"][name] = value
+                report, _ = analyze(self.write(events))
+                self.assertEqual(report["scan"]["anomalies"], {issue: 1})
+                self.assertEqual(report["scan"]["counter_differences"], {})
 
     def test_legacy_and_counter_mismatch(self):
         file = self.write([

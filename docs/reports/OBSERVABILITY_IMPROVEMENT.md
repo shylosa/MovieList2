@@ -138,3 +138,15 @@ R10A у попередньому повному прогоні виявив за
 Артефакт `build/bin/movielist-app.exe`. SHA-256 `b5a365e3a34345b6ed7a7e1fa74678b1fe1c2b3c3c0dd1f3412c4e80f422db2c`.
 
 EXE не запускали. Повний Go suite та офлайн replay етапів не повторювали. Production-приймання Stage 1 відкрите до нового журналу реального сканування.
+
+## Stage 1.2. Звірка лічильників
+
+02.12.2026, контрольна ревізія `29793ef74e758f6b5b0b28dee4f11cd106a9209a`. `Scan.report()` порівнював `recognition.started` з HTTP-подіями і пропускав звірку логічних пошуків одиниці. Тепер `api_request_completed` звіряється за ідентифікаторами запитів без спільних AI-пачок, `tmdb.logical_search` за унікальними `tmdb_search_started` з відповідним `recognition_id`, а `recognition.started` за `start_processing`. Для трьох категорій є окремі коди розбіжностей. Go-емітери лишилися без змін.
+
+Контрольний скан `d0721c0d-deef-4861-9ed1-19b8fce60c3f` у локальному dev-журналі, рядки 7–3442, містить 102 старти, 102 завершення й 102 committed snapshots. Після виправлення кількість `unit_request_count_mismatch` змінилася зі 102 до 0. Звірено 278 логічних пошуків, 278 TMDB HTTP search, 124 details, 129 alternative titles та 6 Gemini generation. Загальні лічильники збігалися до й після зміни. Аналізатор після виправлення повернув порожні `anomalies` та `counter_differences` в межах цього скану.
+
+Локальний журнал production-запуску, рядок 2, містить `version=3.0.4`, `build_mode=production`, `git_commit=5ad7cd12c0ae3b13ece787cf772ab29678e76479` і `build_dirty=true`. Наявний `build/bin/movielist-app.exe` має той самий SHA-256, що й зафіксована вище збірка штатним wrapper. `go version -m` підтвердив тег `production` і ту саму пару linker metadata. Використано наявні докази запуску та збірки, повторний запуск і скан не виконувалися. Контрольний скан та production startup належать до різних запусків.
+
+`python -B -m unittest discover -s tools -p test_analyze_logs.py` пройшов усі 9 тестів. Регресія охоплює правильні лічильники, справжній розбіг HTTP, логічного пошуку й lifecycle, підмішаний запит спільної AI-пачки та хибний тип значення. `powershell -NoProfile -File tools/test_build_metadata.ps1` пройшов.
+
+**ACCEPT для виправлення аналізатора.** Остаточне production-приймання Stage 1 очікує підтвердження користувача.

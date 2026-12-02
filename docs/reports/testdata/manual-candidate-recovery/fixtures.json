@@ -1,0 +1,41 @@
+{
+  "Cases": [
+    {"Path":"Берег вітрів.2024.mkv","Oracle":"movie:9202"},
+    {"Path":"Casablanca.1942.mkv","Oracle":"movie:289"},
+    {"Path":"Harbour District.2024.mkv","Oracle":"tv:9122"},
+    {"Path":"Harbour District.2024.1080p.mkv","Oracle":"tv:9122","CurrentType":"movie","CurrentID":9122},
+    {"Path":"Oculus 2013 Review.mkv","Oracle":"movie:157547","Hint":"Oculus","CurrentType":"movie","CurrentID":385938,"Review":true},
+    {"Path":"Oculus.2013.1080p.mkv","Oracle":"movie:157547","CurrentType":"movie","CurrentID":157547},
+    {"Path":"Crowded Title.2024.mkv","Oracle":"movie:7006"}
+  ],
+  "ObservedEmpty": {
+    "Zabiraja Chjensa": ["en-US"],
+    "Забирая Чйенса": ["uk-UA","ru-RU","en-US"]
+  },
+  "Observed": {
+    "/3/search/movie?language=uk-UA&query=%D0%B7%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D1%87%D1%8D%D0%BD%D1%81%D0%B0": {"results":[{"id":25405,"title":"Taking Chance","original_title":"Taking Chance","release_date":"2009-01-01"}]},
+    "/3/search/movie?language=ru-RU&query=%D0%B7%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D1%87%D1%8D%D0%BD%D1%81%D0%B0": {"results":[{"id":25405,"title":"Taking Chance","original_title":"Taking Chance","release_date":"2009-01-01"}]},
+    "/3/search/movie?language=en-US&query=%D0%B7%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D1%87%D1%8D%D0%BD%D1%81%D0%B0": {"results":[{"id":25405,"title":"Taking Chance","original_title":"Taking Chance","release_date":"2009-01-01"}]},
+    "/3/search/tv?language=uk-UA&query=%D0%B7%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D1%87%D1%8D%D0%BD%D1%81%D0%B0": {"results":[]},
+    "/3/search/tv?language=ru-RU&query=%D0%B7%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D1%87%D1%8D%D0%BD%D1%81%D0%B0": {"results":[]},
+    "/3/search/tv?language=en-US&query=%D0%B7%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D1%87%D1%8D%D0%BD%D1%81%D0%B0": {"results":[]}
+  },
+  "Mock": {
+    "/3/search/movie?language=en-US&query=Taking+Chance&year=2009": {"results":[{"id":25405,"title":"Taking Chance","original_title":"Taking Chance","release_date":"2009-01-01"}]},
+    "/3/movie/25405?append_to_response=credits&language=uk-UA": {"id":25405,"title":"Забирая Чэнса","original_title":"Taking Chance","release_date":"2009-01-01","overview":"Український опис фільму."},
+    "/3/search/movie?language=en-US&query=Plausible+Harbour&year=2024": {"results":[{"id":9115,"title":"Plausible Harbour","original_title":"Plausible Harbour","release_date":"2024-01-01"}]},
+    "/3/movie/9115?append_to_response=credits&language=uk-UA": {"id":9115,"title":"Інший твір","original_title":"Plausible Harbour","release_date":"2024-01-01","overview":"Український опис фільму."},
+    "/3/search/movie?language=en-US&query=Casablanca": {"results":[{"id":289,"title":"Casablanca","release_date":"1942-01-01"}]},
+    "/3/search/movie?language=en-US&query=Harbour+District": {"results":[{"id":9122,"title":"Harbour District","release_date":"2024-01-01"}]},
+    "/3/search/tv?language=en-US&query=Harbour+District": {"results":[{"id":9122,"name":"Harbour District","first_air_date":"2024-01-01"}]},
+    "/3/search/movie?language=en-US&query=Oculus": {"results":[{"id":385938,"title":"Oculus","release_date":"2013-01-01"},{"id":157547,"title":"Oculus","release_date":"2014-01-01"}]},
+    "/3/search/movie?language=en-US&query=Crowded+Title": {"results":[
+      {"id":7001,"title":"Crowded Title","release_date":"2024-01-01"},
+      {"id":7002,"title":"Crowded Title","release_date":"2024-01-01"},
+      {"id":7003,"title":"Crowded Title","release_date":"2024-01-01"},
+      {"id":7004,"title":"Crowded Title","release_date":"2024-01-01"},
+      {"id":7005,"title":"Crowded Title","release_date":"2024-01-01"},
+      {"id":7006,"title":"Crowded Title","release_date":"2024-01-01"}
+    ]}
+  }
+}

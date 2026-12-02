@@ -1,0 +1,353 @@
+package main
+
+import (
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"movielist-app/internal/ai"
+	"movielist-app/internal/storage"
+	"movielist-app/internal/tmdb"
+)
+
+type rejectedObserverKey struct{}
+
+func observeRejected(ctx context.Context, filename string, movie *tmdb.MovieInfo) {
+	if observe, ok := ctx.Value(rejectedObserverKey{}).(func(string, tmdb.TMDBCandidate)); ok {
+		year := 0
+		fmt.Sscan(movie.Year, &year)
+		observe(filename, tmdb.TMDBCandidate{
+			TMDBID: movie.TMDBID, MediaType: movie.MediaType, Year: year,
+			Title: movie.TitleUA, OriginalTitle: movie.TitleEN,
+		})
+	}
+}
+
+type manualCase struct {
+	Path, Oracle, Hint, CurrentType, Mode string
+	CurrentID                             int
+	Review                                bool
+}
+
+type manualRow struct {
+	Path, Oracle               string
+	IDs, HTTP                  []string
+	Rank, Recorded, LogDerived int
+	DefaultEmpty               int
+}
+
+type manualResponse struct {
+	Status int
+	Body   []byte
+}
+
+type manualFixture struct {
+	recorded map[string]manualResponse
+	observed map[string]json.RawMessage
+	mock     map[string]json.RawMessage
+	row      manualRow
+}
+
+func readManualJSON(t *testing.T, r io.Reader, dest any) {
+	t.Helper()
+	if err := json.NewDecoder(r).Decode(dest); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openManualFixture(t *testing.T, path string) *os.File {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { file.Close() })
+	return file
+}
+
+func loadManualFixture(t *testing.T) (*manualFixture, []manualCase) {
+	t.Helper()
+	folder := os.Getenv("MOVIELIST_RECOVERY_FIXTURES")
+	archive := filepath.Join(filepath.Dir(folder), "reverse-transliteration-live-ab")
+	var corpus struct{ Cases []manualCase }
+	readManualJSON(t, openManualFixture(t, filepath.Join(archive, "cases.json")), &corpus)
+	var supplement struct {
+		Cases          []manualCase
+		Observed, Mock map[string]json.RawMessage
+		ObservedEmpty  map[string][]string
+	}
+	readManualJSON(t, openManualFixture(t, filepath.Join(folder, "fixtures.json")), &supplement)
+	for query, locales := range supplement.ObservedEmpty {
+		for _, locale := range locales {
+			values := url.Values{"query": {query}, "language": {locale}}
+			for _, kind := range []string{"movie", "tv"} {
+				supplement.Observed["/3/search/"+kind+"?"+values.Encode()] = json.RawMessage(`{"results":[]}`)
+			}
+		}
+	}
+	raw, err := gzip.NewReader(openManualFixture(t, filepath.Join(archive, "responses.json.gz")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	fixture := &manualFixture{observed: supplement.Observed, mock: supplement.Mock}
+	readManualJSON(t, raw, &fixture.recorded)
+	cases := append(corpus.Cases, supplement.Cases...)
+	// Verify the end-to-end controls before running the rest of the corpus.
+	for i, entry := range cases {
+		if entry.Oracle == "movie:25405" {
+			cases[0], cases[i] = cases[i], cases[0]
+			break
+		}
+	}
+	return fixture, cases
+}
+
+func (f *manualFixture) transport(r *http.Request) (*http.Response, error) {
+	query := r.URL.Query()
+	query.Del("api_key")
+	key := r.URL.Path
+	if len(query) > 0 {
+		key += "?" + query.Encode()
+	}
+	f.row.HTTP = append(f.row.HTTP, key)
+	status, body := 200, f.observed[key]
+	if recorded, ok := f.recorded[key]; ok {
+		f.row.Recorded++
+		status, body = recorded.Status, recorded.Body
+	} else if body != nil {
+		f.row.LogDerived++
+	} else if mock, ok := f.mock[key]; ok {
+		body = mock
+	} else if strings.HasPrefix(key, "/3/search/") || strings.HasSuffix(key, "/alternative_titles") {
+		f.row.DefaultEmpty++
+		if strings.HasSuffix(key, "/alternative_titles") {
+			body = []byte(`{"titles":[]}`)
+		} else {
+			body = []byte(`{"results":[]}`)
+		}
+	} else {
+		return nil, fmt.Errorf("unhandled fixture request: %s", key)
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+}
+
+func manualCandidateID(c tmdb.TMDBCandidate) string {
+	return fmt.Sprintf("%s:%d", c.MediaType, c.TMDBID)
+}
+
+// The adapter uses the actual App list as its baseline. Prototypes fill free
+// slots while preserving its order and keep explicit user hints authoritative.
+func recoveredVariants(a *App, request CandidateSearchRequest, hint tmdb.TMDBCandidate, variant string) ([]tmdb.TMDBCandidate, error) {
+	list, err := a.SearchTMDBCandidates(request)
+	if err != nil || variant == "A" || request.Title != "" {
+		return list, err
+	}
+	current, err := a.db.GetMovieByFilename(a.ctx, request.Filename)
+	if err != nil || current == nil || current.TmdbID > 0 {
+		return list, err
+	}
+	if variant != "B2" && len(list) < 5 && hint.TMDBID > 0 &&
+		(hint.MediaType == tmdb.MediaTypeMovie || hint.MediaType == tmdb.MediaTypeTV) &&
+		(request.MediaType == "auto" || request.MediaType == string(hint.MediaType)) &&
+		!slices.ContainsFunc(list, func(c tmdb.TMDBCandidate) bool { return manualCandidateID(c) == manualCandidateID(hint) }) {
+		list = append(list, hint)
+	}
+	if variant == "B1" || len(list) > 0 {
+		return list, nil
+	}
+	parsed := tmdb.ParseFilename(request.Filename)
+	for _, spelling := range tmdb.RecoverySpellings(parsed.CleanTitle) {
+		list, err = a.tmdbClient.SearchCandidates(a.ctx, spelling, candidateSearchYear(parsed.Year, current), request.MediaType)
+		if err != nil || len(list) > 0 {
+			return list, err
+		}
+	}
+	return list, nil
+}
+
+func setupManualApp(t *testing.T, fixture *manualFixture) (*App, string) {
+	t.Helper()
+	a, dir := newTestAppDB(t, nil)
+	a.cfg.MediaFolderPath = dir
+	a.cfg.PostersDir = filepath.Join(dir, "posters")
+	a.cfg.TMDBAPIKey = "fixture"
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+	a.tmdbClient.SetTransport(roundTripFunc(fixture.transport))
+	return a, dir
+}
+
+func exerciseManualRetry(t *testing.T, a *App, path, title string, id int) (tmdb.TMDBCandidate, int32) {
+	t.Helper()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		call := calls.Add(1)
+		if call == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":{"code":503,"message":"fixture unavailable"}}`)
+			return
+		}
+		year := tmdb.ParseFilename(path).Year
+		row := ai.RecognizedTitle{RequestID: "recognition-0", OriginalFile: filepath.Base(path),
+			MediaType: "movie", Year: &year, Status: "unresolved"}
+		if call == 3 && strings.Contains(string(request), "previous_rejection") {
+			row.ENTitle, row.Confidence, row.Status = title, 1, "resolved"
+		} else if call != 2 {
+			t.Errorf("unexpected Gemini call %d", call)
+		}
+		payload, _ := json.Marshal([]ai.RecognizedTitle{row})
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, payload)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+	a.cfg.GeminiAPIKey = "fixture"
+	a.cfg.GeminiModels = []string{"gemini-3.5-flash", "gemini-2.5-flash"}
+	var rejected tmdb.TMDBCandidate
+	key := a.getFileIdentifier(path)
+	ctx := context.WithValue(t.Context(), rejectedObserverKey{}, func(filename string, candidate tmdb.TMDBCandidate) {
+		if filename != key || rejected.TMDBID != 0 {
+			t.Fatalf("unexpected rejection: %q %+v", filename, candidate)
+		}
+		rejected = candidate
+	})
+	a.aiClient = ai.NewClient(a.cfg)
+	defer func() { a.aiClient = nil }()
+	got := a.recognizeAutomaticScan(ctx, []string{path})
+	if got.tmdbAccepted != 0 || got.aiAccepted != 0 || got.unresolved != 1 {
+		t.Fatalf("automatic acceptance: %+v", got)
+	}
+	current, err := a.db.GetMovieByFilename(ctx, key)
+	if err != nil || current == nil || current.TmdbID != 0 || rejected.TMDBID != id ||
+		rejected.MediaType != tmdb.MediaTypeMovie || calls.Load() != 3 {
+		t.Fatalf("invalid rejection/commit: %+v %+v %v calls=%d", rejected, current, err, calls.Load())
+	}
+	return rejected, calls.Load()
+}
+
+func TestManualRecoveryAB(t *testing.T) {
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	f, cases := loadManualFixture(t)
+	results := map[string][]manualRow{}
+	for _, entry := range cases {
+		a, dir := setupManualApp(t, f)
+		key := filepath.FromSlash(entry.Path)
+		if err := a.db.SaveMovie(t.Context(), storage.Movie{
+			Filename: key, TmdbID: entry.CurrentID, MediaType: entry.CurrentType,
+			TitleEN: tmdb.ParseFilename(key).CleanTitle, NeedsReview: entry.Review,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var rejected tmdb.TMDBCandidate
+		switch entry.Oracle {
+		case "movie:25405":
+			rejected, _ = exerciseManualRetry(t, a, filepath.Join(dir, key), "Taking Chance", 25405)
+		case "movie:9202":
+			rejected, _ = exerciseManualRetry(t, a, filepath.Join(dir, key), "Plausible Harbour", 9115)
+		}
+		before, err := a.db.GetMovieByFilename(t.Context(), key)
+		if err != nil || before == nil {
+			t.Fatalf("missing fixture row: %v", err)
+		}
+		mode := entry.Mode
+		if mode == "" {
+			mode = "auto"
+		}
+		req := CandidateSearchRequest{Filename: key, Title: entry.Hint, MediaType: mode}
+		var baseline []string
+		for _, variant := range []string{"A", "B1", "B2", "B3"} {
+			if variant != "A" && os.Getenv("MOVIELIST_RECOVERY_REVISION") == "previous" {
+				break
+			}
+			var first manualRow
+			for run := 0; run < 2; run++ {
+				f.row = manualRow{Path: entry.Path, Oracle: entry.Oracle}
+				list, err := recoveredVariants(a, req, rejected, variant)
+				if err != nil || len(list) > 5 {
+					t.Fatalf("%s %s: %+v %v", variant, entry.Path, list, err)
+				}
+				for index, c := range list {
+					id := manualCandidateID(c)
+					if c.TMDBID <= 0 || slices.Contains(f.row.IDs, id) {
+						t.Fatalf("invalid/duplicate typed ID: %+v", c)
+					}
+					f.row.IDs = append(f.row.IDs, id)
+					if id == entry.Oracle {
+						f.row.Rank = index + 1
+					}
+				}
+				if run == 0 {
+					first = f.row
+				} else if !slices.Equal(first.IDs, f.row.IDs) || !slices.Equal(first.HTTP, f.row.HTTP) {
+					t.Fatalf("%s %s: non-deterministic", variant, entry.Path)
+				}
+			}
+			if variant == "A" {
+				baseline = first.IDs
+			} else if len(first.IDs) < len(baseline) || !slices.Equal(first.IDs[:len(baseline)], baseline) {
+				t.Fatalf("%s %s displaced baseline: %v → %v", variant, entry.Path, baseline, first.IDs)
+			}
+			results[variant] = append(results[variant], first)
+			if rejected.TMDBID > 0 && (variant == "B1" || variant == "B3") && !slices.Contains(first.IDs, manualCandidateID(rejected)) {
+				t.Fatalf("%s missed %v: %v", variant, rejected, first)
+			}
+		}
+		current, err := a.db.GetMovieByFilename(t.Context(), key)
+		if err != nil || current == nil || *current != *before {
+			t.Fatalf("listing changed catalog: %+v %v", current, err)
+		}
+		if rejected.TMDBID == 25405 {
+			restarted := NewApp()
+			restarted.ctx, restarted.db, restarted.cfg, restarted.tmdbClient = a.ctx, a.db, a.cfg, a.tmdbClient
+			if got, err := recoveredVariants(restarted, req, tmdb.TMDBCandidate{}, "B1"); err != nil || len(got) != 0 {
+				t.Fatalf("volatile hint survived restart model: %+v %v", got, err)
+			}
+			a.ctx = t.Context()
+			if err := a.ConfirmTMDBCandidate(CandidateConfirmRequest{Filename: key, TMDBID: 25405, MediaType: "movie"}); err != nil {
+				t.Fatal(err)
+			}
+			confirmed, err := a.db.GetMovieByFilename(t.Context(), key)
+			if err != nil || confirmed == nil || confirmed.TmdbID != 25405 || confirmed.MediaType != "movie" ||
+				confirmed.NeedsReview || confirmed.RecognitionSource != "manual_id" {
+				t.Fatalf("manual confirmation: %+v %v", confirmed, err)
+			}
+			if got, err := recoveredVariants(a, req, rejected, "B1"); err != nil ||
+				slices.ContainsFunc(got, func(c tmdb.TMDBCandidate) bool { return manualCandidateID(c) == "movie:25405" }) {
+				t.Fatalf("confirmed hint still offered: %+v %v", got, err)
+			}
+			if err := a.db.DeleteMovieByFilename(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := recoveredVariants(a, req, rejected, "B1"); err != nil || len(got) != 0 {
+				t.Fatalf("deleted hint still offered: %+v %v", got, err)
+			}
+		}
+	}
+	data, err := json.MarshalIndent(results, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("MOVIELIST_RECOVERY_RESULTS"), append(data, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+}

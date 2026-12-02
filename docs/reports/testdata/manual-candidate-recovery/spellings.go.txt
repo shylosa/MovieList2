@@ -1,0 +1,28 @@
+
+// RecoverySpellings is only compiled by the offline overlay.
+func RecoverySpellings(title string) []string {
+	raw := reverseSpellings(title)
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := map[string]bool{normalizeForCompare(title): true}
+	for _, existing := range transliterationVariants(title) {
+		seen[normalizeForCompare(existing)] = true
+	}
+	if soft := softSignTransliteration(title); soft != "" {
+		seen[normalizeForCompare(soft)] = true
+	}
+	// Explore two conventions for chje. The archive already tries че.
+	if alternate := strings.ReplaceAll(raw[0], "чйе", "чэ"); alternate != raw[0] {
+		raw = append(raw, alternate)
+	}
+	var out []string
+	for _, variant := range raw {
+		norm := normalizeForCompare(variant)
+		if !seen[norm] && len(out) < 2 {
+			seen[norm] = true
+			out = append(out, variant)
+		}
+	}
+	return out
+}

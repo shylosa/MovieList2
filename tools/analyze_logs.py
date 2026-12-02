@@ -142,6 +142,7 @@ class Scan:
     retries: Counter = field(default_factory=Counter)
     http_outcomes: Counter = field(default_factory=Counter)
     unit_http: dict = field(default_factory=lambda: defaultdict(Counter))
+    unit_searches: Counter = field(default_factory=Counter)
     ai: dict = field(default_factory=dict)
     batches: dict = field(default_factory=dict)
     fallback: Counter = field(default_factory=Counter)
@@ -187,6 +188,8 @@ class Scan:
                 self.anomalies["missing_or_duplicate_search_attempt_id"] += 1
             else:
                 self.searches.add(search)
+                if unit:
+                    self.unit_searches[unit] += 1
         elif message == "api_request_completed":
             self.add_request(event, unit, batch)
         elif message.startswith("ai_batch_") and batch:
@@ -269,10 +272,19 @@ class Scan:
         for unit_id, unit in self.units.items():
             reported_unit = unit.get("requests")
             if isinstance(reported_unit, dict):
-                observed = self.unit_http[unit_id]
-                categories = (reported_unit.keys() | observed.keys()) - {"tmdb.logical_search"}
-                if any(reported_unit.get(name, 0) != observed[name] for name in categories):
+                http = self.unit_http[unit_id]
+                non_api = {
+                    "tmdb.logical_search": (self.unit_searches[unit_id], "unit_logical_search_count_mismatch"),
+                    "recognition.started": (int(unit_id in self.started_units), "unit_lifecycle_count_mismatch"),
+                }
+                api_names = (reported_unit.keys() | http.keys()) - non_api.keys()
+                if any(not number(reported_unit.get(name, 0)) or reported_unit.get(name, 0) != http[name]
+                       for name in api_names):
                     issues["unit_request_count_mismatch"] += 1
+                for name, (observed, issue) in non_api.items():
+                    value = reported_unit.get(name, 0)
+                    if not number(value) or value != observed:
+                        issues[issue] += 1
         metrics = dict(self.http)
         metrics["tmdb.logical_search"] = len(self.searches)
         metrics["scan.storage_filter_error"] = issues["storage_filter_errors"]
