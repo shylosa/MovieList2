@@ -1,6 +1,6 @@
 # Локальна розробка й перевірка
 
-Виконуйте команди з кореня Git-репозиторію. Вимоги поточного checkout беріть із [go.mod](../../go.mod) та [frontend/package.json](../../frontend/package.json). Зафіксовано Go `1.27.1`, Wails module `v2.16.0`, Node `^20.19.0 || >=22.12.0`, npm і Vite `^8.3.3`. Для Wails CLI використовуйте версію модуля. Ці значення описують manifests. Для діагностики фактично встановлених інструментів див. [movielist-build](../../.agents/skills/movielist-build/SKILL.md).
+Виконуйте команди з кореня Git-репозиторію. Вимоги поточного checkout беріть із [go.mod](../../go.mod) та [frontend/package.json](../../frontend/package.json). Зафіксовано Go `1.27.1`, Wails module `v2.16.0`, Node `^20.19.0 || >=22.12.0`, npm і Vite `^8.3.3`. Для Wails CLI використовуйте версію модуля. Зниження Go в go.mod потребує явного погодження. Ці значення описують manifests. Для діагностики фактично встановлених інструментів див. [movielist-build](../../.agents/skills/movielist-build/SKILL.md).
 
 ```powershell
 go version
@@ -22,15 +22,22 @@ go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
 
 ## Налаштування, логи й експорт
 
-- [Шаблон .env](../../.env.example) і `config.Load` задають ключі та defaults. `Load` пробує `.env` поруч з EXE, далі `.env` у робочій директорії. За відсутності файла редактор може створити його в обраному `EnvPath`. `GetEnvConfig` і `SaveEnvConfig` звертаються лише до цього шляху. SHA-256 revision відхиляє зовнішню зміну, валідатор повертає загальне повідомлення, запис зберігає коментарі, нормалізує CRLF та BOM і замінює файл через temp/sync/rename. Клієнти й env не оновлюються на місці. Після перезапуску збережені папки та моделі мають пріоритет. [config.go](../../internal/config/config.go#L39), [app_env.go](../../app_env.go), [app_env_test.go](../../app_env_test.go)
-- `LOG_LEVEL` застосовується після `Load`: `info`, `debug`, `warn`, `error`; невідоме значення дає INFO. Logger пише `logs/app.jsonl` поруч з EXE, з fallback на робочу директорію, якщо `os.Executable` не спрацював. Wails `OpenLogs` обчислює `logs` від робочої директорії, тому звіряйте фактичний лог потрібного запуску, trace і події збереження. Джерело налаштування документуйте за шаблоном та кодом, без читання секретів. [main.go](../../main.go), [logger.go](../../internal/utils/logger.go#L40), [OpenLogs](../../app.go#L316), [movielist-log-analysis](../../.agents/skills/movielist-log-analysis/SKILL.md)
-- Локальна вітрина використовує `HTML_PATH` (типово `local_index.html`) й локальні постери, мобільна використовує CDN. `SyncToCloud` потребує налаштованого `GOOGLE_SHEET_URL` і локального `credentials.json`. Sheets спочатку очищає аркуш і потім записує дані. GitHub Pages використовує системний Git та його налаштування доступу. Кнопки експорту запускають ці дії явно. [generator.go](../../internal/web/generator.go), [sheets.go](../../internal/sheets/sheets.go#L24), [app.go](../../app.go#L403)
+- Внутрішні файли прив’язані до `Config.BaseDir`: каталог фактичного EXE у звичайній збірці та CWD у Wails dev за доступної робочої директорії. `DB_PATH`, `HTML_PATH` і `POSTERS_DIR` мають належати цій базі. Посилання на нові локальні постери відносні, зовнішні джерела зберігають свої шляхи. [config.go](../../internal/config/config.go), [internal_paths.go](../../internal/config/internal_paths.go), [Докази переносності](../reports/PORTABLE_PATHS_3_0_2.md)
+- [Шаблон .env](../../.env.example) і `config.Load` задають ключі та defaults. `Load` читає `.env` тільки з `Config.BaseDir`. За відсутності файла редактор може створити його в обраному `EnvPath`. `GetEnvConfig` і `SaveEnvConfig` звертаються лише до цього шляху. SHA-256 revision відхиляє зовнішню зміну, валідатор повертає загальне повідомлення, запис зберігає коментарі, нормалізує CRLF та BOM і замінює файл через temp/sync/rename. Клієнти й env не оновлюються на місці. Після перезапуску збережені папки та моделі мають пріоритет. [config.go](../../internal/config/config.go), [app_env.go](../../app_env.go), [app_env_test.go](../../app_env_test.go)
+- `LOG_LEVEL` застосовується після `Load`: `info`, `debug`, `warn`, `error`; невідоме значення дає INFO. Logger і Wails `OpenLogs` використовують `logs` від тієї самої `Config.BaseDir`. Журнал `app.jsonl` дописується між запусками. Якщо базу неможливо визначити, `main` завершується до ініціалізації логера. Звіряйте лог конкретного запуску, trace і події збереження. Джерело налаштування документуйте за шаблоном та кодом, без читання секретів. [main.go](../../main.go), [logger.go](../../internal/utils/logger.go#L40), [OpenLogs](../../app.go#L285), [movielist-log-analysis](../../.agents/skills/movielist-log-analysis/SKILL.md)
+- Локальна вітрина використовує `HTML_PATH` (типово `local_index.html`) й локальні постери, мобільна використовує CDN. `SyncToCloud` потребує налаштованого `GOOGLE_SHEET_URL` і `credentials.json` із базового каталогу. Sheets спочатку очищає аркуш і потім записує дані. GitHub Pages використовує системний Git та його налаштування доступу. Кнопки експорту запускають ці дії явно. [generator.go](../../internal/web/generator.go), [sheets.go](../../internal/sheets/sheets.go#L24), [SyncToCloud](../../app.go#L384)
+
+## Контрольоване A/B-порівняння
+
+1. Зафіксуйте вихідний HEAD (A), одну зміну (B), однакові входи й детерміновані відповіді, наприклад через fake transport. Для identity задайте незалежний oracle очікуваних `(тип, TMDB ID)` або unresolved.
+2. Проведіть A і B через той самий штатний entry point. Зафіксуйте правильні, хибні, unresolved і review-результати, послідовність та кількість HTTP-спроб за класами. За потреби перевірте запис, rollback, cancellation і конкуренцію. Міряйте пов’язані витрати, включно з AI-запитами.
+3. Зафіксуйте у звіті команди, фікстури або спосіб відтворення, дельти, обмеження та рішення ACCEPT / PARTIAL / REJECT. Повернення відхиленої поведінки потребує нових доказів. Живі перевірки потребують окремого дозволу. [Приклади](../reports/RECOGNITION_REFACTOR_EXPERIMENTS.md)
 
 ## Вибір перевірки
 
 | Зміна | Пропорційна перевірка |
 | --- | --- |
-| Лише документація | `git status --short`, diff/stat, `git diff --check`, відносні посилання, символи, UTF-8 без BOM, LF, відсутність секретів. Для зміненого скіла додатково перевірити його формат за скілом. |
+| Лише документація | `git status --short`, diff/stat, `git diff --check`, відносні посилання, символи, UTF-8 без BOM, LF, відсутність секретів. Для змінених Skills використайте доступний `quick_validate.py` зі `skill-creator`, для конфігурацій reviewer перевірте парсинг TOML. |
 | Go | `gofmt` для змінених Go-файлів, адресні `go test`/`go vet`; для shared contracts — `go test ./...` і `go vet ./...`. Якщо змінено Bridge, перевірити frontend. |
 | Frontend | `npm --prefix frontend test` для JS, `npm --prefix frontend run build` для Vite, ручний Wails-сценарій за потреби. npm build запускає sync metadata. |
 | Версія або інструменти | Для версії `go test ./internal/version`, `npm --prefix frontend test` і `.\build.ps1`. Для залежностей, CLI і розширеного набору див. скіли. |
@@ -38,6 +45,8 @@ go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
 [movielist-verify](../../.agents/skills/movielist-verify/SKILL.md), [movielist-build](../../.agents/skills/movielist-build/SKILL.md), [movielist-docs](../../.agents/skills/movielist-docs/SKILL.md)
 
 Go suite має локальні fake transports/servers, тимчасові БД та підміни диска й подій. Для інтеграційних тестів GitHub Pages потрібен системний Git у PATH. Тести створюють тимчасові bare-репозиторії та дозволяють лише файловий транспорт. JS suite перевіряє модулі та sync-version через Node. Для живих запитів і локальної БД є окремі опт-іни, які слід залишати невстановленими в звичайних прогонах. [app_github_test.go](../../app_github_test.go), [app_lifecycle_github_test.go](../../app_lifecycle_github_test.go), [gemini_test.go](../../internal/ai/gemini_test.go), [frontend/package.json](../../frontend/package.json)
+
+Для зміни поведінки покрийте регресію. У звичайному прогоні залишайте `MOVIELIST_LIVE_*` та інші опт-іни реальних даних невстановленими.
 
 Перевірки, які компілюють root package, потребують згенерованих assets у `frontend/dist`, бо `main.go` вбудовує цей каталог. У чистому clone, коли завдання потребує цих перевірок, підготуйте frontend через `npm --prefix frontend ci` та `npm --prefix frontend run build`. Враховуйте, що build запускає sync версії. [main.go](../../main.go#L18), [.gitignore](../../.gitignore), [frontend/package.json](../../frontend/package.json)
 
@@ -48,4 +57,4 @@ Go suite має локальні fake transports/servers, тимчасові Б�
 | `MOVIELIST_LIVE_GROQ_INFERENCE=1` | Реальне синтетичне розпізнавання й переклад, витрата квоти. `MOVIELIST_LIVE_GROQ_MODELS` задає список для recognition. [groq_live_test.go](../../internal/ai/groq_live_test.go) |
 | `MOVIELIST_CLEANUP_MODELS_DB` | Окремий опт-ін із шляхом до БД, який може змінити збережений вибір Gemini. Застосовуйте лише до явно погодженої БД. [app_checklist_live_test.go](../../app_checklist_live_test.go#L70) |
 
-Живі запити, запуски на реальній медіатеці, експорт і публікація потребують окремого погодження. Для production-приймання потрібні конкретний Wails-сценарій або новий лог відповідного запуску. [DESIGN_CHECKLIST.md](../../DESIGN_CHECKLIST.md), [movielist-verify](../../.agents/skills/movielist-verify/SKILL.md)
+У діагностиці використовуйте `slog` і trace ID, обмежуйте частоту IPC-подій і маскуйте сирі payload, промпти, dotenv parser errors та приватні значення Git. Для production-приймання зафіксуйте конкретний ручний Wails-сценарій або новий лог відповідного запуску, наданий користувачем. Прогін синтетичних фікстур підтверджує тільки перевірені сценарії. [DESIGN_CHECKLIST.md](../../DESIGN_CHECKLIST.md), [movielist-verify](../../.agents/skills/movielist-verify/SKILL.md)

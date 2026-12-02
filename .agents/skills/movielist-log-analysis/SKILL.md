@@ -5,37 +5,12 @@ description: Analyze MovieList scan or correction logs and assess whether eviden
 
 # MovieList Log Analysis
 
-Analyze the supplied log or requested local session without changing code, catalog data, or checklist status unless separately requested. Follow [AGENTS.md](../../../AGENTS.md).
+Use [AGENTS.md](../../../AGENTS.md) and the supplied log or requested session. MovieList appends to `logs/app.jsonl` under the running installation’s base directory. Locate the relevant log without launching MovieList. [Log locations](../../../docs/operations/DEVELOPMENT.md#налаштування-логи-й-експорт)
 
-## Evidence
+1. Stream JSONL programmatically. Retain line numbers and group `msg` counts by `trace_id`, operation and time window. Count malformed or truncated records and events without a trace separately. Timestamps lack an offset. Confirm the session timezone before conversion.
+2. Extract a compact summary. For scans, use `scan_completed`, `cancelled`, `scan_cancelled` and preceding errors to assess completeness. Compare `processed_total` with `tmdb_accepted + ai_accepted + unresolved` and check `resolved = tmdb_accepted + ai_accepted`. Use `disk_total` as inventory size. `needs_review` can include confirmed records. Investigate discrepancies using `batch_save_success` and `recognition_saved`. A deferred completion event establishes finalization.
+3. Identify anomalies in persistence, recognition and localization, cancellation or provider usage. Compare `tmdb_search_calls`, `tmdb_details_calls`, Gemini counters, `groq_calls` and legacy `grok_calls` where present. TMDB search/details count HTTP attempts for those endpoint classes, including retries. Alias, IMDb and poster traffic is outside these counters. Distinguish absent fields from zero and consider concurrent operations sharing client counters.
+4. Inspect only relevant raw records and their emitters. Correlate parsing, typed lookup, rescue, AI verification and persistence. Separate quota, throttling, request-size, model availability, transport and cancellation from final failure. Redact secrets and private data, raw errors, URLs and provider payloads in evidence. [Scan summary](../../../app.go#L671), [Persistence](../../../app_recognition_log.go), [Request counters](../../../internal/tmdb/client.go#L881), [Recognition](../../../docs/architecture/RECOGNITION.md)
+5. Report scope, counters, anomalies, redacted trace or file/line references and gaps in Ukrainian. A confirmed saved identity requires evidence of typed TMDB verification and persistence. End with a code-change decision (required fix, optional improvement, none, or insufficient evidence). Give actionable items priority, scope, expected behavior and verification, including API costs where relevant. Flag policy changes for a separate decision and give the smallest missing evidence when needed. Implementation requires a separate request.
 
-Logs are JSONL, normally `logs/app.jsonl` beside the running executable, and append across sessions. Do not assume the repository log is the current production log. Use the supplied path or identify available logs without launching the app.
-
-Start with event counts and operation boundaries, then inspect relevant records only. Use a streaming JSONL reader for large files rather than dumping the whole log. Group by `trace_id`, timestamp, and operation; preserve file and line references. Missing traces and malformed/truncated lines are evidence gaps; do not silently discard them or merge unrelated scans.
-
-Never print keys, authorization values, raw provider payloads, or unredacted URLs/errors. Report any secret's presence and location without reproducing it. Timestamps have no UTC offset; confirm the session timezone before converting them.
-
-## Interpretation
-
-- `scan_completed` is emitted by deferred finalization even on cancellation or earlier failure. Inspect `cancelled`, `scan_cancelled`, and preceding errors before calling a scan successful.
-- For complete successful scans, check `processed_total = tmdb_accepted + ai_accepted + unresolved`. `disk_total` is collection size, not the recognition denominator. Interpret incomplete-scan mismatches in their cancellation/error context.
-- Distinguish unresolved items from verified but suspicious records; `needs_review` is not an unresolved count. Check `resolved = tmdb_accepted + ai_accepted`.
-- Compare TMDB search/details/cache counters, Gemini counters, `groq_calls`, and legacy `grok_calls`. They measure requests, not unique movies or final correctness. Retries alone do not prove final failure.
-- Trace suspect filenames through parsing, typed TMDB lookup, folder/transliteration rescue, AI verification, and persistence. Verify event meanings in `app.go`, `internal/tmdb/`, or `internal/ai/` only for involved paths.
-- Separate quota/rate limits, account input limits such as `request_too_large`, unavailable models, network errors, and cancellation. Failed attempts followed by successful fallback differ from final unresolved results.
-
-Recognition requires a verified TMDB ID greater than zero. AI-supplied IDs or plausible titles alone do not establish identity. Use final verification/persistence evidence; if absent, say the identity is unconfirmed. Synthetic checks do not establish full-library scan quality.
-
-Give a concise Ukrainian report: session scope, counters, actionable anomalies with trace/file/line evidence, and uncertainty. Separate observations from hypotheses. Do not complete manual production checks from partial logs or start live API requests to fill evidence gaps.
-
-## Code-change decision
-
-Every report must end with an explicit assessment of whether code changes are needed: required fixes, recommended improvements, no changes needed, or insufficient evidence. Explain the decision using log evidence and the relevant code or project contract; do not equate an unexpected result, unresolved file, provider failure, or original-title fallback with a code defect.
-
-For actionable changes, provide a short numbered list that the user can approve in one follow-up command. Each item must state the problem and evidence (trace/file/line), priority, concrete implementation scope, expected behavior, and proportional verification. Inspect only the involved code when necessary to make the recommendation actionable. Distinguish confirmed defects from hypotheses and optional improvements; describe material costs or risks such as extra API calls.
-
-Separate fixes that preserve existing requirements from changes to product policy or critical invariants. For a policy change, identify the current rule, proposed replacement, and the decision the user must make. Do not silently include it in the fix list or treat a generic instruction to implement recommended fixes as authorization to override that rule.
-
-If no changes are justified, say why and do not invent work. If evidence is insufficient, identify the smallest missing evidence or targeted diagnostic change needed to decide; do not ask for another identical run when existing logging cannot resolve the uncertainty.
-
-Keep the assessment concise and finish actionable recommendations with a scoped follow-up command, for example: “Впровадь рекомендовані виправлення 1 і 2”. The analysis itself does not authorize implementation; preserve the read-only scope until the user separately requests changes.
+The 3.0.3 workflow uses a local streaming reader. After acceptance of [Observability](../../../ROADMAP.md), update this procedure to match the delivered analyzer and schema.
