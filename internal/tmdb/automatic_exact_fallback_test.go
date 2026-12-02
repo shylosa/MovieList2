@@ -60,7 +60,7 @@ func TestAutomaticExactFallback(t *testing.T) {
 			want:         r2Identity{MediaTypeTV, 73}, wantDetails: 1, mustOmitYear: true,
 		},
 		{
-			name: "soft_sign_missing_from_release", file: "Genialnyj.plan.2026.mkv", query: "Гениальный план", locale: "en-US", endpoint: movie,
+			name: "soft_sign_missing_from_release", file: "Genialnyj.plan.2026.AMZN.WEB-DLRip.AVC.mkv", query: "Гениальный план", locale: "en-US", endpoint: movie,
 			results:      `{"results":[{"id":1561726,"title":"Masterplan","release_date":"2026-01-01"}]}`,
 			translations: `{"id":1561726,"translations":[{"data":{"title":"Гениальный план"}}]}`,
 			want:         r2Identity{MediaTypeMovie, 1561726}, wantDetails: 1, detailsYear: "2026", mustOmitYear: true,

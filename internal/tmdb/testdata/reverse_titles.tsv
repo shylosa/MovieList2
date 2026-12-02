@@ -1,0 +1,51 @@
+group	input	cyrillic	oracle	expect
+audit	Banshi.Inisherina.2022.WEB-DLRip.avi	Банши Инишерина	movie:674324	known-miss
+audit	Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi	Дом конца времён	movie:207686	top3
+audit	Ebigejl.2024.WEB-DLRip.AVC.mkv	Эбигейл	movie:1111873	top3
+audit	Genialnyj.plan.2026.AMZN.WEB-DLRip.AVC.mkv	Гениальный план	movie:1561726	top3
+audit	Iz.Tmy.2O16.D.BDRip.H.264.NNM-CLUB.mkv	Из тьмы 2о16 д	movie:312831	known-miss
+audit	Kanikuly.mechty.2014.RUS.BDRip.XviD.AC3.-HQCLUB.avi	Каникулы мечты	movie:276843	known-miss
+audit	Konec tura 2O15 HDRip 1400.avi	Конец тура	movie:249688	known-miss
+audit	Konklav.2024.AMZN.WEB-DLRip.AVC.mkv	Конклав	movie:974576	top3
+audit	Luchshee.Predlojenie.2013.Dual.BDRip-AVC.mkv	Лучшее предложение	movie:152742	top3
+audit	Odnim.menshe.2013.D.HDRip.avi	Одним меньше	movie:102362	known-miss
+audit	Plennicy_2013_BDRip_Dub_by_Dalemake.avi	Пленницы	movie:146233	top3
+audit	Podarok.2015.D.HDRip.2.05GB.avi	Подарок	movie:328425	top3
+audit	Sekretnyi.Agent.2017.DUAL.BDRip.NNM-CLUB.mkv	Секретный агент	movie:291276	top3
+audit	Stuk.v.hizhine.2023.AMZN.WEB-DLRip.AVC.mkv	Стук в хижине	movie:631842	top3
+audit	Tri.Iksa.2.Novy'y.Uroven'.2005.DUAL.BDRip.XviD.AC3.-HQCLUB.avi	Три икса 2 новый уровень	movie:11679	known-miss
+audit	Ubiystvennyiy.podkast.2022.WEB-DLRip.ELEKTRI4KA.UNIONGANG.avi	Убийственный подкаст	movie:842948	known-miss
+audit	Uspet.Do.Polunochi.1988.DUAL.BDRip.XviD.AC3.-HRIME.avi	Успеть до полуночи	movie:9013	known-miss
+audit	Vorovka_knig_(2013).HDRip-AVC.DUB.ENG_[All.Films][RG].mkv	Воровка книг	movie:203833	top3
+audit	Vrag.2013.DUAL.BDRip.x264.-HELLYWOOD.mkv	Враг	movie:181886	top3
+audit	Vremya.Ubivat.1996.TRIPLE.BDRip-AVC.AC3.-HRIME.mkv	Время убивать	movie:1645	known-miss
+audit	Zabiraja.Chjensa.2009.P.DVDRip.avi	Забирая Ченса	movie:25405	top3
+dev	Tretyi lishnyi	Третий лишний	-	top3
+dev	Dorozhnoe prikljuchenie	Дорожное приключение	-	top3
+dev	Nochnoj Rejs	Ночной рейс	-	top3
+dev	Shchuka 2	Щука 2	-	top3
+dev	Khata	Хата	-	top3
+dev	Mala Kalynivka	Мала Калинівка	-	top3
+dev	Zhuravka	Журавка	-	top3
+dev	Svit Сонця	-	-	skip
+dev	Inception	-	-	skip
+dev	The Dark Knight	-	-	skip
+dev	Glass Box	-	-	skip
+dev	Qzxv	-	-	skip
+dev	Knock	-	-	skip
+dev	tt1234567	-	-	skip
+dev	Ёж	-	-	skip
+holdout	Kozivka	Козівка	-	top3
+holdout	Schuka 12	Щука 12	-	top3
+holdout	Novyi chas	Новый час	-	known-miss
+holdout	Snezhnaya dolina	Снежная долина	-	top3
+holdout	Proekt 27	Проект 27	-	known-miss
+holdout	Rivka 4	Рівка 4	-	top3
+holdout	Night Ferry	-	-	skip
+holdout	Vroom	?	-	probe
+holdout	Книга Two	-	-	skip
+blind	Krylivka	Крилівка	-	top3
+blind	Dolya	Доля	-	top3
+blind	Chjornyj lis	Чёрный лис	-	top3
+blind	Dym nad morem	Дым над морем	-	known-miss
+blind	Port 19	-	-	skip

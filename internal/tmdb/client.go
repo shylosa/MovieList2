@@ -244,6 +244,7 @@ func (c *Client) FetchFromParsed(ctx context.Context, parsed ParsedFile, filenam
 		return nil, err
 	}
 
+	ctx = withSearchAttempts(ctx)
 	// 🟢 ДОДАНО: Очищуємо омогліфи одразу після парсингу
 	parsed.CleanTitle = resolveHomoglyphs(parsed.CleanTitle)
 
@@ -313,6 +314,7 @@ func (c *Client) searchExactAfterMiss(ctx context.Context, parsed ParsedFile, fi
 		return nil, ctx.Err()
 	}
 	logger := utils.LoggerWithTrace(ctx)
+	optionalLookupFailed := false
 	search := func(query string, locales []string) (*MovieInfo, error) {
 		if !utils.HasCyrillic(query) {
 			return nil, ctx.Err()
@@ -325,6 +327,7 @@ func (c *Client) searchExactAfterMiss(ctx context.Context, parsed ParsedFile, fi
 		}
 		if err != nil {
 			// Failure of an optional lookup preserves the ordinary clean miss.
+			optionalLookupFailed = true
 			logger.Warn("exact_fallback_failed", slog.Any("error", err))
 		}
 		if info != nil {
@@ -345,10 +348,17 @@ func (c *Client) searchExactAfterMiss(ctx context.Context, parsed ParsedFile, fi
 		}
 	}
 	// Use the same conservative spelling variant as the manual candidate search.
+	var triedSoftSign string
 	if len(variants) > 0 {
-		return search(softSignTransliteration(title), []string{"uk-UA", "ru-RU", "en-US"})
+		triedSoftSign = softSignTransliteration(title)
+		if info, err := search(triedSoftSign, []string{"uk-UA", "ru-RU", "en-US"}); info != nil || err != nil {
+			return info, err
+		}
 	}
-	return nil, ctx.Err()
+	if optionalLookupFailed || parsed.Year == 0 || parsed.IMDBID != "" {
+		return nil, ctx.Err()
+	}
+	return c.searchReverseSpellings(ctx, parsed, filename, triedSoftSign)
 }
 
 type imdbFindResponse struct {
