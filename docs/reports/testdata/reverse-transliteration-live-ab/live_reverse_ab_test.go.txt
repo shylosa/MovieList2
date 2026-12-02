@@ -1,0 +1,242 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/joho/godotenv"
+	"movielist-app/internal/tmdb"
+)
+
+type liveReverseInput struct {
+	Root  string
+	Cases []struct{ Group, Path, Oracle, Cyrillic string }
+}
+
+type liveReverseResponse struct {
+	Status int
+	Body   []byte
+}
+
+type liveReverseRequest struct {
+	Key    string
+	Status int
+}
+
+type liveReverseResult struct {
+	Path, Oracle, Type, Reason      string
+	ID                              int
+	Review, AI, Failed              bool
+	HTTP                            []liveReverseRequest
+	Poster, Retries, OptionalErrors int
+	Events                          []map[string]any
+}
+
+type liveReverseTransport struct {
+	responses         map[string]liveReverseResponse
+	base              *http.Transport
+	current           *liveReverseResult
+	external, missing int
+	err               error
+}
+
+func (tr *liveReverseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet || req.URL.Scheme != "https" {
+		return nil, errors.New("unexpected request method or scheme")
+	}
+	if req.URL.Host == "image.tmdb.org" {
+		tr.current.Poster++
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+	}
+	if req.URL.Host != "api.themoviedb.org" || !strings.HasPrefix(req.URL.Path, "/3/") {
+		return nil, errors.New("unexpected request host or endpoint")
+	}
+	q := req.URL.Query()
+	q.Del("api_key")
+	key := req.URL.EscapedPath()
+	if len(q) > 0 {
+		key += "?" + q.Encode()
+	}
+	entry, exists := tr.responses[key]
+	if !exists {
+		if tr.base == nil {
+			tr.missing++
+			return nil, errors.New("fixture missing")
+		}
+		if tr.err != nil || tr.external >= 600 {
+			return nil, errors.New("live collection stopped")
+		}
+		tr.external++
+		resp, err := tr.base.RoundTrip(req)
+		if err != nil {
+			tr.err = errors.New("TMDB transport failure")
+			return nil, tr.err
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+		if err != nil || len(body) >= 8<<20 {
+			tr.err = errors.New("TMDB response read or size failure")
+			return nil, tr.err
+		}
+		entry = liveReverseResponse{Status: resp.StatusCode, Body: body}
+		tr.responses[key] = entry
+		if resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 429 || resp.StatusCode >= 500 {
+			tr.err = errors.New("TMDB auth, rate or server error")
+		}
+	}
+	tr.current.HTTP = append(tr.current.HTTP, liveReverseRequest{Key: key, Status: entry.Status})
+	return &http.Response{StatusCode: entry.Status, Body: io.NopCloser(bytes.NewReader(entry.Body))}, nil
+}
+
+func liveReverseRead(t *testing.T, path string, target any) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, target); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func liveReverseWrite(t *testing.T, path string, value any) {
+	t.Helper()
+	b, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(b, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReverseLiveABRecorder(t *testing.T) {
+	dir := os.Getenv("MOVIELIST_REVERSE_AB_DIR")
+	if dir == "" {
+		t.Skip("requires a captured fixture directory")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	var inputs liveReverseInput
+	liveReverseRead(t, filepath.Join(dir, "cases.json"), &inputs)
+	cassette := filepath.Join(dir, "responses.json")
+	tr := &liveReverseTransport{responses: make(map[string]liveReverseResponse)}
+	if _, err := os.Stat(cassette); !os.IsNotExist(err) {
+		liveReverseRead(t, cassette, &tr.responses)
+	}
+	key := "fixture"
+	if os.Getenv("MOVIELIST_REVERSE_AB_MODE") == "record" {
+		key = os.Getenv("TMDB_API_KEY")
+		if key == "" {
+			values, _ := godotenv.Read(".env")
+			key = values["TMDB_API_KEY"]
+		}
+		if key == "" {
+			t.Fatal("TMDB key unavailable")
+		}
+		tr.base = http.DefaultTransport.(*http.Transport).Clone()
+		tr.base.Proxy = nil
+		defer tr.base.CloseIdleConnections()
+		t.Cleanup(func() { liveReverseWrite(t, cassette, tr.responses) })
+	}
+
+	a, home := newTestAppDB(t, nil)
+	root := filepath.Join(home, inputs.Root)
+	a.cfg.MediaFolderPath = root
+	a.cfg.PostersDir = filepath.Join(home, "posters")
+	a.cfg.TMDBAPIKey = key
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+	a.tmdbClient.SetTransport(tr)
+	paths := make([]string, 0, len(inputs.Cases))
+	keys := make(map[string]bool)
+	for _, c := range inputs.Cases {
+		p := filepath.Join(root, filepath.FromSlash(c.Path))
+		if !filepath.IsLocal(c.Path) || keys[a.getFileIdentifier(p)] {
+			t.Fatal("non-local path or duplicate catalogue key")
+		}
+		paths = append(paths, p)
+		keys[a.getFileIdentifier(p)] = true
+	}
+	if len(detectGroupedTV(ctx, paths)) != 0 {
+		t.Fatal("sequential measurement requires no grouped TV in the sample")
+	}
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var results []liveReverseResult
+	for i, path := range paths {
+		obs := liveReverseResult{Path: inputs.Cases[i].Path, Oracle: inputs.Cases[i].Oracle}
+		tr.current = &obs
+		logs.Reset()
+		save, queue, _ := a.processScanResults(ctx, a.runTMDBScan(ctx, []string{path}))
+		if ctx.Err() != nil {
+			t.Fatal("recognition canceled")
+		}
+		obs.AI = len(queue) == 1 && queue[0] == path
+		if obs.AI && len(save) == 0 {
+			// The local recorder consumes the queue and returns no identity.
+			save = append(save, buildUnresolvedMovie(a.getFileIdentifier(path), path))
+		}
+		if len(save) != 1 || len(queue) > 1 {
+			t.Fatal("unexpected scan result")
+		}
+		if err := a.saveRecognitionBatch(ctx, save, "live_ab"); err != nil {
+			t.Fatal("isolated SQLite write failed")
+		}
+		m, err := a.db.GetMovieByFilename(ctx, a.getFileIdentifier(path))
+		if err != nil || m == nil {
+			t.Fatal("isolated SQLite read failed")
+		}
+		obs.ID, obs.Type, obs.Review, obs.Reason = m.TmdbID, m.MediaType, m.NeedsReview, m.ReviewReason
+		scan := bufio.NewScanner(&logs)
+		for scan.Scan() {
+			var event map[string]any
+			if json.Unmarshal(scan.Bytes(), &event) != nil {
+				t.Fatal("invalid diagnostic log")
+			}
+			msg, _ := event["msg"].(string)
+			switch msg {
+			case "tmdb_request_attempt_failed":
+				obs.Retries++
+			case "tmdb_search_error":
+				obs.Failed = true
+			case "exact_fallback_failed", "search_candidate_aliases_failed", "search_candidate_details_failed":
+				obs.OptionalErrors++
+			}
+			switch msg {
+			case "reverse_spelling_resolved", "manual_exact_candidate_selected", "candidate_hard_rejected",
+				"best_candidate_rejected", "candidate_score_breakdown", "exact_fallback_details_year_rejected",
+				"year_rejection", "grouped_tv_applied", "transliteration_detected":
+				delete(event, "time")
+				delete(event, "trace_id")
+				delete(event, "level")
+				obs.Events = append(obs.Events, event)
+			}
+		}
+		if scan.Err() != nil {
+			t.Fatal("cannot read diagnostic log")
+		}
+		results = append(results, obs)
+		if tr.err != nil {
+			t.Fatal(tr.err)
+		}
+	}
+	if tr.missing != 0 {
+		t.Fatalf("%d requests missing from the shared fixture", tr.missing)
+	}
+	liveReverseWrite(t, filepath.Join(dir, "results-"+os.Getenv("MOVIELIST_REVERSE_AB_LABEL")+".json"), results)
+	t.Logf("files=%d external=%d fixture_keys=%d", len(results), tr.external, len(tr.responses))
+}

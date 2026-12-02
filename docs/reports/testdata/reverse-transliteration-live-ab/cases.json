@@ -1,0 +1,161 @@
+{
+  "Root": "Фильмы",
+  "Cases": [
+    {
+      "Group": "audit",
+      "Path": "Banshi.Inisherina.2022.WEB-DLRip/Banshi.Inisherina.2022.WEB-DLRip.avi",
+      "Oracle": "movie:674324",
+      "Cyrillic": "Банши Инишерина"
+    },
+    {
+      "Group": "audit",
+      "Path": "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi",
+      "Oracle": "movie:207686",
+      "Cyrillic": "Дом конца времён"
+    },
+    {
+      "Group": "audit",
+      "Path": "Ebigejl.2024.WEB-DLRip.AVC.mkv",
+      "Oracle": "movie:1111873",
+      "Cyrillic": "Эбигейл"
+    },
+    {
+      "Group": "audit",
+      "Path": "Genialnyj.plan.2026.AMZN.WEB-DLRip.AVC.mkv",
+      "Oracle": "movie:1561726",
+      "Cyrillic": "Гениальный план"
+    },
+    {
+      "Group": "audit",
+      "Path": "Iz.Tmy.2O16.D.BDRip.H.264.NNM-CLUB.mkv",
+      "Oracle": "movie:312831",
+      "Cyrillic": "Из тьмы"
+    },
+    {
+      "Group": "audit",
+      "Path": "Kanikuly.mechty.2014.RUS.BDRip.XviD.AC3.-HQCLUB.avi",
+      "Oracle": "movie:276843",
+      "Cyrillic": "Каникулы мечты"
+    },
+    {
+      "Group": "audit",
+      "Path": "Konec tura 2O15 HDRip 1400.avi",
+      "Oracle": "movie:249688",
+      "Cyrillic": "Конец тура"
+    },
+    {
+      "Group": "audit",
+      "Path": "Konklav.2024.AMZN.WEB-DLRip.AVC.mkv",
+      "Oracle": "movie:974576",
+      "Cyrillic": "Конклав"
+    },
+    {
+      "Group": "audit",
+      "Path": "Luchshee.Predlojenie.2013.Dual.BDRip-AVC.mkv",
+      "Oracle": "movie:152742",
+      "Cyrillic": "Лучшее предложение"
+    },
+    {
+      "Group": "audit",
+      "Path": "Odnim.menshe.2013.D.HDRip.avi",
+      "Oracle": "movie:102362",
+      "Cyrillic": "Одним меньше"
+    },
+    {
+      "Group": "audit",
+      "Path": "Plennicy_2013_BDRip_Dub_by_Dalemake.avi",
+      "Oracle": "movie:146233",
+      "Cyrillic": "Пленницы"
+    },
+    {
+      "Group": "audit",
+      "Path": "Podarok.2015.D.HDRip.2.05GB.avi",
+      "Oracle": "movie:328425",
+      "Cyrillic": "Подарок"
+    },
+    {
+      "Group": "audit",
+      "Path": "Sekretnyi.Agent.2017.DUAL.BDRip.NNM-CLUB.mkv",
+      "Oracle": "movie:291276",
+      "Cyrillic": "Секретный агент"
+    },
+    {
+      "Group": "audit",
+      "Path": "Stuk.v.hizhine.2023.AMZN.WEB-DLRip.AVC.mkv",
+      "Oracle": "movie:631842",
+      "Cyrillic": "Стук в хижине"
+    },
+    {
+      "Group": "audit",
+      "Path": "Tri.Iksa.2.Novy'y.Uroven'.2005.DUAL.BDRip.XviD.AC3.-HQCLUB/Tri.Iksa.2.Novy'y.Uroven'.2005.DUAL.BDRip.XviD.AC3.-HQCLUB.avi",
+      "Oracle": "movie:11679",
+      "Cyrillic": "Три икса 2 новый уровень"
+    },
+    {
+      "Group": "audit",
+      "Path": "Ubiystvennyiy.podkast.2022.WEB-DLRip.ELEKTRI4KA.UNIONGANG/Ubiystvennyiy.podkast.2022.WEB-DLRip.ELEKTRI4KA.UNIONGANG.avi",
+      "Oracle": "movie:842948",
+      "Cyrillic": "Убийственный подкаст"
+    },
+    {
+      "Group": "audit",
+      "Path": "Uspet.Do.Polunochi.1988.DUAL.BDRip.XviD.AC3.-HRIME/Uspet.Do.Polunochi.1988.DUAL.BDRip.XviD.AC3.-HRIME.avi",
+      "Oracle": "movie:9013",
+      "Cyrillic": "Успеть до полуночи"
+    },
+    {
+      "Group": "audit",
+      "Path": "Vorovka_knig_(2013).HDRip-AVC.DUB.ENG_[All.Films][RG].mkv",
+      "Oracle": "movie:203833",
+      "Cyrillic": "Воровка книг"
+    },
+    {
+      "Group": "audit",
+      "Path": "Vrag.2013.DUAL.BDRip.x264.-HELLYWOOD.mkv",
+      "Oracle": "movie:181886",
+      "Cyrillic": "Враг"
+    },
+    {
+      "Group": "audit",
+      "Path": "Vremya.Ubivat.1996.TRIPLE.BDRip-AVC.AC3.-HRIME.mkv",
+      "Oracle": "movie:1645",
+      "Cyrillic": "Время убивать"
+    },
+    {
+      "Group": "audit",
+      "Path": "Zabiraja.Chjensa.2009.P.DVDRip.avi",
+      "Oracle": "movie:25405",
+      "Cyrillic": "Забирая Ченса"
+    },
+    {
+      "Group": "EN",
+      "Path": "Annihilation 2018 WEBRip 1080p-LQ.mkv",
+      "Oracle": "movie:300668",
+      "Cyrillic": ""
+    },
+    {
+      "Group": "Cyrillic",
+      "Path": "40 свиданий, 40 ночей_2026_WEB-DLRip.avi",
+      "Oracle": "movie:1431804",
+      "Cyrillic": ""
+    },
+    {
+      "Group": "Translit",
+      "Path": "Chernaya babochka 2017 HDRip.avi",
+      "Oracle": "movie:76812",
+      "Cyrillic": ""
+    },
+    {
+      "Group": "Oculus",
+      "Path": "Oculus 2013 BDRip.avi",
+      "Oracle": "movie:157547",
+      "Cyrillic": ""
+    },
+    {
+      "Group": "Guarding Stars",
+      "Path": "Охрана звёзд.2026.DUB.WEB-DLRip.x264.seleZen.mkv",
+      "Oracle": "movie:1551025",
+      "Cyrillic": ""
+    }
+  ]
+}
