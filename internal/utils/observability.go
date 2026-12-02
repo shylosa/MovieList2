@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -102,22 +103,43 @@ type BuildMetadata struct {
 	Dirty  *bool
 }
 
+// Set together by the build wrapper. Ordinary Go builds use VCS stamping.
+var (
+	linkedRevision string
+	linkedDirty    string
+	fullRevision   = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+)
+
 func ReadBuildMetadata(mode string) BuildMetadata {
-	b := BuildMetadata{Mode: mode, Commit: "unknown"}
-	if info, ok := debug.ReadBuildInfo(); ok {
+	if b, ok := buildMetadata(mode, linkedRevision, linkedDirty); ok {
+		return b
+	}
+	info, _ := debug.ReadBuildInfo()
+	return stampedBuildMetadata(mode, info)
+}
+
+func stampedBuildMetadata(mode string, info *debug.BuildInfo) BuildMetadata {
+	var revision, modified string
+	if info != nil {
 		for _, setting := range info.Settings {
 			switch setting.Key {
 			case "vcs.revision":
-				b.Commit = setting.Value
+				revision = setting.Value
 			case "vcs.modified":
-				if setting.Value == "true" || setting.Value == "false" {
-					dirty := setting.Value == "true"
-					b.Dirty = &dirty
-				}
+				modified = setting.Value
 			}
 		}
 	}
+	b, _ := buildMetadata(mode, revision, modified)
 	return b
+}
+
+func buildMetadata(mode, revision, modified string) (BuildMetadata, bool) {
+	if !fullRevision.MatchString(revision) || (modified != "true" && modified != "false") {
+		return BuildMetadata{Mode: mode, Commit: "unknown"}, false
+	}
+	dirty := modified == "true"
+	return BuildMetadata{Mode: mode, Commit: revision, Dirty: &dirty}, true
 }
 
 // ObserveHTTP copies a client and delegates every transport call unchanged.

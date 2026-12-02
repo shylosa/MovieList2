@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -38,8 +39,9 @@ TIMELINE_FIELDS = (
     "query", "search_language", "query_year", "target_year", "candidate_year", "year", "result_index",
     "score", "threshold", "identity_score", "titleScore", "yearScore", "langScore", "popBonus",
     "diamond_bonus", "type_score", "reason_code", "needs_review", "review_reason", "persistence",
-    "reason", "finalScore", "recognition_phase", "member_recognition_id",
+    "reason", "finalScore", "recognition_phase", "member_recognition_id", "operation_id",
 )
+HASH = re.compile(r"[a-f0-9]{64}")
 
 
 def file_key(value):
@@ -52,13 +54,21 @@ def key(event, name):
     return value if isinstance(value, str) else ""
 
 
-def file_keys(event):
+def file_keys(event, schema):
     keys = {key(event, name) for name in ("file_key", "member_file_key")} - {""}
     for name in ("file", "filename"):
         value = key(event, name)
         if value:
-            keys.add(value if re.fullmatch(r"[a-f0-9]{64}", value) else file_key(value))
+            keys.add(value if schema >= 2 and HASH.fullmatch(value) else file_key(value))
     return keys
+
+
+def catalog_keys(event, schema):
+    """Only use fields whose emitters identify a catalog record."""
+    if schema >= 2:
+        value = key(event, "file_key")
+        return {value} if HASH.fullmatch(value) else set()
+    return {file_key(value) for name in ("file", "filename") if (value := key(event, name))}
 
 
 def records(path, errors=None):
@@ -92,6 +102,26 @@ def number(value):
     return type(value) is int and value >= 0
 
 
+def typed_identity(event, prefix):
+    identity, media_type = event.get(prefix + "tmdb_id"), event.get(prefix + "media_type")
+    if not number(identity):
+        return None
+    if identity == 0:
+        return (None, 0)
+    return (media_type, identity) if media_type in ("movie", "tv") else None
+
+
+def saved_prefix(schema):
+    return "saved_" if schema >= 2 else ""
+
+
+def duration_ms(scan):
+    if scan.schema == 1 and number(scan.end.get("duration")):
+        return scan.end["duration"] / 1_000_000  # Legacy slog duration was nanoseconds.
+    value = scan.end.get("duration_ms")
+    return value if number(value) else None
+
+
 @dataclass
 class Scan:
     scan_id: str
@@ -102,6 +132,8 @@ class Scan:
     end: dict = field(default_factory=dict)
     stages: dict = field(default_factory=lambda: defaultdict(list))
     units: dict = field(default_factory=dict)
+    duplicate_units: set = field(default_factory=set)
+    ambiguous_file_keys: set = field(default_factory=set)
     started_units: set = field(default_factory=set)
     api_ids: set = field(default_factory=set)
     searches: set = field(default_factory=set)
@@ -136,11 +168,19 @@ class Scan:
         elif message == "recognition_completed" and unit:
             if unit in self.units:
                 self.anomalies["duplicate_unit_end"] += 1
+                self.duplicate_units.add(unit)
+                self.ambiguous_file_keys.update(catalog_keys(self.units[unit], self.schema))
             self.units[unit] = event
         elif message == "recognition_saved" and self.schema == 1:
-            keys = file_keys(event)
+            keys = catalog_keys(event, self.schema)
             if len(keys) == 1:
-                self.units[next(iter(keys))] = {**event, "file_key": next(iter(keys)), "persistence": "committed"}
+                filename = next(iter(keys))
+                if filename in self.units:
+                    self.ambiguous_file_keys.add(filename)
+                self.units[filename] = {**event, "file_key": filename, "persistence": "committed"}
+            else:
+                self.ambiguous_file_keys.update(keys)
+                self.anomalies["legacy_snapshot_without_unique_key"] += 1
         elif message == "tmdb_search_started":
             search = key(event, "search_attempt_id")
             if not search or search in self.searches:
@@ -201,13 +241,11 @@ class Scan:
                         self.anomalies["invalid_usage_value"] += 1
 
     def selected_files(self):
-        result = {}
-        for unit in self.units.values():
+        result = dict.fromkeys(self.ambiguous_file_keys)
+        for unit_id, unit in self.units.items():
             filename = key(unit, "file_key")
-            if filename and filename not in result:
-                result[filename] = unit
-            elif filename:
-                result[filename] = None  # Ambiguous comparison key.
+            if HASH.fullmatch(filename):
+                result[filename] = unit if filename not in result and unit_id not in self.duplicate_units else None
         return result
 
     def report(self):
@@ -323,15 +361,12 @@ class Scan:
                                  "unknown": values["requests"] - known[name]}
                           for name in sorted(set(TOKENS) | known.keys())},
             })
-        duration = self.end.get("duration_ms")
-        if legacy and number(self.end.get("duration")):
-            duration = self.end["duration"] / 1_000_000  # slog JSON duration was nanoseconds.
         return {
             "scan_id": self.scan_id, "session_id": self.session_id or None, "build": self.build,
             "schema": self.schema, "start": self.start.get("time"), "end": self.end.get("time"),
             "start_line": self.start.get("line"), "end_line": self.end.get("line"),
             "outcome": self.end.get("outcome") or ("cancelled" if self.end.get("cancelled") is True else "unknown"),
-            "duration_ms": duration, "stage_durations_ms": dict(self.stages), "finalization": self.end.get("finalization"),
+            "duration_ms": duration_ms(self), "stage_durations_ms": dict(self.stages), "finalization": self.end.get("finalization"),
             "disk_total": self.end.get("disk_total"), "planned_total": self.end.get("planned_total"),
             "recognition": ({name: self.end.get(name) for name in LEGACY_RECOGNITION} if legacy else {
                 "started": len(self.started_units), "completed": len(self.units),
@@ -351,91 +386,201 @@ class Scan:
         }
 
 
+@dataclass(frozen=True)
+class EventScope:
+    session: str
+    scan_id: str
+    schema: int
+
+
+def scoped_records(path, errors=None):
+    active_legacy = set()
+    legacy_session = ""
+    for line, event in records(path, errors):
+        session, scan_id, trace = (key(event, name) for name in ("session_id", "scan_id", "trace_id"))
+        schema = event.get("log_schema_version") if number(event.get("log_schema_version")) else 1
+        message = event["msg"]
+        if schema == 1:
+            if message == "app_started":
+                legacy_session = f"legacy@{line}"
+                active_legacy.clear()
+            session = legacy_session
+            if not scan_id and trace and trace != "unknown":
+                if message == "scan_session_start":
+                    active_legacy.add(trace)
+                    scan_id = trace
+                elif message == "scan_completed":
+                    active_legacy.discard(trace)
+                    scan_id = trace
+                elif trace in active_legacy and message not in MANUAL:
+                    scan_id = trace
+        yield line, event, EventScope(session, scan_id, schema)
+
+
+def manual_result(event):
+    if event["msg"] in ("movie_review_confirmed", "manual_type_confirmed"):
+        return "confirmed_identity"
+    if event["msg"] != "manual_correction_completed":
+        return "unknown"
+    if event.get("outcome") in ("error", "cancelled", "no_write") or event.get("persistence") in ("failed", "cancelled"):
+        return "failed"
+    old, new = typed_identity(event, "old_"), typed_identity(event, "new_")
+    if event.get("persistence") != "committed" or old is None or new is None or new[1] == 0:
+        return "unknown"
+    if old[1] == 0:
+        return "assigned_identity"
+    if old != new:
+        return "replaced_identity"
+    if event.get("correction_kind") == "confirm_identity":
+        return "confirmed_identity"
+    return "unknown"
+
+
+def event_time(event):
+    try:
+        return datetime.fromisoformat(key(event, "time").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def prior_recognition(snapshot, manual):
+    if not snapshot:
+        return None
+    line, scope, event = snapshot
+    prefix = saved_prefix(scope.schema)
+    old = typed_identity(manual, "old_")
+    prior_time, manual_time = event_time(event), event_time(manual)
+    if old is None or old != typed_identity(event, prefix) or prior_time is None or manual_time is None:
+        return None
+    if (prior_time.utcoffset() is None) != (manual_time.utcoffset() is None) or prior_time > manual_time:
+        return None
+    old_review, saved_review = manual.get("old_needs_review"), event.get(prefix + "needs_review")
+    if type(old_review) is bool and type(saved_review) is bool and old_review != saved_review:
+        return None
+    return {"session_id": scope.session, "scan_id": scope.scan_id, "line": line, "time": event["time"]}
+
+
+def manual_report(manual, selected, scans):
+    groups = {}
+    selected_key = (selected.session_id, selected.scan_id) if selected else None
+    for entry in manual:
+        session, scan_id = entry["session_id"], entry["scan_id"]
+        scan_key = (session or "", scan_id)
+        if scan_id and scan_key == selected_key:
+            name = "selected_scan"
+        elif scan_id and scan_key in scans:
+            name = "other_scan"
+        elif scan_id:
+            name = "unknown_scan"
+        else:
+            name = "outside_scan" if session else "unknown_session"
+        entry["scope"] = name
+        group = groups.setdefault((name, *scan_key), {
+            "scope": name, "session_id": entry["session_id"], "scan_id": entry["scan_id"],
+            "first_line": entry["line"], "first_event_time": entry["time"], "count": 0, "results": Counter(),
+        })
+        group["last_line"] = entry["line"]
+        group["last_event_time"] = entry["time"]
+        group["count"] += 1
+        group["results"][entry["result"]] += 1
+    return list(groups.values())
+
+
 def analyze(path, selected_id=None, selected_file=None):
     scans = {}
-    active_legacy = {}
     session_versions = {}
-    legacy_session, legacy_build = "", {}
     errors = Counter()
     manual = []
+    snapshots = {}
     operations = defaultdict(Counter)
     matched_traces, matched_units, matched_batches = set(), set(), set()
     matched_operations = set()
     wanted = selected_file.lower() if selected_file and re.fullmatch(r"[a-fA-F0-9]{64}", selected_file) else (
         file_key(selected_file) if selected_file else None)
-    for line, event in records(path, errors):
+    for line, event, scope in scoped_records(path, errors):
         message = event["msg"]
-        session = key(event, "session_id")
-        scan_id = key(event, "scan_id")
+        session, scan_id, schema = scope.session, scope.scan_id, scope.schema
         trace = key(event, "trace_id")
         operation = key(event, "operation_id")
-        schema = event.get("log_schema_version") if number(event.get("log_schema_version")) else 1
-        if message == "app_started":
-            if schema == 1:
-                legacy_session = f"legacy@{line}"
-                legacy_build = {"version": event.get("version")}
-                active_legacy.clear()
-            elif session:
-                session_versions[session] = event.get("version")
-        if not scan_id and schema == 1:
-            session = legacy_session
-            if message in ("scan_session_start", "scan_completed") and trace:
-                scan_id = trace
-                if message == "scan_session_start":
-                    active_legacy[trace] = line
-                else:
-                    active_legacy.pop(trace, None)
-            elif trace in active_legacy:
-                scan_id = trace
-        if scan_id:
-            build = {name: event.get(name) for name in BUILD} if schema >= 2 else legacy_build
-            if schema >= 2 and build["version"] is None:
+        is_manual = message == "manual_correction_completed" or (message in MANUAL and schema == 1)
+        if message == "app_started" and session:
+            session_versions[session] = event.get("version")
+        if scan_id and not is_manual:
+            build = {name: event.get(name) for name in BUILD} if schema >= 2 else {}
+            if build.get("version") is None:
                 build["version"] = session_versions.get(session)
             scan = scans.setdefault((session, scan_id), Scan(scan_id, session, schema, build))
             scan.add(line, event)
-        if message == "manual_correction_completed" or (message in MANUAL and schema == 1):
-            if wanted is None or wanted in file_keys(event):
-                manual.append({name: event.get(name) for name in (
-                    "msg", "time", "operation", "operation_id", "correction_kind", "persistence", "outcome",
+        if scan_id and session and ((schema == 1 and message == "recognition_saved") or (
+                schema >= 2 and message == "recognition_completed" and event.get("persistence") == "committed")):
+            keys = catalog_keys(event, schema)
+            for filename in keys:
+                snapshots[(session, filename)] = (line, scope, event) if len(keys) == 1 else None
+        if is_manual:
+            keys = catalog_keys(event, schema)
+            filename = next(iter(keys)) if len(keys) == 1 else None
+            result = manual_result(event)
+            if wanted is None or wanted == filename or wanted in file_keys(event, schema):
+                prior = prior_recognition(snapshots.get((session, filename)), event)
+                entry = {name: event[name] for name in (
+                    "msg", "operation", "operation_id", "correction_kind", "persistence", "outcome",
                     "old_tmdb_id", "old_media_type", "old_needs_review", "new_tmdb_id", "new_media_type",
                     "new_needs_review", "tmdb_id", "media_type",
-                ) if name in event})
+                ) if name in event}
+                manual.append({**entry, "line": line, "time": event.get("time"), "session_id": session or None,
+                               "scan_id": scan_id or None, "file_key": filename, "result": result,
+                               "prior_recognition": prior})
+            if result != "failed" or event.get("persistence") == "committed":
+                for file in keys:
+                    snapshots.pop((session, file), None)
         if operation and not scan_id and message == "api_request_completed":
             operations[(session, operation, key(event, "operation"))][
                 key(event, "provider") + "." + key(event, "category")] += 1
-        if wanted is not None and wanted in file_keys(event):
+        if wanted is not None and wanted in file_keys(event, schema):
             if trace and schema == 1 and trace != "unknown":
                 matched_traces.add((session, trace))
             if operation and not scan_id:
                 matched_operations.add((session, operation))
             if unit := key(event, "recognition_id"):
-                matched_units.add(unit)
+                matched_units.add((scope, unit))
             if batch := key(event, "batch_id"):
-                matched_batches.add(batch)
+                matched_batches.add((scope, batch))
     candidates = [scan for scan in scans.values() if selected_id is None or scan.scan_id == selected_id]
     if selected_id and len(candidates) != 1:
         raise ValueError("scan_id absent or ambiguous")
     selected = max(candidates, key=lambda scan: scan.end.get("line", 0), default=None)
     if selected and not selected.end and selected_id is None:
         selected = None
+    file_sets = {}
+    for entry in manual:
+        if prior := entry["prior_recognition"]:
+            scan_key = (prior["session_id"], prior["scan_id"])
+            if scan_key not in file_sets:
+                file_sets[scan_key] = scans[scan_key].selected_files()
+            if not file_sets[scan_key].get(entry["file_key"]):
+                entry["prior_recognition"] = None
     timeline = []
     if wanted is not None:
-        legacy_session = ""
-        for line, event in records(path):
-            session = key(event, "session_id")
-            if not session and event.get("msg") == "app_started":
-                legacy_session = f"legacy@{line}"
-            if wanted in file_keys(event) or (
-                key(event, "recognition_id") in matched_units or key(event, "batch_id") in matched_batches
-                or (session or legacy_session, key(event, "trace_id")) in matched_traces
+        def in_selection(scope):
+            return not selected_id or (scope.session, scope.scan_id) == (selected.session_id, selected.scan_id)
+
+        for line, event, scope in scoped_records(path):
+            if event["msg"] not in FILE_EVENTS or (scope.scan_id and not in_selection(scope)):
+                continue
+            if wanted in file_keys(event, scope.schema) or (
+                (scope, key(event, "recognition_id")) in matched_units
+                or (scope, key(event, "batch_id")) in matched_batches
+                or (scope.session, key(event, "trace_id")) in matched_traces
             ):
-                if event["msg"] in FILE_EVENTS and (not selected_id or key(event, "scan_id") in ("", selected_id)):
-                    timeline.append({"line": line, **{name: event[name] for name in TIMELINE_FIELDS if name in event}})
+                timeline.append({"line": line, "session_id": scope.session or None, "scan_id": scope.scan_id or None,
+                                 **{name: event[name] for name in TIMELINE_FIELDS if name in event}})
+        matched_batches = {(scope, batch) for scope, batch in matched_batches if not scope.scan_id or in_selection(scope)}
     return {
         "scan": selected.report() if selected else None,
         "scans": [{"scan_id": scan.scan_id, "session_id": scan.session_id or None,
                    "started": bool(scan.start), "end_event_seen": bool(scan.end)} for scan in scans.values()],
         "log_anomalies": dict(errors), "manual_corrections": manual,
+        "manual_correction_scopes": manual_report(manual, selected, scans),
         "other_operations": [{"session_id": session, "operation_id": operation, "operation": kind, "http": dict(counts)}
                              for (session, operation, kind), counts in operations.items()
                              if wanted is None or (session, operation) in matched_operations],
@@ -443,34 +588,101 @@ def analyze(path, selected_id=None, selected_file=None):
     }, selected
 
 
+def committed_snapshot(row, schema, output_prefix):
+    if row.get("persistence") != "committed":
+        return {}
+    prefix = saved_prefix(schema)
+    identity = typed_identity(row, prefix)
+    if identity is None:
+        return {}
+    media_type, tmdb_id = identity
+    values = {"tmdb_id": tmdb_id, "media_type": media_type}
+    for field, expected in (("needs_review", bool), ("review_reason", str)):
+        if type(value := row.get(prefix + field)) is expected:
+            values[field] = value
+    return {output_prefix + field: value for field, value in values.items()}
+
+
+def metric_pair(left, right, compatible=True):
+    if not compatible:
+        return {"status": "not_comparable", "before": left, "after": right, "delta": None}
+    if left is None or right is None:
+        return {"status": "unknown", "before": left, "after": right, "delta": None}
+    return {"status": "comparable", "before": left, "after": right, "delta": right - left}
+
+
+def scoped_http_complete(scan):
+    counters = scan.end.get("requests_and_outcomes")
+    if (not scan.start or scan.end.get("outcome") != "completed" or not isinstance(counters, dict)
+            or scan.anomalies["missing_or_duplicate_api_request_id"] or scan.anomalies["missing_api_category"]):
+        return False
+    providers = ("tmdb.", "gemini.", "groq.", "grok.")
+    reported = {name: value for name, value in counters.items()
+                if name.startswith(providers) and name != "tmdb.logical_search"}
+    return all(number(value) for value in reported.values()) and all(
+        reported.get(name, 0) == scan.http[name] for name in reported.keys() | scan.http.keys()
+    )
+
+
 def compare(before, after):
-    if not before or not after or before.schema != after.schema:
-        return {"comparable": False, "reason": "missing_scan_or_schema_mismatch"}
+    if not before or not after:
+        return {"comparable": False, "status": "unknown", "reason": "missing_scan"}
+    if {before.schema, after.schema} - {1, 2}:
+        return {"comparable": False, "status": "not_comparable", "reason": "unsupported_schema"}
+    mixed = before.schema != after.schema
     a, b = before.selected_files(), after.selected_files()
-    pairs = {name for name in a.keys() & b.keys() if a[name] and b[name]}
-    if not pairs:
-        return {"comparable": False, "reason": "no_unambiguous_catalog_keys",
-                "before_only": len(a.keys() - b.keys()), "after_only": len(b.keys() - a.keys())}
-    changes = []
-    unknown = 0
-    prefix = "saved_" if before.schema >= 2 else ""
-    fields = [prefix + field for field in ("tmdb_id", "media_type", "needs_review", "review_reason")]
+    shared = a.keys() & b.keys()
+    pairs = {name for name in shared if a[name] is not None and b[name] is not None}
+    ambiguous = {name for name, row in a.items() if row is None} | {name for name, row in b.items() if row is None}
+    changes, unknown = [], []
+    missing_review = Counter()
+    prefix = "" if mixed else saved_prefix(before.schema)
     for name in sorted(pairs):
-        if any(any(field not in row for field in fields) for row in (a[name], b[name])):
-            unknown += 1
-        elif any(a[name][field] != b[name][field] for field in fields):
-            changes.append({"file_key": name, "before": {field: a[name][field] for field in fields},
-                            "after": {field: b[name][field] for field in fields}})
+        left = committed_snapshot(a[name], before.schema, prefix)
+        right = committed_snapshot(b[name], after.schema, prefix)
+        common = left.keys() & right.keys()
+        if not common:
+            unknown.append(name)
+            continue
+        for field in ("needs_review", "review_reason"):
+            if prefix + field not in common:
+                missing_review[field] += 1
+        if any(left[field] != right[field] for field in common):
+            changes.append({"file_key": name, "before": {field: left[field] for field in sorted(common)},
+                            "after": {field: right[field] for field in sorted(common)}})
+    disk = [scan.end.get("disk_total") for scan in (before, after)]
+    disk = [value if number(value) else None for value in disk]
+    metrics = {
+        "disk_total": metric_pair(*disk),
+        "duration_ms": metric_pair(duration_ms(before), duration_ms(after), compatible=not mixed),
+    }
+    if mixed:
+        for name in ("processed_total_vs_recognition_completed", "needs_review_counts", "recognition_outcome_counts",
+                     "persistence_counts", "request_counters", "ai_usage"):
+            metrics[name] = {"status": "not_comparable"}
+    http_delta = None
+    if (not mixed and before.schema >= 2 and pairs and not ambiguous and a.keys() == b.keys()
+            and disk[0] is not None and disk[0] == disk[1] and all(scoped_http_complete(s) for s in (before, after))):
+        http_delta = {name: after.http[name] - before.http[name] for name in sorted(before.http.keys() | after.http.keys())}
+    comparable = len(pairs) > len(unknown)
+    partial = (mixed or ambiguous or a.keys() != b.keys() or unknown or missing_review
+               or any(metric["status"] != "comparable" for metric in metrics.values()))
     return {
-        "comparable": len(pairs) > unknown, "matched": len(pairs), "unknown_persistence": unknown,
-        "ambiguous_keys": len((a.keys() & b.keys()) - pairs),
+        "comparable": comparable,
+        "status": ("partial" if partial else "comparable") if comparable else (
+            "partial" if any(metric["status"] == "comparable" for metric in metrics.values()) else "unknown"
+        ),
+        "reason": None if comparable else ("unknown_persistence" if pairs else "no_unambiguous_catalog_keys"),
+        "schemas": [before.schema, after.schema],
+        "matched": len(pairs), "unknown_persistence": len(unknown), "unknown_review_fields": dict(missing_review),
+        "ambiguous_keys": len(ambiguous),
         "before_only": len(a.keys() - b.keys()), "after_only": len(b.keys() - a.keys()),
+        "file_keys": {"shared": sorted(pairs), "before_only": sorted(a.keys() - b.keys()),
+                      "after_only": sorted(b.keys() - a.keys()), "ambiguous": sorted(ambiguous),
+                      "unknown_persistence": unknown},
         "same_observed_file_set": set(a) == set(b), "observed_catalog_changes": changes,
-        "disk_totals": [before.end.get("disk_total"), after.end.get("disk_total")],
-        "http_delta": ({name: after.http[name] - before.http[name] for name in sorted(before.http.keys() | after.http.keys())}
-                       if before.schema >= 2 and before.end.get("outcome") == after.end.get("outcome") == "completed"
-                       and before.end.get("disk_total") == after.end.get("disk_total") and set(a) == set(b) else None),
-        "scope": "observed recognition records; inventory and identity accuracy require independent evidence",
+        "disk_totals": disk, "metrics": metrics, "http_delta": http_delta,
+        "scope": "observed catalog snapshots and reported scan metrics; inventory and accuracy need independent evidence",
     }
 
 

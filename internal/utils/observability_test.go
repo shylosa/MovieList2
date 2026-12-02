@@ -6,10 +6,45 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
 )
+
+func TestObservabilityBuildMetadata(t *testing.T) {
+	const revision = "d0ee4c734d46aff07769a7a23ff9557e9dc592b6"
+	oldRevision, oldDirty := linkedRevision, linkedDirty
+	t.Cleanup(func() { linkedRevision, linkedDirty = oldRevision, oldDirty })
+	for _, modified := range []string{"false", "true"} {
+		linkedRevision, linkedDirty = revision, modified
+		got := ReadBuildMetadata("production")
+		if got.Mode != "production" || got.Commit != revision || got.Dirty == nil || *got.Dirty != (modified == "true") {
+			t.Fatalf("linked metadata (%s): %+v", modified, got)
+		}
+	}
+	info := &debug.BuildInfo{Settings: []debug.BuildSetting{
+		{Key: "vcs.revision", Value: revision},
+		{Key: "vcs.modified", Value: "false"},
+	}}
+	got := stampedBuildMetadata("dev", info)
+	if got.Mode != "dev" || got.Commit != revision || got.Dirty == nil || *got.Dirty {
+		t.Fatalf("Go VCS metadata: %+v", got)
+	}
+	for _, missing := range []*debug.BuildInfo{nil, {}, {Settings: info.Settings[:1]}} {
+		got := stampedBuildMetadata("dev", missing)
+		if got.Mode != "dev" || got.Commit != "unknown" || got.Dirty != nil {
+			t.Fatalf("missing Go VCS metadata: %+v", got)
+		}
+	}
+	linkedRevision, linkedDirty = revision, "invalid"
+	builtin, _ := debug.ReadBuildInfo()
+	got, want := ReadBuildMetadata("dev"), stampedBuildMetadata("dev", builtin)
+	if got.Commit != want.Commit || (got.Dirty == nil) != (want.Dirty == nil) ||
+		(got.Dirty != nil && *got.Dirty != *want.Dirty) {
+		t.Fatalf("fallback: got %+v, want %+v", got, want)
+	}
+}
 
 func TestObservabilityParallelScopes(t *testing.T) {
 	var scan, unit, manual RequestCounts

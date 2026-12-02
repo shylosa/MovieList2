@@ -43,6 +43,15 @@ def schema2(scan="scan", file="source:one/Example.mkv", identity=42):
     ]
 
 
+def legacy_scan(scan="legacy", snapshots=(), **summary):
+    return [
+        {"msg": "app_started", "version": "3.0.3"},
+        {"msg": "scan_session_start", "trace_id": scan},
+        *({"msg": "recognition_saved", "trace_id": scan, **row} for row in snapshots),
+        {"msg": "scan_completed", "trace_id": scan, "duration": 125_000_000, **summary},
+    ]
+
+
 class AnalyzeLogsTest(unittest.TestCase):
     def write(self, events, malformed=b""):
         work = tempfile.TemporaryDirectory()
@@ -85,6 +94,7 @@ class AnalyzeLogsTest(unittest.TestCase):
         delta = compare(first, second)
         self.assertTrue(delta["comparable"])
         self.assertEqual(delta["observed_catalog_changes"][0]["after"]["saved_tmdb_id"], 43)
+        self.assertEqual(delta["http_delta"], {"groq.generation": 0, "tmdb.search": 0})
         delta = compare(first, latest)
         self.assertFalse(delta["comparable"])
         self.assertEqual((delta["before_only"], delta["after_only"]), (1, 1))
@@ -118,6 +128,129 @@ class AnalyzeLogsTest(unittest.TestCase):
         events[-1]["requests_and_outcomes"]["tmdb.search"] = 3
         bad, _ = analyze(self.write(events))
         self.assertEqual(bad["scan"]["counter_differences"]["tmdb.search"], {"reported": 3, "events": 2})
+
+    def test_cross_schema_partial_metrics_and_typed_identity(self):
+        row = {"file": "source:one\\Example.mkv", "tmdb_id": 42, "media_type": "tv", "needs_review": True}
+        legacy = self.write(legacy_scan(snapshots=[row, {**row, "file": "Old.mkv"}],
+                                        disk_total=9, processed_total=1, needs_review=1, tmdb_search_calls=2))
+        modern = self.write(schema2() + schema2("other"))
+        _, before = analyze(legacy)
+        _, after = analyze(modern, "scan")
+        result = compare(before, after)
+        self.assertEqual((result["comparable"], result["status"], result["schemas"]), (True, "partial", [1, 2]))
+        self.assertEqual(result["file_keys"]["shared"], [file_key(row["file"])])
+        self.assertEqual(result["file_keys"]["before_only"], [file_key("Old.mkv")])
+        self.assertFalse(result["same_observed_file_set"])
+        change, = result["observed_catalog_changes"]
+        self.assertEqual(change["before"], {"tmdb_id": 42, "media_type": "tv", "needs_review": True})
+        self.assertEqual(change["after"], {"tmdb_id": 42, "media_type": "movie", "needs_review": False})
+        self.assertEqual(result["unknown_review_fields"], {"review_reason": 1})
+        metrics = result["metrics"]
+        self.assertEqual(metrics["disk_total"], {"status": "comparable", "before": 9, "after": 10, "delta": 1})
+        self.assertEqual(metrics["duration_ms"], {"status": "not_comparable", "before": 125, "after": 700, "delta": None})
+        for field in ("processed_total_vs_recognition_completed", "needs_review_counts", "recognition_outcome_counts",
+                      "persistence_counts", "request_counters", "ai_usage"):
+            self.assertEqual(metrics[field]["status"], "not_comparable")
+        self.assertIsNone(result["http_delta"])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            main([str(modern), str(legacy), "--scan-id", "scan", "--compare-scan-id", "legacy",
+                  "--file", file_key(row["file"]), "--format", "json"])
+        reverse = json.loads(output.getvalue())
+        self.assertEqual(reverse["comparison"]["metrics"]["disk_total"]["delta"], -1)
+        self.assertEqual(reverse["comparison"]["file_keys"]["after_only"], [file_key("Old.mkv")])
+        self.assertEqual(reverse["before"]["file"]["shared_ai_batches"], 1)
+
+    def test_legacy_pair_ambiguity_and_unknown_not_zero(self):
+        row = {"file": "Film.mkv", "tmdb_id": 7, "media_type": "tv", "needs_review": True, "review_reason": "year"}
+        _, before = analyze(self.write(legacy_scan(snapshots=[row])))
+        _, after = analyze(self.write(legacy_scan(snapshots=[{**row, "tmdb_id": 8}], disk_total=0)))
+        comparison = compare(before, after)
+        self.assertEqual(comparison["observed_catalog_changes"][0]["after"]["tmdb_id"], 8)
+        self.assertEqual(comparison["metrics"]["disk_total"],
+                         {"status": "unknown", "before": None, "after": 0, "delta": None})
+        _, repeated = analyze(self.write(legacy_scan(snapshots=[row, {**row, "tmdb_id": 8}])))
+        self.assertEqual(compare(before, repeated)["file_keys"]["ambiguous"], [file_key(row["file"])])
+        _, conflicting = analyze(self.write(legacy_scan(snapshots=[{**row, "filename": "Different.mkv"}])))
+        self.assertEqual(compare(before, conflicting)["ambiguous_keys"], 2)
+
+    def test_modern_duplicate_units_and_unverified_persistence(self):
+        events = schema2()
+        snapshot = events[-2]
+        filename = snapshot["file_key"]
+        _, before = analyze(self.write(events))
+        for duplicate in (dict(snapshot), {**snapshot, "recognition_id": "duplicate-key"}):
+            _, after = analyze(self.write(events[:-1] + [duplicate, events[-1]]))
+            delta = compare(before, after)
+            self.assertEqual(delta["file_keys"]["ambiguous"], [filename])
+            self.assertFalse(delta["comparable"])
+        for persistence in ("committed", "failed"):
+            without_snapshot = {name: value for name, value in snapshot.items() if not name.startswith("saved_")}
+            without_snapshot.update(persistence=persistence, tmdb_id=99, media_type="tv")
+            _, after = analyze(self.write(events[:-2] + [without_snapshot, events[-1]]))
+            delta = compare(before, after)
+            self.assertEqual(delta["file_keys"]["unknown_persistence"], [filename])
+            self.assertEqual(delta["observed_catalog_changes"], [])
+        bad = schema2("bad")
+        bad[-1]["requests_and_outcomes"]["tmdb.search"] = 3
+        _, after = analyze(self.write(bad))
+        self.assertIsNone(compare(before, after)["http_delta"])
+
+    def test_manual_scope_and_prior_snapshot_are_independent(self):
+        filename = file_key("source:one/Example.mkv")
+
+        def correction(identity=42, old=42, *, session="session", scan=None, **fields):
+            return {"msg": "manual_correction_completed", "log_schema_version": 2, "session_id": session,
+                    "time": "2026-12-02T10:09:00Z", "file_key": filename, "scan_id": scan,
+                    "old_tmdb_id": old, "old_media_type": "movie", "old_needs_review": False,
+                    "new_tmdb_id": identity, "new_media_type": "movie", "new_needs_review": False,
+                    "correction_kind": "confirm_identity", "persistence": "committed", "outcome": "success", **fields}
+
+        first = schema2("a")
+        second = schema2("b", identity=50)
+        second[-2]["time"] = "2026-12-02T10:10:00Z"
+        other_session = [{**row, "session_id": "new-session"} for row in schema2("c", identity=0)]
+        events = [correction(), *first, correction(50), correction(50, old=42),
+                  *second[:-1], correction(50, old=50, scan="b") | {"time": "2026-12-02T10:11:00Z"},
+                  second[-1], correction(60, old=50) | {"persistence": "failed", "outcome": "error"},
+                  correction(70, old=0, session="new-session"), *other_session,
+                  correction(70, old=0, session="new-session"),
+                  correction(70, old=0, session="new-session") | {"file_key": file_key("Other.mkv")}]
+        path = self.write(events)
+        report, _ = analyze(path, "a", filename)
+        manual = report["manual_corrections"]
+        self.assertEqual([row["result"] for row in manual], [
+            "confirmed_identity", "replaced_identity", "replaced_identity", "confirmed_identity",
+            "failed", "assigned_identity", "assigned_identity",
+        ])
+        self.assertEqual([row["scope"] for row in manual], ["outside_scan"] * 3 + ["other_scan"] + ["outside_scan"] * 3)
+        self.assertEqual([row["prior_recognition"]["scan_id"] if row["prior_recognition"] else None for row in manual],
+                         [None, "a", None, "b", None, None, "c"])
+        self.assertEqual(report["scan"]["recognition"]["completed"], 1)
+        self.assertTrue(all(row["scan_id"] in (None, "a") for row in report["file"]["timeline"]))
+        self.assertEqual(report["file"]["shared_ai_batches"], 1)
+        self.assertEqual(report["manual_correction_scopes"][0]["first_event_time"], "2026-12-02T10:09:00Z")
+        self.assertEqual(report["manual_correction_scopes"][0]["results"]["replaced_identity"], 2)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            main([str(path), "--scan-id", "a", "--compare-scan-id", "b", "--file", filename, "--format", "json"])
+        after = json.loads(output.getvalue())["after"]
+        self.assertEqual(after["manual_corrections"][3]["scope"], "selected_scan")
+        self.assertEqual(after["manual_correction_scopes"][1]["session_id"], "session")
+        self.assertTrue(all(row["scan_id"] in (None, "b") for row in after["file"]["timeline"]))
+
+    def test_legacy_timeline_resolves_scan_boundaries_across_startups(self):
+        row = {"file": "Film.mkv", "tmdb_id": 7, "media_type": "tv", "needs_review": True}
+        first = legacy_scan("first", [row])
+        second = legacy_scan("second", [row])
+        same_trace_manual = {"msg": "movie_review_confirmed", "trace_id": "first", **row}
+        events = [*first[:-1], same_trace_manual, first[-1], *second, *legacy_scan("third", [row])]
+        path = self.write(events)
+        report, _ = analyze(path, "first", "Film.mkv")
+        self.assertEqual([row["scan_id"] for row in report["file"]["timeline"]], ["first"])
+        self.assertEqual(report["manual_corrections"][0]["scope"], "outside_scan")
+        self.assertEqual(report["manual_corrections"][0]["result"], "confirmed_identity")
+        self.assertEqual(report["manual_corrections"][0]["session_id"], "legacy@1")
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            analyze(self.write(first + first), "first")
 
 
 if __name__ == "__main__":

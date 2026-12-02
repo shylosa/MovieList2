@@ -84,3 +84,40 @@ R10A у попередньому повному прогоні виявив за
 `git diff --check` пройшов. Файли перевірені на UTF-8 без BOM і LF. HEAD лишився на контрольній ревізії.
 
 Точки входу й реалізація. [Координатор розпізнавання](../../recognition_coordinator.go), [підсумки одиниць](../../app_scan_observability.go), [ручні зміни](../../app_manual_observability.go), [TMDB](../../internal/tmdb/search.go), [AI](../../internal/ai/observability.go), [slog](../../internal/utils/logger.go), [аналізатор](../../tools/analyze_logs.py)
+
+## Stage 1.1 Observability Finalization
+
+Базова ревізія `d0ee4c734d46aff07769a7a23ff9557e9dc592b6`, MovieList 3.0.3. Офлайн-вердикт **ACCEPT** за критеріями F1–F3. Production-приймання потребує нового журналу реального сканування від користувача.
+
+| Пункт | Рішення та межі |
+| --- | --- |
+| F1 | Wails v2.16.0 вимикає Go VCS stamping. Wrapper після синхронізації версії читає повний SHA `HEAD` і porcelain status та додає пару через `-ldflags` у dev і production. Порожній Git status дає `false`; staged, unstaged та неігноровані untracked зміни дають `true`. SHA dirty-збірки ідентифікує базовий коміт. Поточні linker flags передаються разом із метаданими. За відсутньої або невалідної пари використовується Go VCS stamping, за його відсутності записуються `"unknown"` і `null`. Для автоматичних перебудов Wails dev знімок Git належить запуску wrapper. |
+| F2 | Схеми 1 і 2 зіставляють legacy `recognition_saved` і committed `saved_*` за SHA-256 ключа каталогу після нормалізації роздільників. Зіставляються тип і ID, а також доступні з обох боків поля review. Списки виділяють односторонні, неоднозначні ключі та пари без підтвердженого snapshot. Це видимий склад записів, для яких журнал має дані. Фізичний інвентар і точність потребують незалежних доказів. |
+| F3 | `manual_correction_scopes` групує підтвердження, заміни, призначення та невдалі або невідомі результати за сесією і scope. Групи містять межі рядків і час першої та останньої події. Час сам по собі не визначає належність до скану. `prior_recognition` потребує однозначного ключа в тій самій сесії, попереднього committed snapshot, узгодженого часу й збігу старої typed identity. Відомий конфлікт NeedsReview або проміжний потенційний запис для того самого ключа блокує зіставлення. Збіг описує послідовність спостережень. Legacy-події без старого ID або ключа лишаються з обмеженою атрибуцією. |
+
+У міжсхемній тестовій парі зареєстрований `disk_total` змінився з 9 на 10. Тривалості 125 і 700 мс показані зі статусом `not_comparable` без дельти. У legacy звіт може передувати `finalizeScan`, а схема 2 фіксує фіналізацію до підсумку. `processed_total` описує запланований обсяг legacy, `recognition_completed` рахує термінальні події. Legacy `needs_review` поєднував unresolved із підозрілими записами каталогу, а `saved_needs_review` обмежений snapshots скану. Global legacy API counters, scoped HTTP, рішення розпізнавання, підсумки persistence та AI usage не мають міжсхемної дельти.
+
+У тій самій парі один ключ є лише в legacy. Спільний ключ показує committed зміну `tv:42 → movie:42` і `NeedsReview: true → false`. Відсутній legacy `review_reason` окремо позначено як прогалину, а `http_delta` має значення `null`. Зміна типу при однаковому ID зафіксована як відмінність каталогу. Команда для двох журналів наведена в [Development](../operations/DEVELOPMENT.md#аналіз-jsonl).
+
+### Перевірки Stage 1.1
+
+| Перевірка | Результат |
+| --- | --- |
+| `python -B -m unittest discover -s tools -p test_analyze_logs.py` | 8 тестів пройшли. Охоплено 1→1, 2→2, 1↔2, відсутні поля й snapshots, дубльовані ключі й ID одиниць, різний склад ключів, сесії та скани, ручні події між сканами, CLI з одним або двома файлами й SHA-256 фільтр. |
+| `powershell -NoProfile -File tools/test_build_metadata.ps1` | Пройшло. Підміна межі виклику перевірила clean, dirty, недоступний Git, помилку status зі stderr та збереження обох форм `-ldflags` і решти аргументів. Окремий Wails `-dryrun` із відсутнім `GIT_DIR` пройшов зі стороннім linker flag, без Git metadata. |
+| `go test ./... -run 'TestObservability\|TestStartupLogsVersion\|TestR6RescanReplaySameDB\|TestF1' -count=1` | Пройшло. Додано регресію для clean/dirty, пріоритету валідної пари, fallback і відсутніх metadata. Повний Go suite та race detector не повторювалися. Історичне падіння `TestPagesProcessTreeCancellation` описане вище. |
+| `go vet ./...` і `quick_validate.py .agents/skills/movielist-log-analysis` | Пройшли. |
+| `python docs/reports/testdata/reverse-transliteration-live-ab/replay.py --compare-current` | Пройшло без змін assertions. 26 файлів, 218 записаних відповідей, 191 TMDB HTTP у базовому A і робочому дереві, 0 зовнішніх запитів. Збіглися typed identity, NeedsReview, review_reason, AI queue та порядок HTTP за кожним файлом. Історичний B окремо відтворив 223 HTTP. |
+| `go build -tags dev` із Go VCS stamping і повтор із `-buildvcs=false` | Ізольований старт видав повний SHA й `true` для звичайної Go-збірки та `"unknown"` і `null` без stamping. |
+| Wails dev через `build.ps1 -Dev` | В ізольованій копії проєкту, з локальними статичними assets і вимкненим Vite watcher, dev EXE записав SHA й `true` до JSONL. `go version -m` підтвердив build tags `dev,devtools` і переданий `-buildid`. Wails залишив watcher після контрольованого ненульового виходу програми, тому процес watcher завершено вручну. |
+| Wails production через `build.ps1` | Wails 2.16.0, Go 1.27.1, Node 24.19.0. Компіляція Vite і Go пройшла. Вихідні `-w -s -H windowsgui`, тестовий `-buildid`, SHA і `linkedDirty=true` підтверджено через `go version -m`. Production EXE на ізольованій копії записав SHA, `build_dirty=true` і `build_mode=production` до JSONL. |
+
+Команда production-збірки:
+
+```powershell
+.\build.ps1 -WailsArguments @('-m','-nosyncgomod','-skipbindings','-o','movielist-stage1.1-verify.exe','-webview2','error','-ldflags','-buildid=movielist-stage1.1')
+```
+
+Артефакт `build/bin/movielist-stage1.1-verify.exe`. SHA-256 `415c688a2d96c24a7fa8608fb7ffe54547d63d099c92db658c22159abe7f3b58`. Початковий production build зупинився через відмову доступу до стандартного Go-кешу. Повтор із тимчасовим доступним `GOCACHE` пройшов із вимкненими завантаженнями Go і npm. Runtime-проби ізолювали каталоги та навмисно завершувалися на `config_load_failed` через `DB_PATH` поза base directory. Це перевірило JSONL до доступу до SQLite, WebView2 та API.
+
+`git diff --check` пройшов. Змінені текстові файли мають UTF-8 без BOM і LF. HEAD залишився на `d0ee4c734d46aff07769a7a23ff9557e9dc592b6`.
