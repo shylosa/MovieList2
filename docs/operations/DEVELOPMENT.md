@@ -24,8 +24,28 @@ go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
 
 - Внутрішні файли прив’язані до `Config.BaseDir`: каталог фактичного EXE у звичайній збірці та CWD у Wails dev за доступної робочої директорії. `DB_PATH`, `HTML_PATH` і `POSTERS_DIR` мають належати цій базі. Посилання на нові локальні постери відносні, зовнішні джерела зберігають свої шляхи. [config.go](../../internal/config/config.go), [internal_paths.go](../../internal/config/internal_paths.go), [Докази переносності](../reports/PORTABLE_PATHS_3_0_2.md)
 - [Шаблон .env](../../.env.example) і `config.Load` задають ключі та defaults. `Load` читає `.env` тільки з `Config.BaseDir`. За відсутності файла редактор може створити його в обраному `EnvPath`. `GetEnvConfig` і `SaveEnvConfig` звертаються лише до цього шляху. SHA-256 revision відхиляє зовнішню зміну, валідатор повертає загальне повідомлення, запис зберігає коментарі, нормалізує CRLF та BOM і замінює файл через temp/sync/rename. Клієнти й env не оновлюються на місці. Після перезапуску збережені папки та моделі мають пріоритет. [config.go](../../internal/config/config.go), [app_env.go](../../app_env.go), [app_env_test.go](../../app_env_test.go)
-- `LOG_LEVEL` застосовується після `Load`: `info`, `debug`, `warn`, `error`; невідоме значення дає INFO. Logger і Wails `OpenLogs` використовують `logs` від тієї самої `Config.BaseDir`. Журнал `app.jsonl` дописується між запусками. Якщо базу неможливо визначити, `main` завершується до ініціалізації логера. Звіряйте лог конкретного запуску, trace і події збереження. Джерело налаштування документуйте за шаблоном та кодом, без читання секретів. [main.go](../../main.go), [logger.go](../../internal/utils/logger.go#L40), [OpenLogs](../../app.go#L285), [movielist-log-analysis](../../.agents/skills/movielist-log-analysis/SKILL.md)
+- `LOG_LEVEL` застосовується після `Load`. Доступні `info`, `debug`, `warn`, `error`. Невідоме значення дає INFO. Logger і Wails `OpenLogs` використовують `logs` від тієї самої `Config.BaseDir`. Журнал `app.jsonl` дописується між запусками. Якщо базу неможливо визначити, `main` завершується до ініціалізації логера. [main.go](../../main.go), [logger.go](../../internal/utils/logger.go), [movielist-log-analysis](../../.agents/skills/movielist-log-analysis/SKILL.md)
 - Локальна вітрина використовує `HTML_PATH` (типово `local_index.html`) й локальні постери, мобільна використовує CDN. `SyncToCloud` потребує налаштованого `GOOGLE_SHEET_URL` і `credentials.json` із базового каталогу. Sheets спочатку очищає аркуш і потім записує дані. GitHub Pages використовує системний Git та його налаштування доступу. Кнопки експорту запускають ці дії явно. [generator.go](../../internal/web/generator.go), [sheets.go](../../internal/sheets/sheets.go#L24), [SyncToCloud](../../app.go#L384)
+
+## Аналіз JSONL
+
+Запускайте з кореня репозиторію з Python 3.10 або новішим. Python потрібен тільки для локальної діагностики.
+
+```powershell
+python tools/analyze_logs.py logs/app.jsonl
+python tools/analyze_logs.py logs/app.jsonl --scan-id ID --format json
+python tools/analyze_logs.py logs/app.jsonl --file 'source:example/Film.mkv'
+python tools/analyze_logs.py before.jsonl after.jsonl
+python tools/analyze_logs.py logs/app.jsonl --scan-id BEFORE --compare-scan-id AFTER
+```
+
+За замовчуванням звіт вибирає останній `scan_completed` і показує його фактичний статус. Для урваного скану вкажіть `--scan-id`. `--file` приймає точний ключ `movies.filename` або SHA-256 із `file_key`. Для хешу зворотні скісні риски нормалізуються до прямих. Хеш позначає той самий ключ у порівнюваних логах. Зміна джерела або ключа може зробити запис непорівнюваним.
+
+INFO містить лічильники і статуси. DEBUG додає оцінки кандидатів. У схемі 2 час UTC, тривалості нових подій у `duration_ms`. Схема 1 має часткову кореляцію й локальний час без відступу від UTC. Лічильники попередньої схеми відображаються окремо з їхніми обмеженнями. За пошкоджених рядків або відсутніх подій довіряйте перевіреним даним у межах їхнього покриття.
+
+`scan_id` відрізняє скан від ручних операцій, `recognition_id` позначає одиницю розпізнавання. `search_attempt_id` об’єднує один логічний запит із locale і типом, його HTTP-спроби та оцінку кандидатів. `api_request_id` ідентифікує окремий спостережуваний виклик. `ai_batch_member` пов’язує пачку з одиницями без розподілу вартості провайдера між файлами. API usage має окремі відомі поля. Відсутні або нерозрізнювані значення позначені як невідомі. [Контракти, межі й приклади](../reports/OBSERVABILITY_IMPROVEMENT.md)
+
+Назви та запити можуть розкрити склад каталогу. Перед поширенням витягів застосовуйте редагування приватних даних і не додавайте журнали до Git. Для схеми 1 також перевіряйте сирі помилки та шляхи.
 
 ## Контрольоване A/B-порівняння
 

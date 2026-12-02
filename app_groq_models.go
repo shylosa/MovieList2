@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"movielist-app/internal/ai"
+	"movielist-app/internal/utils"
 	"movielist-app/internal/version"
 )
 
@@ -36,7 +37,7 @@ func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		ctx, cancel := context.WithTimeout(utils.WithOperation(ctx, "groq_model_catalog"), 15*time.Second)
 		defer cancel()
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -52,7 +53,8 @@ func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {
 		if client == nil {
 			client = &http.Client{Timeout: 15 * time.Second}
 		}
-		resp, err := client.Do(req)
+		observed := utils.ObserveHTTP(client, "groq", "model_catalog")
+		resp, err := observed.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

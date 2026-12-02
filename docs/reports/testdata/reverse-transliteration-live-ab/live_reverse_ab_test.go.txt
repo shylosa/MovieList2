@@ -177,6 +177,9 @@ func TestReverseLiveABRecorder(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	var results []liveReverseResult
+	var volume struct {
+		InfoBytes, InfoLines, DebugBytes, DebugLines int
+	}
 	for i, path := range paths {
 		obs := liveReverseResult{Path: inputs.Cases[i].Path, Oracle: inputs.Cases[i].Oracle}
 		tr.current = &obs
@@ -206,6 +209,13 @@ func TestReverseLiveABRecorder(t *testing.T) {
 			var event map[string]any
 			if json.Unmarshal(scan.Bytes(), &event) != nil {
 				t.Fatal("invalid diagnostic log")
+			}
+			size := len(scan.Bytes()) + 1 // Include the JSONL newline.
+			volume.DebugBytes += size
+			volume.DebugLines++
+			if event["level"] != "DEBUG" {
+				volume.InfoBytes += size
+				volume.InfoLines++
 			}
 			msg, _ := event["msg"].(string)
 			switch msg {
@@ -238,5 +248,8 @@ func TestReverseLiveABRecorder(t *testing.T) {
 		t.Fatalf("%d requests missing from the shared fixture", tr.missing)
 	}
 	liveReverseWrite(t, filepath.Join(dir, "results-"+os.Getenv("MOVIELIST_REVERSE_AB_LABEL")+".json"), results)
+	if os.Getenv("MOVIELIST_REVERSE_AB_VOLUME") == "1" {
+		liveReverseWrite(t, filepath.Join(dir, "volume-"+os.Getenv("MOVIELIST_REVERSE_AB_LABEL")+".json"), volume)
+	}
 	t.Logf("files=%d external=%d fixture_keys=%d", len(results), tr.external, len(tr.responses))
 }

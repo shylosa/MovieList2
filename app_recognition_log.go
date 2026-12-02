@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"movielist-app/internal/storage"
 	"movielist-app/internal/utils"
@@ -21,19 +22,38 @@ func (a *App) commitRecognitionBatch(ctx context.Context, movies []storage.Movie
 	}
 	if len(retried) > 0 {
 		var err error
+		submitted := movies
 		movies, err = a.db.SaveRecognitionRetries(ctx, movies, retried)
+		if err != nil {
+			noteRecognitionPersistence(ctx, submitted, err)
+			return nil, err
+		}
+		noteRecognitionPersistence(ctx, movies, nil)
+		for _, movie := range submitted {
+			if unit := recognitionUnitFor(ctx, movie.Filename); unit != nil && unit.persistence == "not_attempted" {
+				unit.persistence = "guard_skipped"
+				unit.finished = time.Now()
+			}
+		}
+	} else {
+		err := a.db.SaveMoviesBatch(ctx, movies)
+		noteRecognitionPersistence(ctx, movies, err)
 		if err != nil {
 			return nil, err
 		}
-	} else if err := a.db.SaveMoviesBatch(ctx, movies); err != nil {
-		return nil, err
 	}
 	logger := utils.LoggerWithTrace(ctx).With(slog.String("stage", stage))
 	logger.Info("batch_save_success", slog.Int("count", len(movies)))
+	a.logRecognitionSnapshot(ctx, movies, stage)
+	return movies, nil
+}
+
+func (a *App) logRecognitionSnapshot(ctx context.Context, movies []storage.Movie, stage string) {
+	logger := utils.LoggerWithTrace(ctx).With("stage", stage)
 	filenames := make([]string, 0, len(movies))
 	for _, movie := range movies {
 		if ctx.Err() != nil {
-			return movies, nil // The commit succeeded; cancellation only skips diagnostics.
+			return // The commit succeeded; cancellation only skips diagnostics.
 		}
 		filenames = append(filenames, movie.Filename)
 	}
@@ -42,12 +62,12 @@ func (a *App) commitRecognitionBatch(ctx context.Context, movies []storage.Movie
 		if ctx.Err() == nil {
 			logger.Warn("recognition_saved_snapshot_failed")
 		}
-		return movies, nil
+		return
 	}
 	seen := make(map[string]bool, len(movies))
 	for _, filename := range filenames {
 		if ctx.Err() != nil {
-			return movies, nil
+			return
 		}
 		if seen[filename] {
 			continue
@@ -58,7 +78,11 @@ func (a *App) commitRecognitionBatch(ctx context.Context, movies []storage.Movie
 			logger.Warn("recognition_saved_snapshot_missing", slog.String("file", filename))
 			continue
 		}
-		logger.Info("recognition_saved",
+		if unit := recognitionUnitFor(ctx, filename); unit != nil {
+			unit.saved = &movie
+			unit.persistence = "committed"
+		}
+		utils.LoggerWithTrace(recognitionContext(ctx, filename)).With("stage", stage).Info("recognition_saved",
 			slog.String("file", movie.Filename),
 			slog.Int("tmdb_id", movie.TmdbID),
 			slog.String("media_type", movie.MediaType),
@@ -68,5 +92,4 @@ func (a *App) commitRecognitionBatch(ctx context.Context, movies []storage.Movie
 			slog.String("review_reason", movie.ReviewReason),
 			slog.Float64("verification_score", movie.VerificationScore))
 	}
-	return movies, nil
 }

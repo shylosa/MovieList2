@@ -49,7 +49,8 @@ func (c *Client) SearchCandidates(ctx context.Context, title string, year int, r
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			results, err := c.searchTyped(ctx, mediaType, query, language, 0)
+			searchCtx := newTypedSearch(ctx, mediaType, query, language, 0, year)
+			results, err := c.searchTyped(searchCtx, mediaType, query, language, 0)
 			logger.Info("candidate_search_locale", slog.String("query", query), slog.String("lang", language),
 				slog.String("media_type", string(mediaType)), slog.Int("count", len(results)), slog.Bool("success", err == nil))
 			if err != nil {
@@ -65,7 +66,11 @@ func (c *Client) SearchCandidates(ctx context.Context, title string, year int, r
 				if len(date) >= 4 {
 					resultYear, _ = strconv.Atoi(date[:4])
 				}
-				out = append(out, TMDBCandidate{TMDBID: result.ID, Title: display, OriginalTitle: original, Year: resultYear, MediaType: mediaType, Popularity: result.Popularity, Exact: queryNorms[normalizeForCompare(display)] || queryNorms[normalizeForCompare(original)]})
+				candidate := TMDBCandidate{TMDBID: result.ID, Title: display, OriginalTitle: original, Year: resultYear, MediaType: mediaType, Popularity: result.Popularity, Exact: queryNorms[normalizeForCompare(display)] || queryNorms[normalizeForCompare(original)]}
+				out = append(out, candidate)
+				utils.LoggerWithTrace(searchCtx).Debug("preview_candidate_evaluated", "tmdb_id", candidate.TMDBID,
+					"media_type", candidate.MediaType, "candidate_year", candidate.Year, "exact", candidate.Exact,
+					"popularity", candidate.Popularity)
 			}
 		}
 		return nil
@@ -135,6 +140,8 @@ searchQueries:
 		}
 		seen[key] = true
 		unique = append(unique, candidate)
+		logger.Debug("preview_candidate_selected", "tmdb_id", candidate.TMDBID, "media_type", candidate.MediaType,
+			"position", len(unique), "reason_code", "preview_order")
 		if len(unique) == 5 {
 			break
 		}
@@ -180,6 +187,14 @@ func (r *tmdbSearchResponse) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func newTypedSearch(ctx context.Context, mediaType MediaType, query, language string, queryYear, targetYear int) context.Context {
+	ctx = utils.LogScope(ctx, nil, "search_attempt_id", utils.NewLogID())
+	utils.CountRequest(ctx, "tmdb.logical_search")
+	utils.LoggerWithTrace(ctx).Info("tmdb_search_started", "query", query, "search_language", language,
+		"query_year", queryYear, "target_year", targetYear, "endpoint_type", mediaType)
+	return ctx
+}
+
 func (c *Client) searchTyped(ctx context.Context, mediaType MediaType, query, language string, queryYear int) ([]tmdbSearchResult, error) {
 	searchURL := fmt.Sprintf("%s/search/%s?api_key=%s&query=%s&language=%s",
 		baseURL, mediaType, c.apiKey, url.QueryEscape(query), language)
@@ -191,12 +206,6 @@ func (c *Client) searchTyped(ctx context.Context, mediaType MediaType, query, la
 		searchURL += fmt.Sprintf("&%s=%d", yearParam, queryYear)
 	}
 
-	utils.LoggerWithTrace(ctx).Debug("search_attempt",
-		slog.String("component", "tmdb_search_cascade"),
-		slog.String("lang", language),
-		slog.String("endpoint", string(mediaType)),
-		slog.String("url", maskAPIKey(searchURL)),
-	)
 	var resp tmdbSearchResponse
 	if err := c.doRequestWithRetry(ctx, searchURL, &resp); err != nil {
 		return nil, err
@@ -206,6 +215,7 @@ func (c *Client) searchTyped(ctx context.Context, mediaType MediaType, query, la
 
 // scoredResult — кандидат з підрахованим балом
 type scoredResult struct {
+	searchCtx     context.Context
 	result        tmdbSearchResult
 	score         int
 	identityScore int
@@ -237,7 +247,8 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 		}
 	}
 	for _, mediaType := range types {
-		results, err := c.searchTyped(ctx, mediaType, title, "en-US", 0)
+		searchCtx := newTypedSearch(ctx, mediaType, title, "en-US", 0, year)
+		results, err := c.searchTyped(searchCtx, mediaType, title, "en-US", 0)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -252,7 +263,7 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 				matchedAlias = coalesce(result.Title, result.Name)
 			}
 			if !exact && index < 3 {
-				aliases, aliasErr := c.getAlternativeTitles(ctx, result.ID, mediaType)
+				aliases, aliasErr := c.getAlternativeTitles(searchCtx, result.ID, mediaType)
 				if aliasErr == nil {
 					for _, alias := range aliases {
 						if normalizeForCompare(alias) == norm {
@@ -264,12 +275,17 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 					}
 				}
 			}
+			logger := utils.LoggerWithTrace(searchCtx).With("media_type", mediaType, "tmdb_id", result.ID,
+				"candidate_year", resultYear, "result_index", index)
 			if !exact {
+				logger.Debug("manual_exact_candidate_evaluated", "reason_code", "title_not_exact")
 				continue
 			}
 			identityScore := exactFilenameContextScore(originalFilename, result)
+			logger.Debug("manual_exact_candidate_evaluated", "reason_code", "exact_title", "base_score", score,
+				"filename_context_score", identityScore, "score", score+identityScore)
 			score += identityScore
-			candidate := &scoredResult{result: result, score: score, identityScore: identityScore, year: resultYear, matchedAlias: matchedAlias}
+			candidate := &scoredResult{searchCtx: searchCtx, result: result, score: score, identityScore: identityScore, year: resultYear, matchedAlias: matchedAlias}
 			exactCandidates = append(exactCandidates, candidate)
 			if best == nil || candidate.score > best.score || (candidate.score == best.score && candidate.result.ID < best.result.ID) {
 				best = candidate
@@ -280,12 +296,12 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 		return nil, nil
 	}
 	detailType := MediaType(best.result.MediaType)
-	utils.LoggerWithTrace(ctx).Info("manual_exact_candidate_selected",
+	utils.LoggerWithTrace(best.searchCtx).Info("manual_exact_candidate_selected", "media_type", detailType, "reason_code", "best_exact_title_score",
 		slog.String("query", title), slog.Int("candidate_count", len(exactCandidates)),
 		slog.Int("tmdb_id", best.result.ID), slog.String("preferred_media_type", string(preferredType)),
 		slog.String("selected_media_type", string(detailType)), slog.Int("identity_score", best.identityScore),
 		slog.Int("score", best.score), slog.Int("year", best.year))
-	info, err := c.GetDetails(ctx, detailType, best.result.ID, originalFilename)
+	info, err := c.GetDetails(best.searchCtx, detailType, best.result.ID, originalFilename)
 	if err == nil && info != nil {
 		info.VerificationScore = deterministicVerificationScore(best.score)
 		if detailType != preferredType {
@@ -690,25 +706,27 @@ func (c *Client) searchAndFetchInLocales(
 				continue
 			}
 			triedDetails[key] = true
-			info, err := c.fetchRankedDetails(ctx, best, query, targetYear, preferredType, originalFilename)
+			info, err := c.fetchRankedDetails(best.searchCtx, best, query, targetYear, preferredType, originalFilename)
 			if canceled := searchCancellation(ctx, err); canceled != nil {
 				return nil, canceled
 			}
 			if err != nil {
-				logger.Warn("search_candidate_details_failed", slog.Any("error", err))
+				utils.LoggerWithTrace(best.searchCtx).Warn("search_candidate_details_failed", "tmdb_id", key.id, "media_type", key.mediaType, "reason_code", "details_failed", slog.Any("error", err))
 				firstErr = cmp.Or(firstErr, err)
 				continue
 			}
 			if requireExact && !compatibleExactSearchYear(mustAtoi(info.Year), targetYear) {
-				logger.Debug("exact_fallback_details_year_rejected", slog.Int("tmdb_id", info.TMDBID), slog.String("year", info.Year))
+				utils.LoggerWithTrace(best.searchCtx).Debug("exact_fallback_details_year_rejected", "media_type", info.MediaType, "target_year", targetYear, "reason_code", "details_year_conflict", slog.Int("tmdb_id", info.TMDBID), slog.String("year", info.Year))
 				continue
 			}
-			if !verifySearchYear(ctx, info, parsed) {
+			if !verifySearchYear(best.searchCtx, info, parsed) {
 				return nil, &searchYearRejection{priorFailure: firstErr}
 			}
 			if info.MediaType == MediaTypeMovie && fileMatches != nil && fileMatches.ambiguous && !info.NeedsReview {
 				info.NeedsReview, info.ReviewReason = true, "ambiguous_exact"
 			}
+			utils.LoggerWithTrace(best.searchCtx).Debug("candidate_selected", "tmdb_id", info.TMDBID, "media_type", info.MediaType,
+				"score", best.score, "needs_review", info.NeedsReview, "review_reason", info.ReviewReason, "reason_code", "verified_ranked_candidate")
 			return info, nil
 		}
 		return nil, nil
@@ -722,7 +740,8 @@ func (c *Client) searchAndFetchInLocales(
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			results, err := c.searchTyped(ctx, mediaType, query, langParam, queryYear)
+			searchCtx := newTypedSearch(ctx, mediaType, query, langParam, queryYear, targetYear)
+			results, err := c.searchTyped(searchCtx, mediaType, query, langParam, queryYear)
 			if canceled := searchCancellation(ctx, err); canceled != nil {
 				return nil, canceled
 			}
@@ -735,7 +754,12 @@ func (c *Client) searchAndFetchInLocales(
 
 			if requireExact {
 				results = slices.DeleteFunc(results, func(result tmdbSearchResult) bool {
-					return result.MediaType != "" && result.MediaType != string(mediaType)
+					mismatch := result.MediaType != "" && result.MediaType != string(mediaType)
+					if mismatch {
+						utils.LoggerWithTrace(searchCtx).Debug("candidate_type_rejected", "tmdb_id", result.ID,
+							"media_type", mediaType, "reported_media_type", result.MediaType, "reason_code", "endpoint_type_conflict")
+					}
+					return mismatch
 				})
 			}
 			for i := range results {
@@ -756,13 +780,15 @@ func (c *Client) searchAndFetchInLocales(
 				fileMatches.observe(results)
 			}
 
-			bestForLang, err := c.rankResults(ctx, results, query, targetYear, preferredType, requireExact)
+			bestForLang, err := c.rankResults(searchCtx, results, query, targetYear, preferredType, requireExact)
 			if canceled := searchCancellation(ctx, err); canceled != nil {
 				return nil, canceled
 			}
 			firstErr = cmp.Or(firstErr, err)
 			if bestForLang != nil {
-				logger.Debug("best_for_lang",
+				bestForLang.searchCtx = searchCtx
+				utils.LoggerWithTrace(searchCtx).Debug("best_for_lang", "tmdb_id", bestForLang.result.ID, "media_type", bestForLang.result.MediaType,
+					"reason_code", "best_locale_candidate",
 					slog.String("lang", langParam),
 					slog.String("endpoint", string(mediaType)),
 					slog.String("title", coalesce(bestForLang.result.Title, bestForLang.result.Name)),
@@ -772,7 +798,8 @@ func (c *Client) searchAndFetchInLocales(
 				winners = append(winners, bestForLang)
 				// Зупиняємо мовний каскад після підтвердження сильного українського збігу.
 				if langParam == "uk-UA" && bestForLang.score >= 140 {
-					logger.Info("uk_win_threshold_reached",
+					utils.LoggerWithTrace(searchCtx).Info("uk_win_threshold_reached", "tmdb_id", bestForLang.result.ID,
+						"media_type", bestForLang.result.MediaType, "threshold", 140, "reason_code", "strong_uk_match",
 						slog.String("lang", langParam),
 						slog.Int("score", bestForLang.score),
 					)
@@ -795,7 +822,7 @@ func (c *Client) searchAndFetchInLocales(
 
 func (c *Client) fetchRankedDetails(ctx context.Context, bestGlobal *scoredResult, query string, targetYear int, preferredType MediaType, originalFilename string) (*MovieInfo, error) {
 	logger := utils.LoggerWithTrace(ctx).With(slog.String("component", "tmdb_search_cascade"))
-	logger.Info("candidate_ranking_summary",
+	logger.Info("candidate_ranking_summary", "tmdb_id", bestGlobal.result.ID, "media_type", bestGlobal.result.MediaType, "reason_code", "details_verification",
 		slog.String("title", coalesce(bestGlobal.result.Title, bestGlobal.result.Name)),
 		slog.Int("score", bestGlobal.score),
 		slog.Any("alternatives", bestGlobal.alternatives),
@@ -869,7 +896,7 @@ func (c *Client) rankResults(
 			ranked = append(ranked, scored)
 		}
 
-		utils.LoggerWithTrace(ctx).Debug("candidate_evaluated",
+		utils.LoggerWithTrace(ctx).Debug("candidate_evaluated", "tmdb_id", res.ID, "media_type", res.MediaType, "result_index", i, "identity_score", scored.identityScore,
 			slog.String("title", coalesce(res.Title, res.Name)),
 			slog.String("orig_title", coalesce(res.OriginalTitle, res.OriginalName)),
 			slog.Int("year", scored.year),
@@ -906,7 +933,7 @@ func (c *Client) rankResults(
 	}
 
 	if best.score < threshold {
-		utils.LoggerWithTrace(ctx).Debug("best_candidate_rejected",
+		utils.LoggerWithTrace(ctx).Debug("best_candidate_rejected", "tmdb_id", best.result.ID, "media_type", best.result.MediaType, "reason_code", "below_threshold",
 			slog.String("title", coalesce(best.result.Title, best.result.Name)),
 			slog.Int("score", best.score),
 			slog.Int("threshold", threshold),
@@ -922,6 +949,8 @@ func (c *Client) rankResults(
 	if requireExact {
 		for _, candidate := range ranked {
 			if candidate.result.ID != best.result.ID && (targetYear <= 0 || abs(candidate.year-targetYear) == abs(best.year-targetYear)) {
+				utils.LoggerWithTrace(ctx).Debug("best_candidate_rejected", "tmdb_id", best.result.ID,
+					"media_type", best.result.MediaType, "score", best.score, "threshold", threshold, "reason_code", "ambiguous_exact_year")
 				return nil, firstErr
 			}
 		}
@@ -939,6 +968,9 @@ func (c *Client) rankResults(
 		}
 	}
 
+	utils.LoggerWithTrace(ctx).Debug("locale_candidate_selected", "tmdb_id", best.result.ID, "media_type", best.result.MediaType,
+		"score", best.score, "threshold", threshold, "identity_tie_window", IdentityTieWindow,
+		"ambiguous", best.ambiguous, "reason_code", "best_identity_score_and_tiebreakers")
 	return best, firstErr
 }
 
@@ -965,6 +997,9 @@ func (c *Client) scoreResult(
 	score := 0
 	yearScore := 0
 	langScore := 0
+	typeScore := 0
+	diamondBonus := 0
+	logger := utils.LoggerWithTrace(ctx).With("tmdb_id", res.ID, "media_type", res.MediaType, "result_index", index)
 
 	// --- Рік результату ---
 	dateStr := coalesce(res.ReleaseDate, res.FirstAirDate)
@@ -973,6 +1008,7 @@ func (c *Client) scoreResult(
 		resYear, _ = strconv.Atoi(dateStr[:4])
 	}
 	if requireExact && !compatibleExactSearchYear(resYear, targetYear) {
+		logger.Debug("candidate_hard_rejected", "candidate_year", resYear, "reason_code", "candidate_year_conflict")
 		return scoredResult{result: res, score: -1000, year: resYear}, nil
 	}
 
@@ -982,8 +1018,9 @@ func (c *Client) scoreResult(
 
 	// 💎 ДІАМАНТОВИЙ БОНУС (Оригінальна назва + Точний рік)
 	if targetYear > 0 && resYear == targetYear && resOrig == normQuery {
-		score += 300 // Величезний бонус, гарантує 1 місце
-		utils.LoggerWithTrace(ctx).Info("diamond_match",
+		diamondBonus = 300
+		score += diamondBonus
+		logger.Info("diamond_match",
 			slog.String("title", resOrig),
 			slog.Int("year", resYear),
 		)
@@ -997,6 +1034,7 @@ func (c *Client) scoreResult(
 
 	// --- ПЕРЕВІРКА АЛІАСІВ (ПУНКТ 1) ---
 	// Якщо базовий збіг низький, але це топовий результат TMDB — перевіряємо аліаси
+	directTitleScore := titleScore
 	var matchedAlias string
 	var aliasErr error
 	if titleScore < 100 && index < 3 {
@@ -1008,7 +1046,7 @@ func (c *Client) scoreResult(
 		alts, err := c.getAlternativeTitles(ctx, res.ID, mediaType)
 		if err != nil {
 			aliasErr = fmt.Errorf("TMDB alternative titles %s:%d: %w", mediaType, res.ID, err)
-			utils.LoggerWithTrace(ctx).Warn("search_candidate_aliases_failed", slog.Any("error", aliasErr))
+			logger.Warn("search_candidate_aliases_failed", slog.Any("error", aliasErr))
 		}
 		if err == nil {
 			for _, alt := range alts {
@@ -1040,7 +1078,7 @@ func (c *Client) scoreResult(
 
 	// 🔴 ХІРУРГІЧНЕ ВТРУЧАННЯ: Якщо назва (або її аліаси) взагалі ніяк не метчиться із запитом — це сміття. Жорстко відхиляємо.
 	if titleScore == 0 {
-		utils.LoggerWithTrace(ctx).Debug("candidate_hard_rejected",
+		logger.Debug("candidate_hard_rejected", "reason_code", "no_title_match",
 			slog.String("query", normQuery),
 			slog.String("title", coalesce(res.Title, res.Name)),
 			slog.String("orig_title", coalesce(res.OriginalTitle, res.OriginalName)),
@@ -1075,7 +1113,8 @@ func (c *Client) scoreResult(
 	// --- Відповідність типу медіа ---
 	if (preferredType == MediaTypeMovie && res.MediaType == "movie") ||
 		(preferredType == MediaTypeTV && res.MediaType == "tv") {
-		score += ScoreMediaTypeMatch
+		typeScore = ScoreMediaTypeMatch
+		score += typeScore
 	}
 	identityScore := score
 
@@ -1106,7 +1145,7 @@ func (c *Client) scoreResult(
 	}
 	score += popBonus
 
-	utils.LoggerWithTrace(ctx).Debug("candidate_score_breakdown",
+	logger.Debug("candidate_score_breakdown", "candidate_year", resYear, "diamond_bonus", diamondBonus, "type_score", typeScore, "direct_title_score", directTitleScore,
 		slog.String("query", normQuery),
 		slog.String("title", coalesce(res.Title, res.Name)),
 		slog.Int("titleScore", titleScore),

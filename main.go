@@ -21,11 +21,11 @@ var assets embed.FS
 func main() {
 	baseDir, err := config.BaseDir()
 	if err != nil {
-		slog.Error("base_dir_failed", slog.Any("error", err))
+		slog.Error("base_dir_failed")
 		os.Exit(1)
 	}
 	// Ініціалізуємо логування при старті
-	utils.InitLogger(config.LogsDir(baseDir))
+	utils.InitLogger(config.LogsDir(baseDir), utils.ReadBuildMetadata(config.BuildMode()))
 	defer utils.CloseLogger()
 
 	// 2. 🛡️ ГЛОБАЛЬНИЙ ПЕРЕХОПЛЮВАЧ КРАХІВ (ПАНІК)
@@ -45,6 +45,7 @@ func main() {
 		slog.Error("config_load_failed", slog.Any("error", err))
 		os.Exit(1)
 	}
+	utils.SetLogSecrets(cfg.TMDBAPIKey, cfg.GeminiAPIKey, cfg.GroqAPIKey, cfg.GrokAPIKey)
 	app := NewApp()
 	app.cfg = cfg
 	utils.SetLogLevel(app.cfg.LogLevel)

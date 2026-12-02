@@ -429,37 +429,44 @@ func (db *DB) SaveRepairedMovie(ctx context.Context, before, after Movie) error 
 // Only needs_review/review_reason are touched; metadata stays as stored.
 // Re-confirming an already confirmed record is an idempotent success.
 func (db *DB) ConfirmMovieReview(ctx context.Context, filename string, expectedTmdbID int, expectedMediaType string) (*Movie, error) {
+	movie, _, err := db.ConfirmMovieReviewWithChange(ctx, filename, expectedTmdbID, expectedMediaType)
+	return movie, err
+}
+
+// ConfirmMovieReviewWithChange also reports whether the guarded UPDATE cleared a review flag.
+func (db *DB) ConfirmMovieReviewWithChange(ctx context.Context, filename string, expectedTmdbID int, expectedMediaType string) (*Movie, bool, error) {
 	if filename == "" || expectedTmdbID <= 0 {
-		return nil, fmt.Errorf("ConfirmMovieReview: filename and positive tmdb_id required")
+		return nil, false, fmt.Errorf("ConfirmMovieReview: filename and positive tmdb_id required")
 	}
 	res, err := db.db.ExecContext(ctx, `
 		UPDATE movies SET needs_review = 0, review_reason = ''
 		WHERE filename = ? AND tmdb_id = ? AND COALESCE(media_type, '') = ? AND needs_review = 1`,
 		filename, expectedTmdbID, expectedMediaType)
 	if err != nil {
-		return nil, fmt.Errorf("confirm review %q: %w", filename, err)
+		return nil, false, fmt.Errorf("confirm review %q: %w", filename, err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return nil, fmt.Errorf("confirm review %q: %w", filename, err)
+		return nil, false, fmt.Errorf("confirm review %q: %w", filename, err)
 	}
 	if affected == 0 {
 		current, err := db.GetMovieByFilename(ctx, filename)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if current == nil {
-			return nil, fmt.Errorf("запис не знайдено: %s", filename)
+			return nil, false, fmt.Errorf("запис не знайдено: %s", filename)
 		}
 		if current.TmdbID <= 0 {
-			return nil, fmt.Errorf("запис не має валідної TMDB identity")
+			return nil, false, fmt.Errorf("запис не має валідної TMDB identity")
 		}
 		if current.TmdbID != expectedTmdbID || current.MediaType != expectedMediaType {
-			return nil, fmt.Errorf("identity запису змінилась після відображення; оновіть список і підтвердіть поточний запис")
+			return nil, false, fmt.Errorf("identity запису змінилась після відображення; оновіть список і підтвердіть поточний запис")
 		}
-		return current, nil
+		return current, false, nil
 	}
-	return db.GetMovieByFilename(ctx, filename)
+	movie, err := db.GetMovieByFilename(ctx, filename)
+	return movie, true, err
 }
 
 func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*sql.Tx) error, retried map[string]bool) ([]Movie, error) {

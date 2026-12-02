@@ -13,6 +13,7 @@ import zipfile
 
 A = "b43a60e27e7dc1bf46274733397ba682ee2cb826"
 B = "d298c01b12d194c18fb4b29a64a384f3f3304f21"
+OBSERVABILITY_BASELINE = "6736d741db4b2a3a31016d7eed11b67561932d6e"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
 
@@ -62,10 +63,20 @@ def verify(work, label, expected_http, cases):
     return results
 
 
+def verify_same(baseline, current):
+    fields = ("Type", "ID", "Review", "Reason", "AI", "HTTP")
+    for a, row in zip(baseline, current, strict=True):
+        different = [field for field in fields if a[field] != row[field]]
+        if different:
+            raise SystemExit(f'{row["Path"]}: current differs from A in {", ".join(different)}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compare-current", action="store_true",
                         help="also replay the current working tree and compare it with A")
+    parser.add_argument("--log-volume", action="store_true",
+                        help="compare stage baseline and working-tree JSONL byte/line counts")
     args = parser.parse_args()
     work = Path(tempfile.mkdtemp(prefix="movielist-reverse-live-replay-"))
     print(f"Replay outputs: {work}", flush=True)
@@ -78,9 +89,6 @@ def main():
     if len(cases) != 26 or len(responses) != 218:
         raise SystemExit("Expected 26 cases and 218 recorded responses")
 
-    checkout_a, checkout_b = work / "A", work / "B"
-    extract_revision(A, checkout_a)
-    extract_revision(B, checkout_b)
     env = os.environ.copy()
     env.pop("MOVIELIST_REVERSE_BASELINE", None)
     env.update(MOVIELIST_REVERSE_AB_DIR=str(work), MOVIELIST_REVERSE_AB_MODE="replay",
@@ -101,6 +109,21 @@ def main():
         )
 
     recorder = "live_reverse_ab_test.go.txt"
+    if args.log_volume:
+        checkout = work / "stage-baseline"
+        extract_revision(OBSERVABILITY_BASELINE, checkout)
+        env["MOVIELIST_REVERSE_AB_VOLUME"] = "1"
+        results = []
+        for name, source in (("stage-baseline", checkout), ("stage-current", REPO)):
+            run(source, name, ".", "^TestReverseLiveABRecorder$", recorder)
+            results.append(verify(work, name, 191, cases))
+            print(name, (work / f"volume-{name}.json").read_text(encoding="utf-8").strip(), flush=True)
+        verify_same(*results)
+        return
+
+    checkout_a, checkout_b = work / "A", work / "B"
+    extract_revision(A, checkout_a)
+    extract_revision(B, checkout_b)
     run(checkout_a, "A", ".", "^TestReverseLiveABRecorder$", recorder)
     baseline = verify(work, "A", 191, cases)
     run(checkout_b, "B", ".", "^TestReverseLiveABRecorder$", recorder)
@@ -111,11 +134,7 @@ def main():
     if args.compare_current:
         run(REPO, "current", ".", "^TestReverseLiveABRecorder$", recorder)
         current = verify(work, "current", 191, cases)
-        fields = ("Type", "ID", "Review", "Reason", "AI", "HTTP")
-        for a, row in zip(baseline, current, strict=True):
-            different = [field for field in fields if a[field] != row[field]]
-            if different:
-                raise SystemExit(f'{row["Path"]}: current differs from A in {", ".join(different)}')
+        verify_same(baseline, current)
         print("Current matches A on typed ID, review, reason, AI queue and HTTP for all 26 files.",
               flush=True)
 

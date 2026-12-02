@@ -27,6 +27,7 @@ type grokMessage struct {
 }
 
 type grokResponse struct {
+	Usage   json.RawMessage `json:"usage"`
 	Choices []struct {
 		Message struct {
 			Content string `json:"content"`
@@ -41,7 +42,7 @@ func (c *Client) callGrok(ctx context.Context, prompt string) (string, error) {
 	return c.callGrokModel(ctx, prompt, c.getGrokModels()[0])
 }
 
-func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (string, error) {
+func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (_ string, requestErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -71,7 +72,12 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (strin
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.cfg.GrokAPIKey)
 
+	observation := startAIRequest(ctx, "grok", model)
+	defer func() { observation.finish(requestErr) }()
 	resp, err := c.grokHTTPClient.Do(req)
+	if resp != nil {
+		observation.status = resp.StatusCode
+	}
 	if err != nil {
 		return "", err
 	}
@@ -105,6 +111,7 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (strin
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return "", err
 	}
+	observation.chatResponse(result)
 	if len(result.Choices) == 0 || result.Choices[0].Message.Content == "" {
 		return "", fmt.Errorf("grok: empty response")
 	}

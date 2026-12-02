@@ -191,7 +191,7 @@ func (c *Client) doRequestWithRetry(ctx context.Context, url string, target any)
 	backoff := 1 * time.Second
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		err := c.doRequest(ctx, url, target)
+		err := c.doRequestAttempt(ctx, url, target, attempt+1)
 		if canceled := searchCancellation(ctx, err); canceled != nil {
 			return canceled
 		}
@@ -211,7 +211,7 @@ func (c *Client) doRequestWithRetry(ctx context.Context, url string, target any)
 
 		utils.LoggerWithTrace(ctx).Warn("tmdb_request_attempt_failed",
 			slog.Int("attempt", attempt+1),
-			slog.String("url", maskAPIKey(url)), // 👈 МАСКУЄМО КЛЮЧ
+
 			slog.Any("error", err),
 			slog.Duration("backoff", backoff),
 		)
@@ -543,7 +543,7 @@ func verifySearchYear(ctx context.Context, info *MovieInfo, parsed ParsedFile) b
 	if foundYear <= 0 || (parsed.MediaType == MediaTypeTV && foundYear <= parsed.Year) || abs(foundYear-parsed.Year) <= 2 {
 		return true
 	}
-	utils.LoggerWithTrace(ctx).Warn("year_mismatch_blocking",
+	utils.LoggerWithTrace(ctx).Warn("year_mismatch_blocking", "tmdb_id", info.TMDBID, "media_type", info.MediaType, "reason_code", "year_mismatch",
 		slog.String("title", info.TitleEN),
 		slog.Int("found_year", foundYear),
 		slog.Int("expected_year", parsed.Year),
@@ -865,6 +865,10 @@ func isUpper(r rune) bool {
 // --- HTTP helpers ---
 
 func (c *Client) doRequest(ctx context.Context, url string, target any) error {
+	return c.doRequestAttempt(ctx, url, target, 1)
+}
+
+func (c *Client) doRequestAttempt(ctx context.Context, url string, target any, attempt int) (requestErr error) {
 	if err := c.waitForRateLimit(ctx); err != nil {
 		return err
 	}
@@ -883,7 +887,16 @@ func (c *Client) doRequest(ctx context.Context, url string, target any) error {
 		c.detailsCalls.Add(1)
 	}
 
+	started := time.Now()
+	status := 0
+	defer func() {
+		utils.LogRequest(ctx, "tmdb", tmdbRequestCategory(path), started, status, requestErr,
+			"attempt", attempt, "retry", attempt > 1)
+	}()
 	resp, err := c.client.Do(req)
+	if resp != nil {
+		status = resp.StatusCode
+	}
 	if err != nil {
 		return fmt.Errorf("doRequest: %w", redactAPIKeyError(err))
 	}
@@ -906,6 +919,25 @@ func (c *Client) doRequest(ctx context.Context, url string, target any) error {
 	return nil
 }
 
+func tmdbRequestCategory(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/3/search/"):
+		return "search"
+	case isDetailsRequestPath(path):
+		return "details"
+	case strings.HasSuffix(path, "/alternative_titles"), strings.HasSuffix(path, "/alternative_names"):
+		return "alternative_titles"
+	case strings.HasSuffix(path, "/translations"):
+		return "translations"
+	case strings.HasPrefix(path, "/3/find/"):
+		return "find"
+	case strings.HasSuffix(path, "/images"):
+		return "images"
+	default:
+		return "other"
+	}
+}
+
 func isDetailsRequestPath(path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) != 3 || parts[0] != "3" || (parts[1] != "movie" && parts[1] != "tv") {
@@ -915,7 +947,7 @@ func isDetailsRequestPath(path string) bool {
 	return err == nil
 }
 
-func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string) (string, error) {
+func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string) (_ string, requestErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -940,7 +972,15 @@ func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string)
 		return "", err
 	}
 
+	started := time.Now()
+	status := 0
+	defer func() {
+		utils.LogRequest(ctx, "tmdb", "posters", started, status, requestErr, "attempt", 1, "retry", false)
+	}()
 	resp, err := c.client.Do(req)
+	if resp != nil {
+		status = resp.StatusCode
+	}
 	if err != nil {
 		return "", fmt.Errorf("download poster error: %w", err)
 	}

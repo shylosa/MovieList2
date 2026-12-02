@@ -210,7 +210,7 @@ func checkPortableInstallation(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	logsDir := config.LogsDir(baseDir)
-	utils.InitLogger(logsDir)
+	utils.InitLogger(logsDir, utils.BuildMetadata{})
 	defer utils.CloseLogger()
 	cfg, err := config.Load(baseDir)
 	if err != nil {

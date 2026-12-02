@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"movielist-app/internal/storage"
 	"movielist-app/internal/tmdb"
@@ -14,9 +15,11 @@ import (
 // На відміну від ConfirmTMDBCandidate, не звертається до TMDB і не запускає AI:
 // лише знімає needs_review у SQLite, якщо identity (tmdb_id + media_type) у БД
 // все ще збігається з тим, що побачив користувач. Метадані не перезаписуються.
-func (a *App) ConfirmMovieReview(filename string, expectedTmdbID int, expectedMediaType string) (*storage.Movie, error) {
-	ctx := utils.EnsureTrace(a.ctx)
+func (a *App) ConfirmMovieReview(filename string, expectedTmdbID int, expectedMediaType string) (_ *storage.Movie, resultErr error) {
 	filename = strings.TrimSpace(filename)
+	ctx := utils.WithOperation(a.ctx, "confirm_review", "file_key", utils.FileKey(filename))
+	change := manualCorrection{ctx: ctx, kind: "confirm_identity", started: time.Now()}
+	defer func() { change.finish(resultErr) }()
 	if filename == "" || expectedTmdbID <= 0 {
 		return nil, fmt.Errorf("valid filename and tmdb_id required")
 	}
@@ -27,7 +30,18 @@ func (a *App) ConfirmMovieReview(filename string, expectedTmdbID int, expectedMe
 	if a.db == nil {
 		return nil, fmt.Errorf("database unavailable")
 	}
-	movie, err := a.db.ConfirmMovieReview(ctx, filename, expectedTmdbID, mediaType)
+	movie, changed, err := a.db.ConfirmMovieReviewWithChange(ctx, filename, expectedTmdbID, mediaType)
+	if changed {
+		change.persistence = "committed"
+		change.before = &storage.Movie{TmdbID: expectedTmdbID, MediaType: mediaType, NeedsReview: true}
+	}
+	if err == nil && movie != nil {
+		if !changed {
+			change.persistence = "unchanged"
+			change.before = &storage.Movie{TmdbID: expectedTmdbID, MediaType: mediaType, NeedsReview: false}
+		}
+		change.after = movie
+	}
 	if err != nil {
 		return nil, err
 	}

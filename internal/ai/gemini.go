@@ -273,7 +273,7 @@ func (c *Client) ResetQuotaLock() {
 
 // RecognizeBulk повертає по одній позиції на вхідний контекст у тому самому
 // порядку. nil у позиції означає відсутню або неоднозначну відповідь.
-func (c *Client) RecognizeBulk(ctx context.Context, contexts []FileRecognitionContext) ([]*RecognizedTitle, error) {
+func (c *Client) RecognizeBulk(ctx context.Context, contexts []FileRecognitionContext) (_ []*RecognizedTitle, batchErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -302,6 +302,8 @@ func (c *Client) RecognizeBulk(ctx context.Context, contexts []FileRecognitionCo
 		prepared[i].RequestID = key
 		usedKeys[key] = true
 	}
+	batch := startRecognitionBatch(ctx, "recognition", prepared)
+	defer func() { batch.finish(batchErr) }()
 	prompt, err := buildPrompt(prepared)
 	if err != nil {
 		return nil, fmt.Errorf("build_prompt: %w", err)
@@ -309,19 +311,22 @@ func (c *Client) RecognizeBulk(ctx context.Context, contexts []FileRecognitionCo
 	utils.LoggerWithTrace(ctx).Info("gemini_recognition_start", slog.Int("file_count", len(contexts)))
 	c.recognitionBatchCalls.Add(1)
 
-	results, err := c.requestWithRetry(ctx, prompt)
+	results, err := c.requestWithRetry(batch.ctx, prompt)
 	if err != nil {
 		return nil, err
 	}
-	return c.retryMissingRecognitions(ctx, prepared, results)
+	return c.retryMissingRecognitions(batch.ctx, prepared, results)
 }
 
 // RetryRecognition makes one model call for the unresolved subset. The caller
 // supplies unique request IDs and receives correlated slots without singleton retries.
-func (c *Client) RetryRecognition(ctx context.Context, inputs []FileRecognitionContext) ([]*RecognizedTitle, error) {
+func (c *Client) RetryRecognition(ctx context.Context, inputs []FileRecognitionContext) (_ []*RecognizedTitle, batchErr error) {
 	if err := ctx.Err(); err != nil || len(inputs) == 0 {
 		return nil, err
 	}
+	batch := startRecognitionBatch(ctx, "semantic_retry", inputs)
+	ctx = batch.ctx
+	defer func() { batch.finish(batchErr) }()
 	prompt, err := buildPrompt(inputs)
 	if err != nil {
 		return nil, err
@@ -395,10 +400,12 @@ func (c *Client) RetryRecognition(ctx context.Context, inputs []FileRecognitionC
 	for i, input := range inputs {
 		ordered[i], _ = matchRecognition(input, results, true)
 	}
+	batch.valid = validRecognitions(ordered)
 	return ordered, nil
 }
 
 func (c *Client) retryMissingRecognitions(ctx context.Context, contexts []FileRecognitionContext, results []RecognizedTitle) ([]*RecognizedTitle, error) {
+	batch, _ := ctx.Value(aiBatchKey{}).(*aiBatch)
 	idCounts := make(map[int]int, len(contexts))
 	for _, input := range contexts {
 		idCounts[input.ID]++
@@ -410,6 +417,9 @@ func (c *Client) retryMissingRecognitions(ctx context.Context, contexts []FileRe
 		}
 		result, seen := matchRecognition(input, results, idCounts[input.ID] == 1)
 		ordered[i] = result
+		if batch != nil && result != nil && result.ENTitle != "" {
+			batch.valid++
+		}
 		if seen {
 			continue
 		}
@@ -423,7 +433,19 @@ func (c *Client) retryMissingRecognitions(ctx context.Context, contexts []FileRe
 		if err != nil {
 			return nil, err
 		}
-		retry, err := c.requestWithRetry(ctx, prompt)
+		parent := ctx
+		if batch != nil {
+			parent = utils.LogScope(batch.parent, nil, "parent_batch_id", batch.id)
+		}
+		retryBatch := startRecognitionBatch(parent, "missing_response_retry", []FileRecognitionContext{input})
+		retry, err := c.requestWithRetry(retryBatch.ctx, prompt)
+		if err == nil && ctx.Err() == nil {
+			ordered[i], _ = matchRecognition(input, retry, true)
+			if ordered[i] != nil && ordered[i].ENTitle != "" {
+				retryBatch.valid = 1
+			}
+		}
+		retryBatch.finish(err)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -435,7 +457,6 @@ func (c *Client) retryMissingRecognitions(ctx context.Context, contexts []FileRe
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		ordered[i], _ = matchRecognition(input, retry, true)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -488,7 +509,8 @@ func matchRecognition(input FileRecognitionContext, results []RecognizedTitle, u
 func (c *Client) requestWithRetry(ctx context.Context, prompt string) ([]RecognizedTitle, error) {
 	// Quota locked: skip Gemini cascade entirely and go straight to Grok.
 	if c.quotaLocked.Load() {
-		utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_skip_to_grok")
+		utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_skip_to_grok", "reason_code", "quota_lock")
+		logAIFallback(ctx, "gemini", c.reserveProvider(), "quota_lock")
 		return c.grokRecognizeFallback(ctx, prompt)
 	}
 	var lastErr error
@@ -509,7 +531,7 @@ func (c *Client) requestWithRetry(ctx context.Context, prompt string) ([]Recogni
 		if i > 0 {
 			utils.LoggerWithTrace(ctx).Info("gemini_cascade_switch",
 				slog.String("model", modelName),
-				slog.Int("cascade_index", i),
+				slog.Int("cascade_index", i), "reason_code", aiFailureReason(lastErr, 0),
 			)
 		}
 
@@ -544,6 +566,7 @@ func (c *Client) requestWithRetry(ctx context.Context, prompt string) ([]Recogni
 	}
 
 	// Grok fallback after all Gemini models failed.
+	logAIFallback(ctx, "gemini", c.reserveProvider(), aiFailureReason(lastErr, 0))
 	result, grokErr := c.grokRecognizeFallback(ctx, prompt)
 	if grokErr == nil {
 		return result, nil
@@ -561,7 +584,7 @@ func isModelUnavailableError(err error) bool {
 		strings.Contains(message, "no longer available")
 }
 
-func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) ([]RecognizedTitle, error) {
+func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) (_ []RecognizedTitle, requestErr error) {
 	if err := c.waitForRateLimit(ctx); err != nil {
 		return nil, err
 	}
@@ -578,7 +601,10 @@ func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) ([]R
 	}
 
 	c.geminiGenerateCalls.Add(1)
+	observation := startAIRequest(ctx, "gemini", modelName)
+	defer func() { observation.finish(requestErr) }()
 	resp, err := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), config)
+	observation.geminiResponse(resp, err)
 	if err != nil {
 		if isQuotaExhaustedError(err) {
 			if c.quotaLocked.CompareAndSwap(false, true) {
@@ -593,7 +619,12 @@ func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) ([]R
 		return nil, fmt.Errorf("модель повернула порожню відповідь")
 	}
 
-	return parseRecognizeResponse(resp.Text())
+	results, err := parseRecognizeResponse(resp.Text())
+	if err == nil {
+		count := len(results)
+		observation.results = &count
+	}
+	return results, err
 }
 
 func parseRecognizeResponse(raw string) ([]RecognizedTitle, error) {
@@ -776,7 +807,7 @@ func (c *Client) TranslateBulk(ctx context.Context, items []BulkTranslateItem) (
 	prompt := fmt.Sprintf(`Localize each item to official Ukrainian title (and plot when provided). Keep "filename" unchanged. Use original_title (when provided) as context to find the correct official Ukrainian title. If no official UA title exists, keep original_title in "title". Input:
 %s
 Return ONLY a raw JSON array.`, string(inputJSON))
-	return c.translateBulkPrompt(ctx, prompt)
+	return c.translateObserved(ctx, "localization", items, prompt)
 }
 
 // TranslateMetadata localizes supplied fields only; it cannot identify entities.
@@ -787,7 +818,24 @@ func (c *Client) TranslateMetadata(ctx context.Context, items []BulkTranslateIte
 	inputJSON, _ := json.Marshal(items)
 	prompt := fmt.Sprintf(`Translate supplied non-empty fields into Ukrainian. This is metadata repair for already identified entities, not movie identification. Keep filename unchanged. Leave empty title/plot fields empty. Translate plot faithfully without inventing facts or creatively rewriting it. Do not generate a plot when the input plot is empty. For title use only a known official Ukrainian title; if unknown preserve original_title, never invent a localized title. Do not translate person names. Return ONLY a raw JSON array with filename, title, plot. Input:
 %s`, string(inputJSON))
-	return c.translateBulkPrompt(ctx, prompt)
+	return c.translateObserved(ctx, "metadata_repair", items, prompt)
+}
+
+func (c *Client) translateObserved(ctx context.Context, operation string, items []BulkTranslateItem, prompt string) ([]BulkTranslateItem, error) {
+	batch := startLocalizationBatch(ctx, operation, items)
+	results, err := c.translateBulkPrompt(batch.ctx, prompt)
+	inputs := make(map[string]bool, len(items))
+	for _, item := range items {
+		inputs[item.Filename] = true
+	}
+	for _, item := range results {
+		if inputs[item.Filename] && (item.Title != "" || item.Plot != "") {
+			batch.valid++
+			delete(inputs, item.Filename)
+		}
+	}
+	batch.finish(err)
+	return results, err
 }
 
 func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]BulkTranslateItem, error) {
@@ -797,7 +845,8 @@ func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]Bulk
 
 	// Quota locked: skip Gemini cascade entirely and go straight to Grok.
 	if c.quotaLocked.Load() {
-		utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_skip_to_grok")
+		utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_skip_to_grok", "reason_code", "quota_lock")
+		logAIFallback(ctx, "gemini", c.reserveProvider(), "quota_lock")
 		return c.grokTranslateFallback(ctx, prompt)
 	}
 
@@ -828,8 +877,11 @@ func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]Bulk
 		}
 
 		c.geminiGenerateCalls.Add(1)
+		observation := startAIRequest(ctx, "gemini", modelName)
 		resp, err := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), config)
+		observation.geminiResponse(resp, err)
 		if err != nil {
+			observation.finish(err)
 			if isQuotaExhaustedError(err) {
 				if c.quotaLocked.CompareAndSwap(false, true) {
 					utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_enabled", slog.Any("error", err))
@@ -849,15 +901,20 @@ func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]Bulk
 			cleaned := cleanJSON(resp.Text())
 			unmarshalErr := json.Unmarshal([]byte(cleaned), &results)
 			if unmarshalErr == nil {
+				count := len(results)
+				observation.results = &count
+				observation.finish(nil)
 				utils.LoggerWithTrace(ctx).Debug("bulk_translate_success", slog.String("provider", "gemini"), slog.String("model", modelName), slog.Int("results_count", len(results)))
 				return results, nil
 			}
 			utils.LoggerWithTrace(ctx).Debug("bulk_translate_parse_failed", slog.String("provider", "gemini"), slog.String("model", modelName))
 			lastErr = fmt.Errorf("parse error on %s: %w", modelName, unmarshalErr)
+			observation.finish(lastErr)
 			continue
 		}
 		// Порожні Candidates — можливий safety block або content filter
 		lastErr = fmt.Errorf("model %s: empty candidates (possible safety block)", modelName)
+		observation.finish(lastErr)
 		utils.LoggerWithTrace(ctx).Warn("bulk_translate_empty_candidates",
 			slog.String("model", modelName))
 	}
@@ -868,6 +925,7 @@ func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]Bulk
 
 grokFallback:
 	// Grok fallback after all Gemini models failed.
+	logAIFallback(ctx, "gemini", c.reserveProvider(), aiFailureReason(lastErr, 0))
 	result, grokErr := c.grokTranslateFallback(ctx, prompt)
 	if grokErr == nil {
 		return result, nil
@@ -877,6 +935,16 @@ grokFallback:
 }
 
 // grokRecognizeFallback calls Grok as a fallback for bulk file recognition.
+func (c *Client) reserveProvider() string {
+	if c.cfg.GroqAPIKey != "" {
+		return "groq"
+	}
+	if c.cfg.GrokAPIKey != "" {
+		return "grok"
+	}
+	return "none"
+}
+
 func (c *Client) grokRecognizeFallback(ctx context.Context, prompt string) ([]RecognizedTitle, error) {
 	if c.cfg.GroqAPIKey != "" {
 		return c.groqRecognizeFallback(ctx, prompt)
@@ -904,6 +972,7 @@ func (c *Client) grokRecognizeFallback(ctx context.Context, prompt string) ([]Re
 			result[index].Provider = "grok"
 			result[index].Model = model
 		}
+		noteChatResults(ctx, len(result))
 		utils.LoggerWithTrace(ctx).Info("grok_recognize_success", slog.String("model", model), slog.Int("results_count", len(result)))
 		return result, nil
 	}
@@ -933,6 +1002,7 @@ func (c *Client) grokTranslateFallback(ctx context.Context, prompt string) ([]Bu
 			lastErr = err
 			continue
 		}
+		noteChatResults(ctx, len(results))
 		utils.LoggerWithTrace(ctx).Info("grok_translate_success", slog.String("model", model), slog.Int("results_count", len(results)))
 		return results, nil
 	}

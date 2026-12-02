@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -43,7 +44,10 @@ type automaticRecognitionResult struct {
 // AI для NO_MATCH → верифікація та commit AI-пачок → черга локалізації.
 func (a *App) recognizeAutomaticScan(ctx context.Context, paths []string) automaticRecognitionResult {
 	var result automaticRecognitionResult
+	ctx, recognition := startRecognitionLog(ctx)
+	defer recognition.finish(ctx)
 
+	tmdbStarted := time.Now()
 	resultsChan := a.runTMDBScan(ctx, paths)
 
 	// 🛡️ Єдиний Writer для SQLite: збирає батч і пише транзакцією
@@ -65,13 +69,18 @@ func (a *App) recognizeAutomaticScan(ctx context.Context, paths []string) automa
 	}
 
 	// Спроба 2: Gemini для тих що TMDB не знайшов
+	utils.LoggerWithTrace(ctx).Info("scan_stage_completed", "stage", "tmdb_recognition",
+		"duration_ms", time.Since(tmdbStarted).Milliseconds())
 	if ctx.Err() == nil && len(geminiQueue) > 0 {
+		aiStarted := time.Now()
 		a.logFront(fmt.Sprintf("🤖 Черга Gemini: %d файлів", len(geminiQueue)))
 
 		recognizedByGemini := a.processGeminiQueueWithRetry(ctx, geminiQueue, a.aiClient, true)
 		result.aiAccepted = len(recognizedByGemini)
 		result.unresolved += len(geminiQueue) - result.aiAccepted
 		translationQueue = append(translationQueue, recognizedByGemini...)
+		utils.LoggerWithTrace(ctx).Info("scan_stage_completed", "stage", "ai_recognition",
+			"duration_ms", time.Since(aiStarted).Milliseconds())
 	}
 
 	result.translationQueue = translationQueue
@@ -148,7 +157,9 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 
 			// 🟢 СТВОРЮЄМО УНІКАЛЬНИЙ TRACE_ID ДЛЯ ЦЬОГО ФАЙЛУ
 			fileTraceID := uuid.New().String()[:8]
-			fileCtx := utils.ContextWithTrace(ctx, fileTraceID)
+			unit := startRecognitionUnit(utils.ContextWithTrace(ctx, fileTraceID), fname)
+			fileCtx := unit.ctx
+			utils.CountRequest(fileCtx, "recognition.started")
 			logger := utils.LoggerWithTrace(fileCtx)
 
 			// Атомарно збільшуємо лічильник для UI
@@ -173,8 +184,10 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 				}
 				logger.Info("grouped_tv_applied", slog.String("reason", groupDecision.reason), slog.String("title", parsed.CleanTitle))
 			}
+			unit.parsed = parsed
 			info, err := a.tmdbClient.FetchFromParsed(fileCtx, parsed, path)
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				unit.outcome = "cancelled"
 				return
 			}
 			if err != nil {
@@ -301,10 +314,14 @@ func isMeaningfulSeriesParent(parent string) bool {
 
 func (a *App) processScanResults(ctx context.Context, results <-chan scanResult) (toSave []storage.Movie, geminiQueue []string, translationQueue []string) {
 	for res := range results {
+		unit := recognitionUnitFor(ctx, res.fname)
 		if ctx.Err() != nil {
 			continue
 		}
 		if res.tmdbFailed {
+			if unit != nil {
+				unit.outcome, unit.reason = "api_error", "tmdb_lookup_failed"
+			}
 			// The merge upsert protects confirmed rows, including concurrent updates.
 			toSave = append(toSave, buildUnresolvedMovie(res.fname, res.path))
 			continue
@@ -314,6 +331,9 @@ func (a *App) processScanResults(ctx context.Context, results <-chan scanResult)
 			if res.needsReview {
 				movie.NeedsReview = true
 				movie.ReviewReason = res.reviewReason
+			}
+			if unit != nil {
+				unit.selected, unit.outcome = movie, "tmdb_accepted"
 			}
 			toSave = append(toSave, movie)
 			a.logFront(fmt.Sprintf("✅ TMDB: '%s' → '%s'", res.fname, res.info.TitleUA))
@@ -325,6 +345,9 @@ func (a *App) processScanResults(ctx context.Context, results <-chan scanResult)
 			// Історичний кеш ai_resolutions не читається — нова AI-гіпотеза
 			// перевіряється через TMDB тим самим механізмом, що й будь-яка інша.
 			if ctx.Err() == nil {
+				if unit != nil {
+					unit.aiReason = "tmdb_no_match"
+				}
 				geminiQueue = append(geminiQueue, res.path)
 			}
 		}
@@ -356,7 +379,11 @@ func (a *App) appendUnresolvedFromMap(ctx context.Context, movies *[]storage.Mov
 	fname := a.getFileIdentifier(path)
 	movie, exists := existing[fname]
 	if exists && movie.TmdbID > 0 {
-		utils.LoggerWithTrace(ctx).Warn("skip_unresolved_downgrade",
+		if unit := recognitionUnitFor(ctx, fname); unit != nil {
+			unit.persistence = "guard_skipped"
+			unit.finished = time.Now()
+		}
+		utils.LoggerWithTrace(recognitionContext(ctx, fname)).Warn("skip_unresolved_downgrade",
 			slog.String("file", fname), slog.Int("existing_tmdb_id", movie.TmdbID))
 		return
 	}
@@ -371,6 +398,11 @@ func (a *App) processGeminiQueue(ctx context.Context, paths []string, aiClient *
 
 func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, aiClient *ai.Client, semanticRetry bool) []string {
 	var recognizedFiles []string
+	if _, ok := ctx.Value(recognitionLogKey{}).(*recognitionLog); !ok {
+		var recognition *recognitionLog
+		ctx, recognition = startRecognitionLog(ctx)
+		defer recognition.finish(ctx)
+	}
 
 	const batchSize = 10
 	total := len(paths)
@@ -404,18 +436,36 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 		}
 
 		contexts := make([]ai.FileRecognitionContext, len(batch))
+		members := make(map[string]ai.RecognitionLogMember, len(batch))
 		for j, path := range batch {
 			ctxObj := ai.FileRecognitionContextFromPath(path)
 			ctxObj.ID = j
 			ctxObj.RequestID = fmt.Sprintf("recognition-%d", j)
 			contexts[j] = ctxObj
+			unit := recognitionUnitFor(ctx, batchFnames[j])
+			if unit == nil {
+				unit = startRecognitionUnit(ctx, batchFnames[j])
+				unit.parsed = tmdb.ParseFilename(path)
+				unit.aiReason = "manual_ai_queue"
+				utils.CountRequest(unit.ctx, "recognition.started")
+				utils.LoggerWithTrace(unit.ctx).Info("start_processing", "stage", "manual_ai")
+			}
+			members[ctxObj.RequestID] = ai.RecognitionLogMember{Filename: batchFnames[j], RecognitionID: unit.id}
 		}
 
 		if ctx.Err() != nil {
 			break
 		}
-		results, err := aiClient.RecognizeBulk(ctx, contexts)
+		for _, fname := range batchFnames {
+			recognitionUnitFor(ctx, fname).aiStarted = true
+		}
+		batchCtx := ai.WithRecognitionMembers(ctx, members)
+		results, err := aiClient.RecognizeBulk(batchCtx, contexts)
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			for _, fname := range batchFnames {
+				unit := recognitionUnitFor(ctx, fname)
+				unit.outcome, unit.finished = "cancelled", time.Now()
+			}
 			break
 		}
 		if err != nil {
@@ -424,12 +474,18 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 
 			// Create placeholders for all files in this failed batch so they don't disappear.
 			var failedBatchMovies []storage.Movie
-			for _, path := range batch {
+			for j, path := range batch {
+				unit := recognitionUnitFor(ctx, batchFnames[j])
+				unit.outcome, unit.reason = "api_error", "ai_batch_failed"
 				a.appendUnresolvedFromMap(ctx, &failedBatchMovies, path, existingMovies)
 			}
 			if len(failedBatchMovies) > 0 {
-				if errSave := a.db.SaveMoviesBatch(ctx, failedBatchMovies); errSave != nil {
+				errSave := a.db.SaveMoviesBatch(ctx, failedBatchMovies)
+				noteRecognitionPersistence(ctx, failedBatchMovies, errSave)
+				if errSave != nil {
 					utils.LoggerWithTrace(ctx).Error("batch_save_failed", slog.Any("error", errSave))
+				} else {
+					a.logRecognitionSnapshot(ctx, failedBatchMovies, "ai_failed_batch")
 				}
 			}
 			continue
@@ -451,11 +507,15 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 			} else {
 				a.emitProgress(processed, total, "🤖 Gemini: "+rec.ENTitle)
 			}
-			movie, rejection, err := a.verifyQueueHypothesis(ctx, path, rec, false)
+			verifyCtx := utils.LogScope(recognitionContext(ctx, fname), nil, "recognition_phase", "ai_verification")
+			movie, rejection, err := a.verifyQueueHypothesis(verifyCtx, path, rec, false)
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				unit := recognitionUnitFor(ctx, fname)
+				unit.outcome, unit.finished = "cancelled", time.Now()
 				return recognizedFiles
 			}
 			verified[j] = movie
+			noteAIRecognition(ctx, fname, movie, rejection, err)
 			if !semanticRetry || lookupErr != nil || err != nil || movie.TmdbID > 0 || existingMovies[fname].TmdbID > 0 {
 				continue
 			}
@@ -487,7 +547,7 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 				}
 				retryInputs, retrySlots = retryInputs[:n], retrySlots[:n]
 
-				retries, err := aiClient.RetryRecognition(ctx, retryInputs)
+				retries, err := aiClient.RetryRecognition(batchCtx, retryInputs)
 				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 					return recognizedFiles
 				}
@@ -502,10 +562,15 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 						continue
 					}
 					slot := retrySlots[i]
-					movie, _, err := a.verifyQueueHypothesis(ctx, batch[slot], rec, true)
+					fname := batchFnames[slot]
+					verifyCtx := utils.LogScope(recognitionContext(ctx, fname), nil, "recognition_phase", "semantic_verification")
+					movie, rejection, err := a.verifyQueueHypothesis(verifyCtx, batch[slot], rec, true)
 					if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+						unit := recognitionUnitFor(ctx, fname)
+						unit.outcome, unit.finished = "cancelled", time.Now()
 						return recognizedFiles
 					}
+					noteAIRecognition(ctx, fname, movie, rejection, err)
 					if err == nil && movie.TmdbID > 0 {
 						if retried == nil {
 							retried = make(map[string]bool)
@@ -623,7 +688,7 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 	}
 
 	if rec.Confidence < aiConfidenceThreshold {
-		logger.Warn("gemini_merge_skipped_low_confidence")
+		logger.Warn("gemini_merge_skipped_low_confidence", "reason_code", "low_confidence", "threshold", aiConfidenceThreshold)
 		a.logFront(fmt.Sprintf("🛡️ [ЗАХИСТ] Gemini невпевнений (%.2f) щодо '%s'. Відхиляємо.", rec.Confidence, fname))
 		return storage.Movie{Filename: fname}, "low_confidence", nil
 	}
@@ -736,7 +801,8 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 	typeCompatible := tmdbInfo.MediaType == mt || strongJW >= 0.99
 
 	if strongJW < geminiTMDBVerifyMinJW || !yearCompatible || !typeCompatible {
-		logger.Warn("gemini_merge_post_verify_rejected",
+		logger.Warn("gemini_merge_post_verify_rejected", "tmdb_id", tmdbInfo.TMDBID, "media_type", tmdbInfo.MediaType,
+			"reason_code", "ai_tmdb_verification_failed", "threshold", geminiTMDBVerifyMinJW,
 			slog.String("tmdb_title", tmdbInfo.TitleEN),
 			slog.String("search_title", tmdbInfo.SearchTitle),
 			slog.String("matched_alias", tmdbInfo.MatchedAlias),
@@ -772,12 +838,13 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 			tmdb.TitleSimilarity(parsed.CleanTitle, tmdbInfo.MatchedAlias),
 		)
 		if fileSimilarity < geminiTMDBVerifyMinJW {
-			logger.Info("ai_semantic_retry_filename_unverified", slog.Float64("similarity", fileSimilarity))
+			logger.Info("ai_semantic_retry_filename_unverified", "tmdb_id", tmdbInfo.TMDBID, "media_type", tmdbInfo.MediaType,
+				"reason_code", "filename_title_unverified", "threshold", geminiTMDBVerifyMinJW, "similarity", fileSimilarity)
 			return storage.Movie{Filename: fname}, "filename_title_unverified", nil
 		}
 	}
 
-	logger.Info("gemini_merge_tmdb_accepted",
+	logger.Info("gemini_merge_tmdb_accepted", "reason_code", "ai_tmdb_verification_passed", "strong_similarity", strongJW, "threshold", geminiTMDBVerifyMinJW,
 		slog.Int("tmdb_id", tmdbInfo.TMDBID),
 		slog.String("tmdb_title", tmdbInfo.TitleEN),
 		slog.String("selected_media_type", string(tmdbInfo.MediaType)),

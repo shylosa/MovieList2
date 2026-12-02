@@ -39,7 +39,7 @@ func IsGroqTextModel(name string) bool {
 	return false
 }
 
-func (c *Client) callGroq(ctx context.Context, prompt, model string) (string, error) {
+func (c *Client) callGroq(ctx context.Context, prompt, model string) (_ string, requestErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -82,7 +82,12 @@ func (c *Client) callGroq(ctx context.Context, prompt, model string) (string, er
 		return "", fmt.Errorf("groq: client unavailable")
 	}
 	c.groqCalls.Add(1)
+	observation := startAIRequest(ctx, "groq", model)
+	defer func() { observation.finish(requestErr) }()
 	resp, err := client.Do(req)
+	if resp != nil {
+		observation.status = resp.StatusCode
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -97,6 +102,7 @@ func (c *Client) callGroq(ctx context.Context, prompt, model string) (string, er
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
 		return "", fmt.Errorf("groq: invalid response")
 	}
+	observation.chatResponse(result)
 	if len(result.Choices) == 0 || result.Choices[0].Message.Content == "" {
 		return "", fmt.Errorf("groq: empty response")
 	}
@@ -125,6 +131,7 @@ func (c *Client) groqRecognizeFallback(ctx context.Context, prompt string) ([]Re
 			result[i].Provider = "groq"
 			result[i].Model = model
 		}
+		noteChatResults(ctx, len(result))
 		utils.LoggerWithTrace(ctx).Info("groq_recognize_success", slog.String("model", model), slog.Int("results_count", len(result)))
 		return result, nil
 	}
@@ -177,6 +184,7 @@ func (c *Client) groqTranslateFallback(ctx context.Context, prompt string) ([]Bu
 			lastErr = err
 			continue
 		}
+		noteChatResults(ctx, len(result))
 		utils.LoggerWithTrace(ctx).Info("groq_translate_success", slog.String("model", model), slog.Int("results_count", len(result)))
 		return result, nil
 	}

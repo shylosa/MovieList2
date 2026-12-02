@@ -2,12 +2,14 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,12 +36,13 @@ var (
 	logFile     *os.File
 	syncStop    chan struct{} // закриття зупиняє фонову горутину periodicSync
 	loggerLevel slog.LevelVar
+	logSecrets  atomic.Pointer[[]string]
 )
 
 // InitLogger ініціалізує структуроване логування (slog) з виводом у консоль та файл.
-func InitLogger(logsDir string) {
+func InitLogger(logsDir string, build BuildMetadata) {
 	if err := os.MkdirAll(logsDir, 0755); err != nil {
-		slog.Error("failed_to_create_logs_dir", slog.Any("error", err))
+		slog.Error("failed_to_create_logs_dir", slog.String("reason_code", "mkdir_failed"))
 	}
 
 	// Відкриваємо файл. Якщо не вдалося — просто не використовуємо його, але програма працює
@@ -61,19 +64,78 @@ func InitLogger(logsDir string) {
 	}
 
 	opts := &slog.HandlerOptions{
-		Level: &loggerLevel,
-		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			if a.Key == slog.TimeKey {
-				t := a.Value.Time()
-				return slog.String(a.Key, t.Format("2006-01-02T15:04:05.000"))
-			}
-			return a
-		},
+		Level:       &loggerLevel,
+		ReplaceAttr: safeLogAttr,
 	}
 
 	handler := slog.NewJSONHandler(writer, opts)
-	slog.SetDefault(slog.New(handler))
+	slog.SetDefault(slog.New(handler).With("log_schema_version", 2, "session_id", NewLogID(),
+		"build_mode", build.Mode, "git_commit", build.Commit,
+		"build_dirty", build.Dirty))
 	log.SetOutput(standardLogBridge{logger: slog.Default()})
+}
+
+// SetLogSecrets protects configured credentials even if a provider echoes one
+// inside a normally safe structured field such as a title.
+func SetLogSecrets(values ...string) {
+	secrets := make([]string, 0, len(values))
+	for _, value := range values {
+		if value != "" {
+			secrets = append(secrets, value)
+		}
+	}
+	logSecrets.Store(&secrets)
+}
+
+func safeLogAttr(_ []string, a slog.Attr) slog.Attr {
+	switch a.Key {
+	case slog.TimeKey:
+		return slog.Time(a.Key, a.Value.Time().UTC())
+	case "file", "filename", "original_file", "path", "dir", "folder", "parent", "parent_dir", "media_root", "root":
+		if a.Value.Kind() == slog.KindString && a.Value.String() != "" {
+			return slog.String(a.Key, FileKey(a.Value.String()))
+		}
+	case "url", "stack", "panic", "entry", "body", "response", "prompt":
+		return slog.Attr{}
+	case "error":
+		if err, ok := a.Value.Any().(error); ok {
+			switch {
+			case errors.Is(err, context.Canceled):
+				return slog.String(a.Key, "cancelled")
+			case errors.Is(err, context.DeadlineExceeded):
+				return slog.String(a.Key, "deadline_exceeded")
+			}
+		}
+		return slog.String(a.Key, "omitted")
+	}
+	if a.Value.Kind() == slog.KindString && a.Key != slog.MessageKey {
+		return slog.String(a.Key, safeLogText(a.Value.String()))
+	}
+	if values, ok := a.Value.Any().([]string); ok {
+		clean := make([]string, len(values))
+		for i, value := range values {
+			clean[i] = safeLogText(value)
+		}
+		return slog.Any(a.Key, clean)
+	}
+	return a
+}
+
+func safeLogText(value string) string {
+	lower := strings.ToLower(value)
+	if strings.Contains(value, "://") || strings.Contains(value, ":\\") || strings.Contains(value, "\\\\") ||
+		strings.HasPrefix(value, "/") || strings.Contains(lower, "api_key=") ||
+		strings.Contains(lower, "authorization:") || strings.Contains(lower, "bearer ") {
+		return "[redacted]"
+	}
+	if secrets := logSecrets.Load(); secrets != nil {
+		for _, secret := range *secrets {
+			if strings.Contains(value, secret) {
+				return "[redacted]"
+			}
+		}
+	}
+	return value
 }
 
 // SetLogLevel applies the selected config after dotenv loading. Unknown values
@@ -117,7 +179,7 @@ func (w standardLogBridge) Write(p []byte) (int, error) {
 		w.logger.Info("http_idle_unsolicited_response", slog.String("component", "net/http"),
 			slog.String("connection_state", "idle"), slog.String("provider", "unknown"), slog.Int("response_status", status))
 	} else {
-		w.logger.Info(message)
+		w.logger.Debug("standard_log_omitted")
 	}
 	return len(p), nil
 }
@@ -140,11 +202,15 @@ func EnsureTrace(ctx context.Context) context.Context {
 
 // LoggerWithTrace дістає trace_id з контексту і додає його до логера
 func LoggerWithTrace(ctx context.Context) *slog.Logger {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	traceID, ok := ctx.Value(traceIDKey).(string)
 	if !ok || traceID == "" {
 		traceID = "unknown"
 	}
-	return slog.Default().With(slog.String("trace_id", traceID))
+	scope, _ := ctx.Value(logScopeKey{}).(logScope)
+	return slog.Default().With(slog.String("trace_id", traceID)).With(scope.attrs...)
 }
 
 // periodicSync викликає file.Sync() кожні interval секунд.

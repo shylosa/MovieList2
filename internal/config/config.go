@@ -49,6 +49,14 @@ func ExecutableDir() (string, error) {
 	return filepath.Dir(exePath), nil
 }
 
+// BuildMode reports the compile-time Wails build mode.
+func BuildMode() string {
+	if devMode {
+		return "dev"
+	}
+	return "production"
+}
+
 // BaseDir визначає базову директорію внутрішніх файлів програми — ту саму
 // функцію, що використовує main.go.
 // Будь-яка звичайна збірка (`wails build`, `go build`), де б не лежав EXE,
@@ -71,7 +79,7 @@ func baseDirForExe(exePath string) string {
 	exeDir := filepath.Dir(exePath)
 	if devMode {
 		if cwd, err := os.Getwd(); err == nil && filepath.IsAbs(cwd) {
-			slog.Info("dev_base_dir_from_cwd", slog.String("exe_dir", exeDir), slog.String("base_dir", cwd))
+			slog.Info("dev_base_dir_from_cwd")
 			return cwd
 		}
 	}

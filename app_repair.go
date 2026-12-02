@@ -36,7 +36,7 @@ func (a *App) RepairMetadata(filename string) (*MetadataRepairResult, error) {
 	}
 	a.isScanning = true // Serialize API work with scan/manual correction and other repairs.
 	a.scanMutex.Unlock()
-	ctx, cancel := context.WithCancel(a.modelContext(utils.EnsureTrace(a.ctx)))
+	ctx, cancel := context.WithCancel(a.modelContext(utils.WithOperation(a.ctx, "metadata_repair", "file_key", utils.FileKey(filename))))
 	a.repairCancel = cancel
 	a.wg.Add(1)
 	a.repairMutex.Unlock()

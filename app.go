@@ -171,14 +171,14 @@ func (a *App) shutdown(ctx context.Context) {
 
 func (a *App) logFront(msg string) {
 	if a.ctx == nil {
-		slog.Info("log_front_fallback", slog.String("msg", msg))
+		slog.Debug("log_front_fallback")
 		return
 	}
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Warn("log_front_emit_panic", slog.Any("panic", r))
-				slog.Info("log_front_fallback", slog.String("msg", msg))
+				slog.Debug("log_front_fallback")
 			}
 		}()
 		a.emitEvent(a.ctx, "log-message", msg)
@@ -481,13 +481,13 @@ func (a *App) GetAIModelCatalog() (AIModelCatalog, error) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		ctx, cancel := context.WithTimeout(utils.WithOperation(ctx, "gemini_model_catalog"), 15*time.Second)
 		defer cancel()
 		client := a.aiModelsHTTPClient
 		if client == nil {
 			client = &http.Client{Timeout: 15 * time.Second}
 		}
-		genClient, err := genai.NewClient(ctx, &genai.ClientConfig{APIKey: a.cfg.GeminiAPIKey, Backend: genai.BackendGeminiAPI, HTTPClient: client})
+		genClient, err := genai.NewClient(ctx, &genai.ClientConfig{APIKey: a.cfg.GeminiAPIKey, Backend: genai.BackendGeminiAPI, HTTPClient: utils.ObserveHTTP(client, "gemini", "model_catalog")})
 		if err != nil {
 			return nil, fmt.Errorf("Gemini catalog initialization failed")
 		}
@@ -646,51 +646,41 @@ func (a *App) RunScan() {
 
 		// 2. Trace ID для всієї сесії сканування
 		scanTraceID := uuid.New().String()[:8]
-		scanCtx := utils.ContextWithTrace(ctx, scanTraceID)
+		scanID := utils.NewLogID()
+		var counts utils.RequestCounts
+		scanCtx := utils.LogScope(utils.ContextWithTrace(ctx, scanTraceID), &counts,
+			"scan_id", scanID, "operation_id", scanID, "operation", "scan")
 		scanStartedAt := time.Now()
 		utils.LoggerWithTrace(scanCtx).Info("scan_session_start")
 		diskTotal := 0
 		processedTotal := 0
-		tmdbAccepted := 0
-		aiAccepted := 0
-		unresolved := 0
 
 		scanFinished := false
+		scanOutcome := "completed"
+		var finalization scanFinalization
 
 		defer func() {
 			stoppedByUser := ctx.Err() != nil
-			metrics := ai.CallMetrics{}
-			if a.aiClient != nil {
-				metrics = a.aiClient.CallMetrics()
+			if stoppedByUser {
+				scanOutcome = "cancelled"
 			}
-			tmdbMetrics := tmdb.RequestMetrics{}
-			if a.tmdbClient != nil {
-				tmdbMetrics = a.tmdbClient.RequestMetrics()
+			metrics := counts.Snapshot()
+			if scanOutcome == "completed" || scanOutcome == "degraded" {
+				switch {
+				case metrics["recognition.storage_error"] > 0:
+					scanOutcome = "storage_error"
+				case metrics["recognition.api_error"] > 0 || metrics["recognition.incomplete"] > 0 ||
+					metrics["recognition.cancelled"] > 0 || metrics["scan.storage_filter_error"] > 0:
+					scanOutcome = "degraded"
+				}
 			}
-			_, _, suspicious, _ := a.db.GetStatsCounts(scanCtx)
-			utils.LoggerWithTrace(scanCtx).Info("scan_completed",
-				slog.Duration("duration", time.Since(scanStartedAt)),
-				slog.Int("disk_total", diskTotal),
-				slog.Int("processed_total", processedTotal),
-				slog.Int("tmdb_accepted", tmdbAccepted),
-				slog.Int("ai_accepted", aiAccepted),
-				slog.Int("needs_review", unresolved+suspicious),
-				slog.Int("suspicious", suspicious),
-				slog.Int("unresolved", unresolved),
-				slog.Int("resolved", tmdbAccepted+aiAccepted),
-				slog.Int64("gemini_batch_calls", metrics.RecognitionBatch),
-				slog.Int64("gemini_retry_calls", metrics.RecognitionRetry),
-				slog.Int64("gemini_disambiguation_calls", metrics.Disambiguation),
-				slog.Int64("gemini_generate_calls", metrics.GeminiGenerate),
-				slog.Int64("grok_calls", metrics.Grok),
-				slog.Int64("groq_calls", metrics.Groq),
-				slog.Int64("tmdb_search_calls", tmdbMetrics.SearchCalls),
-				slog.Int64("tmdb_details_calls", tmdbMetrics.DetailsCalls),
-				slog.Bool("cancelled", stoppedByUser),
-			)
+			var catalogReview any
+			if _, _, suspicious, err := a.db.GetStatsCounts(scanCtx); err == nil {
+				catalogReview = suspicious
+			}
 			if stoppedByUser {
 				utils.LoggerWithTrace(scanCtx).Info("scan_cancelled",
-					slog.Duration("duration", time.Since(scanStartedAt)),
+					slog.Int64("duration_ms", time.Since(scanStartedAt).Milliseconds()),
 				)
 			}
 			cancel()
@@ -704,8 +694,28 @@ func (a *App) RunScan() {
 				if stoppedByUser {
 					msg = "Сканування перервано користувачем"
 				}
-				a.finalizeScan(msg, !stoppedByUser)
+				finalization = a.finalizeScan(msg, !stoppedByUser)
 			}
+			if scanOutcome == "completed" && finalization.failed() {
+				scanOutcome = "degraded"
+			}
+			level := slog.LevelInfo
+			switch scanOutcome {
+			case "disk_error", "storage_error":
+				level = slog.LevelError
+			case "cleanup_blocked", "degraded":
+				level = slog.LevelWarn
+			}
+			utils.LoggerWithTrace(scanCtx).Log(scanCtx, level, "scan_completed",
+				"duration_ms", time.Since(scanStartedAt).Milliseconds(),
+				"outcome", scanOutcome, "cancelled", stoppedByUser,
+				"disk_total", diskTotal, "planned_total", processedTotal,
+				"recognition_started", metrics["recognition.started"], "recognition_completed", metrics["recognition.completed"],
+				"tmdb_accepted", metrics["recognition.tmdb_accepted"], "ai_accepted", metrics["recognition.ai_accepted"],
+				"unresolved", metrics["recognition.unresolved"], "needs_review", metrics["recognition.saved_needs_review"],
+				"catalog_suspicious", catalogReview, "requests_and_outcomes", metrics,
+				"finalization", finalization,
+			)
 		}()
 
 		a.emitEvent(a.ctx, "scan-started")
@@ -717,25 +727,30 @@ func (a *App) RunScan() {
 			defer a.wg.Done()
 			// a.ctx (не scanCtx): warmup кешує моделі для всього lifecycle додатку.
 			// scanCtx скасовується при завершенні/зупинці скана і передчасно вбиває HTTP-запит.
-			if _, err := a.fetchAIModels(a.ctx); err != nil {
-				utils.LoggerWithTrace(a.ctx).Debug("ai_models_warmup_failed", slog.Any("error", err))
+			warmupCtx := utils.WithOperation(a.ctx, "gemini_model_warmup")
+			if _, err := a.fetchAIModels(warmupCtx); err != nil {
+				utils.LoggerWithTrace(warmupCtx).Debug("ai_models_warmup_failed", slog.Any("error", err))
 			}
 		}()
 
-		// 🟢 Скидаємо лічильники TMDB-запитів від попереднього сканування
+		// Reset Gemini quota lock so recovered quotas are retried in this session.
+		// Legacy client snapshots remain available to internal callers. The
+		// scan summary uses the isolated scope above.
 		if a.tmdbClient != nil {
 			a.tmdbClient.ResetRequestMetrics()
 		}
-
-		// Reset Gemini quota lock so recovered quotas are retried in this session.
 		if a.aiClient != nil {
 			a.aiClient.ResetQuotaLock()
 			a.aiClient.ResetCallMetrics()
 		}
 
+		diskStarted := time.Now()
 		diskPaths, err := a.getDiskFiles(scanCtx)
+		utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "disk_walk",
+			"duration_ms", time.Since(diskStarted).Milliseconds())
 		if err != nil {
-			a.finalizeScan(fmt.Sprintf("❌ Помилка сканування диску: %v", err), false)
+			scanOutcome = "disk_error"
+			finalization = a.finalizeScan(fmt.Sprintf("❌ Помилка сканування диску: %v", err), false)
 			scanFinished = true
 			return
 		}
@@ -753,16 +768,18 @@ func (a *App) RunScan() {
 				// Скасування під час перевірки — завершення обробить deferred finalizeScan.
 				return
 			case countErr != nil:
+				scanOutcome = "storage_error"
 				// Не змогли підтвердити порожність бібліотеки — fail-safe, не чистимо.
 				utils.LoggerWithTrace(scanCtx).Warn("empty_scan_library_check_failed", slog.Any("error", countErr))
-				a.finalizeScan("❌ Не вдалося перевірити бібліотеку перед очищенням. Очищення бібліотеки зупинено для захисту даних.", false)
+				finalization = a.finalizeScan("❌ Не вдалося перевірити бібліотеку перед очищенням. Очищення бібліотеки зупинено для захисту даних.", false)
 				scanFinished = true
 				return
 			case total > 0:
+				scanOutcome = "cleanup_blocked"
 				msg := "⚠️ Сканування не знайшло жодного відеофайлу, але в бібліотеці є записи. Очищення бібліотеки зупинено для захисту даних."
 				utils.LoggerWithTrace(scanCtx).Warn("empty_scan_cleanup_blocked", slog.Int("movies_in_db", total))
 				a.logFront(msg)
-				a.finalizeScan(msg, false)
+				finalization = a.finalizeScan(msg, false)
 				scanFinished = true
 				return
 			default:
@@ -772,12 +789,14 @@ func (a *App) RunScan() {
 		}
 
 		// Clean up database records for missing disk files
+		housekeepingStarted := time.Now()
 		diskIDs := make([]string, 0, len(diskPaths))
 		for _, p := range diskPaths {
 			diskIDs = append(diskIDs, a.getFileIdentifier(p))
 		}
 		deletedCount, err := a.db.CleanMissingMovies(scanCtx, diskIDs)
 		if err != nil {
+			scanOutcome = "storage_error"
 			utils.LoggerWithTrace(scanCtx).Warn("clean_missing_movies_failed", slog.Any("error", err))
 		} else if deletedCount > 0 {
 			utils.LoggerWithTrace(scanCtx).Info("missing_movies_cleaned", slog.Int("count", deletedCount))
@@ -787,19 +806,27 @@ func (a *App) RunScan() {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
+			if scanOutcome == "completed" {
+				scanOutcome = "degraded"
+			}
 			utils.LoggerWithTrace(scanCtx).Warn("rating_backfill_failed", slog.Any("error", err))
 		}
 
 		// Визначаємо що треба обробити (нові + нерозпізнані)
 		filesToProcess := a.filterUnprocessed(scanCtx, diskPaths)
 		processedTotal = len(filesToProcess)
+		utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "housekeeping",
+			"duration_ms", time.Since(housekeepingStarted).Milliseconds())
 		if len(filesToProcess) == 0 {
+			localizationStarted := time.Now()
 			a.localizeStoredMovies(scanCtx, nil)
+			utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "localization",
+				"duration_ms", time.Since(localizationStarted).Milliseconds())
 			if scanCtx.Err() != nil {
 				return
 			}
 			a.cleanOrphanPostersAfterSuccess(scanCtx)
-			a.finalizeScan("Змін не знайдено.", true)
+			finalization = a.finalizeScan("Змін не знайдено.", true)
 			scanFinished = true
 			return
 		}
@@ -808,14 +835,14 @@ func (a *App) RunScan() {
 
 		// Автоматичне розпізнавання: TMDB → класифікація → commit → AI → TMDB-верифікація → commit.
 		recognition := a.recognizeAutomaticScan(scanCtx, filesToProcess)
-		tmdbAccepted = recognition.tmdbAccepted
-		aiAccepted = recognition.aiAccepted
-		unresolved = recognition.unresolved
 
+		localizationStarted := time.Now()
 		if len(recognition.translationQueue) > 0 {
 			a.processTranslationQueue(scanCtx, recognition.translationQueue, a.aiClient, nil)
 		}
 		a.localizeStoredMovies(scanCtx, recognition.translationQueue)
+		utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "localization",
+			"duration_ms", time.Since(localizationStarted).Milliseconds())
 		if scanCtx.Err() == nil {
 			a.cleanOrphanPostersAfterSuccess(scanCtx)
 		}
@@ -839,7 +866,8 @@ func (a *App) backfillMissingRatings(ctx context.Context) error {
 		if mediaType != tmdb.MediaTypeMovie && mediaType != tmdb.MediaTypeTV {
 			continue
 		}
-		details, err := a.tmdbClient.GetCandidateDetails(ctx, mediaType, movie.TmdbID)
+		fileCtx := utils.LogScope(ctx, nil, "file_key", utils.FileKey(movie.Filename), "scan_phase", "rating_backfill")
+		details, err := a.tmdbClient.GetCandidateDetails(fileCtx, mediaType, movie.TmdbID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -906,7 +934,7 @@ type CandidateConfirmRequest struct {
 }
 
 func (a *App) SearchTMDBCandidates(request CandidateSearchRequest) ([]tmdb.TMDBCandidate, error) {
-	ctx := a.modelContext(utils.EnsureTrace(a.ctx))
+	ctx := a.modelContext(utils.WithOperation(a.ctx, "candidate_search", "file_key", utils.FileKey(request.Filename)))
 	if strings.TrimSpace(request.Filename) == "" {
 		return nil, fmt.Errorf("filename required")
 	}
@@ -1117,9 +1145,11 @@ func candidateSearchYear(parsedYear int, current *storage.Movie) int {
 	return parsedYear
 }
 
-func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) error {
-	ctx := a.modelContext(utils.EnsureTrace(a.ctx))
+func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr error) {
+	ctx := a.modelContext(utils.WithOperation(a.ctx, "candidate_confirm", "file_key", utils.FileKey(request.Filename)))
 	startedAt := time.Now()
+	change := manualCorrection{ctx: ctx, started: startedAt}
+	defer func() { change.finish(resultErr) }()
 	if strings.TrimSpace(request.Filename) == "" || request.TMDBID <= 0 {
 		return fmt.Errorf("valid filename and tmdb_id required")
 	}
@@ -1145,9 +1175,11 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) error {
 	if existing == nil {
 		existing = &storage.Movie{Filename: request.Filename}
 	}
+	previous := *existing
+	change.before = &previous
 	applyTMDBToMovie(existing, info)
 	existing.RecognitionSource = "manual_id"
-	if err := a.db.SaveMoviesBatch(ctx, []storage.Movie{*existing}); err != nil {
+	if err := change.save(a.db, *existing); err != nil {
 		return err
 	}
 	utils.LoggerWithTrace(ctx).Info("candidate_confirmed",
@@ -1194,7 +1226,7 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) error {
 }
 
 func (a *App) GetTMDBCandidateDetails(request CandidateConfirmRequest) (*tmdb.CandidateDetails, error) {
-	ctx := a.modelContext(utils.EnsureTrace(a.ctx))
+	ctx := a.modelContext(utils.WithOperation(a.ctx, "candidate_preview", "file_key", utils.FileKey(request.Filename)))
 	mediaType := tmdb.MediaType(strings.ToLower(strings.TrimSpace(request.MediaType)))
 	if request.TMDBID <= 0 || (mediaType != tmdb.MediaTypeMovie && mediaType != tmdb.MediaTypeTV) {
 		return nil, fmt.Errorf("valid tmdb_id and media_type required")
@@ -1222,7 +1254,7 @@ func (a *App) FixSelected(selected []FixRequest) {
 	a.wg.Add(1)
 
 	// 1. Створюємо керований контекст з гарантованим trace_id 🟢
-	ctx, cancel := context.WithCancel(a.modelContext(utils.EnsureTrace(a.ctx)))
+	ctx, cancel := context.WithCancel(a.modelContext(utils.WithOperation(a.ctx, "fix_selected")))
 	a.setScanCancel(cancel)
 	defer func() {
 		cancel()
@@ -1344,7 +1376,7 @@ func fixSelectedCompletion(ctx context.Context, succeeded, failed int) (string, 
 
 // UpdateMovie — Wails API: оновлення одного запису за hint від користувача.
 func (a *App) UpdateMovie(filename, hint string) error {
-	ctx := a.modelContext(utils.EnsureTrace(a.ctx))
+	ctx := a.modelContext(utils.WithOperation(a.ctx, "manual_update"))
 	if err := a.updateMovie(ctx, filename, hint); err != nil {
 		return err
 	}
@@ -1367,7 +1399,10 @@ func (a *App) updateMovie(ctx context.Context, filename, hint string) error {
 	return a.updateMovieWithMediaType(ctx, filename, hint, "")
 }
 
-func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requestedMediaType string) error {
+func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requestedMediaType string) (resultErr error) {
+	ctx = utils.LogScope(ctx, nil, "file_key", utils.FileKey(filename))
+	change := manualCorrection{ctx: ctx, started: time.Now()}
+	defer func() { change.finish(resultErr) }()
 	hint = strings.TrimSpace(hint)
 
 	existing, err := a.db.GetMovieByFilename(ctx, filename)
@@ -1377,13 +1412,17 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 	if existing == nil {
 		existing = &storage.Movie{Filename: filename}
 	}
+	if err == nil {
+		previous := *existing
+		change.before = &previous
+	}
 	requestedMediaType = strings.ToLower(strings.TrimSpace(requestedMediaType))
 	strictMediaType := requestedMediaType == "movie" || requestedMediaType == "tv"
 	if hint == "" && existing.TmdbID > 0 && (requestedMediaType == "movie" || requestedMediaType == "tv") && requestedMediaType == existing.MediaType {
 		existing.NeedsReview = false
 		existing.ReviewReason = ""
 		existing.RecognitionSource = "manual_id"
-		if err := a.db.SaveMoviesBatch(ctx, []storage.Movie{*existing}); err != nil {
+		if err := change.save(a.db, *existing); err != nil {
 			return err
 		}
 		utils.LoggerWithTrace(ctx).Info("manual_type_confirmed", slog.String("file", filename), slog.Int("tmdb_id", existing.TmdbID), slog.String("media_type", existing.MediaType))
@@ -1410,7 +1449,7 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 		}
 		applyTMDBToMovie(existing, info)
 		existing.RecognitionSource = "imdb"
-		if err := a.db.SaveMoviesBatch(ctx, []storage.Movie{*existing}); err != nil {
+		if err := change.save(a.db, *existing); err != nil {
 			return err
 		}
 		logger.Info("imdb_hint_resolved",
@@ -1434,14 +1473,14 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 			if info.TitleUA != "" && utils.HasCyrillic(info.TitleUA) {
 				applyTMDBToMovie(existing, info)
 				a.logFront(fmt.Sprintf("🎯 [TMDB Істина] Знайдено офіційний переклад '%s', пропуск Gemini", info.TitleUA))
-				if err := a.db.SaveMoviesBatch(ctx, []storage.Movie{*existing}); err != nil {
+				if err := change.save(a.db, *existing); err != nil {
 					return err
 				}
 				return nil
 			}
 			applyTMDBToMovie(existing, info)
 
-			if err := a.db.SaveMoviesBatch(ctx, []storage.Movie{*existing}); err != nil {
+			if err := change.save(a.db, *existing); err != nil {
 				return err
 			}
 			return nil
@@ -1477,7 +1516,7 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 		}
 		applyTMDBToMovie(existing, info)
 		existing.RecognitionSource = "manual_title"
-		if err := a.db.SaveMoviesBatch(ctx, []storage.Movie{*existing}); err != nil {
+		if err := change.save(a.db, *existing); err != nil {
 			return err
 		}
 		logger.Info("manual_title_resolved", slog.Int("tmdb_id", info.TMDBID), slog.String("media_type", string(info.MediaType)), slog.String("title", info.TitleEN))
@@ -1489,6 +1528,8 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 	a.logFront(fmt.Sprintf("🧠 [%s] Аналіз через Gemini...", filename))
 
 	geminiCtx := ai.FileRecognitionContextFromPath(filename)
+	// RecognizeBulk fills this same ID for a singleton without a request_id.
+	ctx = ai.WithRecognitionMembers(ctx, map[string]ai.RecognitionLogMember{"recognition-0": {Filename: filename}})
 	results, err := a.aiClient.RecognizeBulk(ctx, []ai.FileRecognitionContext{geminiCtx})
 	if err != nil || results[0] == nil {
 		a.logFront(fmt.Sprintf("❌ Gemini не відповів для '%s'", filename))
@@ -1526,7 +1567,7 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 			slog.Int("new_tmdb_id", movie.TmdbID), slog.String("new_media_type", movie.MediaType), slog.String("new_year", movie.Year))
 		existing.NeedsReview = true
 		existing.ReviewReason = "identity_conflict"
-		return a.db.SaveMoviesBatch(ctx, []storage.Movie{*existing})
+		return change.save(a.db, *existing)
 	}
 
 	// Доповнюємо прогалини лише для тієї самої identity. Під час ручної
@@ -1543,7 +1584,7 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 	if movie.TmdbID == 0 && existing.TmdbID > 0 {
 		return nil
 	}
-	return a.db.SaveMoviesBatch(ctx, []storage.Movie{movie})
+	return change.save(a.db, movie)
 }
 
 func preserveRecognizedContext(rec ai.RecognizedTitle, existing *storage.Movie) ai.RecognizedTitle {
@@ -1579,7 +1620,8 @@ func (a *App) getFileIdentifier(p string) string {
 func (a *App) filterUnprocessed(ctx context.Context, diskPaths []string) []string {
 	movies, err := a.db.GetAllMovies(ctx)
 	if err != nil {
-		slog.Error("filter_unprocessed_get_movies_failed", slog.Any("error", err))
+		utils.CountRequest(ctx, "scan.storage_filter_error")
+		utils.LoggerWithTrace(ctx).Error("filter_unprocessed_get_movies_failed", slog.Any("error", err))
 		return nil
 	}
 	recognized := make(map[string]bool, len(movies))
@@ -1635,7 +1677,7 @@ func extractTMDBID(hint string) (int, tmdb.MediaType) {
 	if m := reTMDBURL.FindStringSubmatch(hint); len(m) > 2 {
 		id, err := strconv.Atoi(m[2])
 		if err != nil {
-			slog.Warn("tmdb_url_id_parse_failed", slog.String("hint", hint), slog.Any("error", err))
+			slog.Warn("tmdb_url_id_parse_failed", slog.Any("error", err))
 			return 0, tmdb.MediaTypeMovie
 		}
 		mt := tmdb.MediaTypeMovie
@@ -1649,7 +1691,7 @@ func extractTMDBID(hint string) (int, tmdb.MediaType) {
 	if reTMDBID.MatchString(hint) {
 		id, err := strconv.Atoi(hint)
 		if err != nil {
-			slog.Warn("tmdb_id_parse_failed", slog.String("hint", hint), slog.Any("error", err))
+			slog.Warn("tmdb_id_parse_failed", slog.Any("error", err))
 			return 0, tmdb.MediaTypeMovie
 		}
 		return id, tmdb.MediaTypeMovie
@@ -1676,22 +1718,38 @@ func (a *App) emitProgress(current, total int, filename string) {
 	})
 }
 
-func (a *App) finalizeScan(msg string, success bool) {
+type scanFinalization struct {
+	CatalogRead string `json:"catalog_read"`
+	Showcase    string `json:"showcase"`
+	LastScanAt  string `json:"last_scan_at"`
+}
+
+func (f scanFinalization) failed() bool {
+	return f.CatalogRead == "failed" || f.Showcase == "failed" || f.LastScanAt == "failed"
+}
+
+func (a *App) finalizeScan(msg string, success bool) scanFinalization {
+	finalization := scanFinalization{CatalogRead: "success", Showcase: "success", LastScanAt: "not_attempted"}
 	movies, err := a.db.GetAllMovies(a.ctx)
 	if err != nil {
+		finalization.CatalogRead = "failed"
 		slog.Warn("finalize_scan_get_movies_failed", slog.Any("error", err))
 	}
 	if err := web.Generate(a.cfg, movies, false); err != nil {
+		finalization.Showcase = "failed"
 		slog.Error("web_generate_failed", slog.Any("error", err))
 	}
 	// Записуємо час ТІЛЬКИ при успішному завершенні
 	if success {
+		finalization.LastScanAt = "success"
 		if err := a.db.SetState(a.ctx, "last_scan_at", time.Now().Format("2006-01-02 15:04")); err != nil {
+			finalization.LastScanAt = "failed"
 			utils.LoggerWithTrace(a.ctx).Warn("set_last_scan_at_failed", slog.Any("error", err))
 		}
 	}
 	a.emitEvent(a.ctx, "scan-finished", msg)
 	a.logFront("🏁 [ФІНАЛ] " + msg)
+	return finalization
 }
 
 func (a *App) openInExplorer(path string) {
