@@ -121,3 +121,20 @@ R10A у попередньому повному прогоні виявив за
 Артефакт `build/bin/movielist-stage1.1-verify.exe`. SHA-256 `415c688a2d96c24a7fa8608fb7ffe54547d63d099c92db658c22159abe7f3b58`. Початковий production build зупинився через відмову доступу до стандартного Go-кешу. Повтор із тимчасовим доступним `GOCACHE` пройшов із вимкненими завантаженнями Go і npm. Runtime-проби ізолювали каталоги та навмисно завершувалися на `config_load_failed` через `DB_PATH` поза base directory. Це перевірило JSONL до доступу до SQLite, WebView2 та API.
 
 `git diff --check` пройшов. Змінені текстові файли мають UTF-8 без BOM і LF. HEAD залишився на `d0ee4c734d46aff07769a7a23ff9557e9dc592b6`.
+
+## Перевірка збірки 3.0.4
+
+02.12.2026. Контрольна ревізія `5ad7cd12c0ae3b13ece787cf772ab29678e76479`, початкове робоче дерево чисте. **ACCEPT** для синхронізації версії та production-збірки Windows amd64. Оновлено `internal/version/VERSION`, CHANGELOG і roadmap. Функціональна логіка застосунку залишилася без змін.
+
+| Перевірка | Результат |
+| --- | --- |
+| `node scripts/sync-version.mjs` | Синхронізовано Wails, npm manifest і lockfile та HTML. Після збірки підтверджено `3.0.4` в обох полях версії lockfile, вихідному та зібраному HTML. Wails оновив `frontend/package.json.md5`, хеш збігається з MD5 manifest. |
+| `go test ./internal/version` | Пройшло. |
+| `npm --prefix frontend test` | Пройшли frontend suite і тести синхронізації версії. |
+| `.\build.ps1 -WailsArguments @('-nosyncgomod')` | Пройшли генерація Wails bindings, Vite і компіляція Go. Go `1.27.1`, Wails `2.16.0`, Node `24.19.0`, npm `11.17.0`. Використано наявний тимчасовий Go-кеш, завантаження залежностей Go і npm вимкнено. |
+| Windows-метадані та `go version -m` | `FileVersion` і `ProductVersion` дорівнюють `3.0.4`. У параметрах Go збірки підтверджено тег `production`, контрольний SHA й `linkedDirty=true`. |
+| `git diff --check` | Пройшло. HEAD залишився на контрольній ревізії. |
+
+Артефакт `build/bin/movielist-app.exe`. SHA-256 `b5a365e3a34345b6ed7a7e1fa74678b1fe1c2b3c3c0dd1f3412c4e80f422db2c`.
+
+EXE не запускали. Повний Go suite та офлайн replay етапів не повторювали. Production-приймання Stage 1 відкрите до нового журналу реального сканування.
