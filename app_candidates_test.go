@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,93 @@ import (
 	"movielist-app/internal/storage"
 	"movielist-app/internal/tmdb"
 )
+
+func TestOculusAmbiguityCanBeResolvedManually(t *testing.T) {
+	const filename = "Oculus 2013 BDRip.avi"
+	const featureID, shortID = 157547, 385938
+	const searchResults = `{"results":[
+		{"id":157547,"title":"Oculus","original_title":"Oculus","release_date":"2014-01-01","original_language":"en","popularity":5},
+		{"id":385938,"title":"Oculus","original_title":"Oculus","release_date":"2013-01-01","original_language":"nl"}
+	]}`
+	a, db := newConfirmTestApp(t)
+	ctx := t.Context()
+	a.ctx = ctx
+	a.eventEmitter = func(context.Context, string, ...interface{}) {}
+	a.cfg.MediaFolderPath = t.TempDir()
+	a.cfg.TMDBAPIKey = "fixture"
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+	path := filepath.Join(a.cfg.MediaFolderPath, filename)
+
+	var calls []string
+	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		endpoint := req.URL.Path
+		query := req.URL.Query()
+		calls = append(calls, endpoint+" "+query.Get("language")+" "+query.Get("year"))
+		var body string
+		switch endpoint {
+		case "/3/search/movie", "/3/search/tv":
+			if query.Get("query") != "Oculus" {
+				return nil, fmt.Errorf("unexpected title in %s", endpoint)
+			}
+			body = `{"results":[]}`
+			if endpoint == "/3/search/movie" {
+				body = searchResults
+			}
+		case "/3/movie/385938", "/3/movie/157547":
+			date := "2013-01-01"
+			if endpoint == "/3/movie/157547" {
+				date = "2014-01-01"
+			}
+			body = fmt.Sprintf(`{"id":%s,"title":"Окулус","original_title":"Oculus","release_date":%q,"overview":"Український опис."}`,
+				strings.TrimPrefix(endpoint, "/3/movie/"), date)
+		default:
+			return nil, fmt.Errorf("unexpected local request %s", endpoint)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+
+	scan := a.recognizeAutomaticScan(ctx, a.filterUnprocessed(ctx, []string{path}))
+	if scan.tmdbAccepted != 1 || scan.aiAccepted != 0 || scan.unresolved != 0 {
+		t.Fatalf("scan: %+v", scan)
+	}
+	got, err := db.GetMovieByFilename(ctx, filename)
+	if err != nil || got == nil || got.TmdbID != shortID || got.MediaType != "movie" {
+		t.Fatalf("automatic identity: %+v, %v", got, err)
+	}
+	if !got.NeedsReview || got.ReviewReason != "ambiguous_exact" {
+		t.Errorf("automatic review: %+v", got)
+	}
+
+	variants, err := a.SearchTMDBCandidates(CandidateSearchRequest{Filename: filename, MediaType: "auto"})
+	if err != nil || !slices.ContainsFunc(variants, func(candidate tmdb.TMDBCandidate) bool {
+		return candidate.TMDBID == featureID && candidate.MediaType == tmdb.MediaTypeMovie
+	}) {
+		t.Fatalf("feature missing from variants: %+v, %v", variants, err)
+	}
+	if err := a.ConfirmTMDBCandidate(CandidateConfirmRequest{Filename: filename, TMDBID: featureID, MediaType: "movie"}); err != nil {
+		t.Fatal(err)
+	}
+	manual, err := db.GetMovieByFilename(ctx, filename)
+	if err != nil || manual == nil || manual.TmdbID != featureID || manual.MediaType != "movie" ||
+		manual.RecognitionSource != "manual_id" || manual.NeedsReview || manual.ReviewReason != "" {
+		t.Fatalf("manual confirmation: %+v, %v", manual, err)
+	}
+
+	pending := a.filterUnprocessed(ctx, []string{path})
+	if len(pending) != 0 {
+		t.Fatalf("confirmed file queued for recognition: %v", pending)
+	}
+	a.recognizeAutomaticScan(ctx, pending)
+	if again, err := db.GetMovieByFilename(ctx, filename); err != nil || again == nil || *again != *manual {
+		t.Fatalf("confirmed record after repeat scan: %+v, %v", again, err)
+	}
+	wantCalls := []string{"/3/search/movie en-US 2013", "/3/movie/385938 uk-UA ",
+		"/3/search/movie en-US ", "/3/search/tv en-US ", "/3/movie/157547 uk-UA "}
+	if !slices.Equal(calls, wantCalls) {
+		t.Errorf("HTTP sequence: got %q, want %q", calls, wantCalls)
+	}
+}
 
 func TestSearchTMDBCandidatesUsesFilenameInsteadOfWrongStoredTitle(t *testing.T) {
 	ctx := context.Background()

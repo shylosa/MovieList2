@@ -278,6 +278,17 @@ func (c *Client) FetchFromParsed(ctx context.Context, parsed ParsedFile, filenam
 		return nil, imdbErr
 	}
 
+	if parsed.Year > 0 {
+		fileTitle := parsed.CleanTitle
+		if parsed.MediaType == MediaTypeTV {
+			// Grouped TV searches can substitute a folder title for the filename title.
+			fileTitle = ParseFilename(filename).CleanTitle
+		}
+		if title := normalizeForCompare(fileTitle); title != "" {
+			ctx = context.WithValue(ctx, fileMovieMatchesKey{}, &fileMovieMatches{title: title, year: parsed.Year})
+		}
+	}
+
 	info, err := c.runPipeline(ctx, parsed, filename)
 	if canceled := searchCancellation(ctx, err); canceled != nil {
 		return nil, canceled

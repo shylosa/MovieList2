@@ -596,6 +596,33 @@ type searchYearRejection struct {
 
 func (*searchYearRejection) Error() string { return "TMDB candidate did not pass the file year check" }
 
+type fileMovieMatchesKey struct{}
+
+// One filename cascade can see the same movie in several responses.
+type fileMovieMatches struct {
+	title     string
+	year      int
+	firstID   int
+	ambiguous bool
+}
+
+func (m *fileMovieMatches) observe(results []tmdbSearchResult) {
+	for _, result := range results {
+		if result.MediaType != string(MediaTypeMovie) || result.ID == m.firstID || len(result.ReleaseDate) < 4 ||
+			!compatibleExactSearchYear(mustAtoi(result.ReleaseDate[:4]), m.year) {
+			continue
+		}
+		if normalizeForCompare(result.Title) != m.title && normalizeForCompare(result.OriginalTitle) != m.title {
+			continue
+		}
+		if m.firstID != 0 {
+			m.ambiguous = true
+			return
+		}
+		m.firstID = result.ID
+	}
+}
+
 // searchAndFetch виконує каскад пошукових запитів до TMDB, ранжує результати,
 // і якщо знайшов переможця — витягує повні деталі.
 // 🔴 КАСКАД ПОШУКУ: Шукаємо в обох індексах (UA + RU) для кириличних запитів
@@ -642,6 +669,7 @@ func (c *Client) searchAndFetchInLocales(
 
 	var firstErr error
 	var winners []*scoredResult
+	fileMatches, _ := ctx.Value(fileMovieMatchesKey{}).(*fileMovieMatches)
 	triedDetails := make(map[struct {
 		mediaType string
 		id        int
@@ -677,6 +705,9 @@ func (c *Client) searchAndFetchInLocales(
 			}
 			if !verifySearchYear(ctx, info, parsed) {
 				return nil, &searchYearRejection{priorFailure: firstErr}
+			}
+			if fileMatches != nil && fileMatches.ambiguous && !info.NeedsReview {
+				info.NeedsReview, info.ReviewReason = true, "ambiguous_exact"
 			}
 			return info, nil
 		}
@@ -720,6 +751,9 @@ func (c *Client) searchAndFetchInLocales(
 			if len(results) == 0 {
 				logger.Debug("no_results_for_lang", slog.String("lang", langParam), slog.String("endpoint", string(mediaType)))
 				continue
+			}
+			if mediaType == MediaTypeMovie && fileMatches != nil && !fileMatches.ambiguous {
+				fileMatches.observe(results)
 			}
 
 			bestForLang, err := c.rankResults(ctx, results, query, targetYear, preferredType, requireExact)
