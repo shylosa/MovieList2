@@ -2,6 +2,8 @@
 
 Детальний опис алгоритму 3.0.5 з матрицями пошуку, scoring і розбором випадків наведено в [Recognition Algorithm AS-IS](RECOGNITION_ALGORITHM.md).
 
+Цільова поведінка Stage 2.3 та відкриті дослідницькі питання викладені окремо. [Recognition Algorithm TO-BE](RECOGNITION_ALGORITHM_TO_BE.md)
+
 `filename` ідентифікує локальний файл, а пара `media_type` + `tmdb_id` визначає твір. `TmdbID > 0` позначає розпізнаний запис, який усе ще може мати `NeedsReview`. AI дає назву, рік і тип як гіпотезу. ID для збереження надходить від TMDB. [storage.go](../../internal/storage/storage.go#L19), [app.go](../../recognition_coordinator.go)
 
 ## Автоматичне сканування
