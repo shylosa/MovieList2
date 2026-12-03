@@ -3,8 +3,10 @@ package tmdb
 import (
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"movielist-app/internal/utils"
 
@@ -14,12 +16,13 @@ import (
 // reSeason — детектор серіальних маркерів що go-ptn пропускає:
 // S07 (без епізоду), Season 3, сезон
 var (
-	reSeason           = regexp.MustCompile(`(?i)\bS(\d{2})(?:E\d{2})?\b|\bSeason\s*\d+\b|\bсезон\b`)
+	reSeason           = regexp.MustCompile(`(?i)(?:s\d{1,3}e\d{1,4}|s\d{1,3}|e\d{1,4}|(?:season|episode|сезон|серія|серия)[ ._-]+\d{1,4}|\d{1,3}[ ._-]+(?:сезон|серія|серия))`)
 	rePunctFallback    = regexp.MustCompile(`[._]`)
 	reSpaceFallback    = regexp.MustCompile(`\s{2,}`)
 	yearZeroReplacer   = strings.NewReplacer("O", "0", "О", "0", "o", "0", "о", "0")
-	reYearLike         = regexp.MustCompile(`\b(?:19\d{2}|20\d{2}|2[OoОо]\d{2})\b`)
-	reLeadingTitleYear = regexp.MustCompile(`^(19\d{2}|20\d{2})[._\s-]+`)
+	reYearLike         = regexp.MustCompile(`(?:19\d{2}|20\d{2}|2[OoОо]\d{2})`)
+	reLeadingTitleYear = regexp.MustCompile(`^(\pN+)(?:[ ._-]+|$)`)
+	reOnlyDigits       = regexp.MustCompile(`^\pN+$`)
 	// reLangTag — знімає мовні теги виду [2xUkr,Eng] або [UKR_ENG] перед go-ptn.
 	// Без цього go-ptn плутає "2x" з лічильником сезону/епізоду і ставить IsMovie=false.
 	reLangTag = regexp.MustCompile(`(?i)\[\d*x?(?:Ukr|Eng|Rus|UA|EN|RU|UKR|ENG|RUS|DUB|VO|MVO|LF|MULTI)[^\]]*\]`)
@@ -28,11 +31,8 @@ var (
 	reNakedLang = regexp.MustCompile(`(?i)\b\d+x(?:Rus|Ukr|Eng|UA|EN|RU)\b`)
 )
 
-// reFrontEpisode — детектор SххEхх на ПОЧАТКУ рядка (до назви фільму), що ламає go-ptn.
-var reFrontEpisode = regexp.MustCompile(`(?i)^(s\d{2}e\d{2}[\.\.\-\s_]+)(.*)`)
-
 // reIMDB — детектор IMDb ID (tt1234567)
-var reIMDB = regexp.MustCompile(`(?i)\btt\d{7,10}\b`)
+var reIMDB = regexp.MustCompile(`(?i)tt\d{7,10}`)
 
 // ParseFilename приймає шлях або назву файла чи папки, а також текстову назву.
 func ParseFilename(fullPath string) ParsedFile {
@@ -43,76 +43,79 @@ func ParseFilename(fullPath string) ParsedFile {
 		ParentDir:    filepath.Base(filepath.Dir(fullPath)),
 	}
 
-	// Шукаємо IMDb ID у всьому шляху
-	if match := reIMDB.FindString(fullPath); match != "" {
-		result.IMDBID = strings.ToLower(match)
+	basenameIDs := imdbIDs(name)
+	if len(basenameIDs) == 1 {
+		result.IMDBID = basenameIDs[0]
+	} else if len(basenameIDs) == 0 {
+		if parents := imdbIDs(filepath.Dir(fullPath)); len(parents) == 1 {
+			result.IMDBID = parents[0]
+		}
 	}
 
-	// 🛡️ АГРЕСИВНИЙ ПОШУК РОКУ (Рятує від помилок go-ptn)
-	// Нормалізуємо одруківки: латинська та кирилична "О" замість нуля (напр. 2O15 -> 2015)
-	searchName := normalizeYearLikeTokens(name)
+	nameForPTN := reLangTag.ReplaceAllString(name, "")
+	nameForPTN = reNakedLang.ReplaceAllString(nameForPTN, "")
+	nameForPTN = stripMetadataTokens(nameForPTN, reIMDB)
+	nameForPTN = trimTechnicalReleaseTail(nameForPTN)
+	result.StrictTV = len(metadataTokenIndices(nameForPTN, reSeason)) > 0 || isSeasonFolder(result.ParentDir)
+	nameForPTN = strings.TrimSpace(stripMetadataTokens(nameForPTN, reSeason))
+	if reOnlyDigits.MatchString(nameForPTN) {
+		result.CleanTitle, result.TitleLang = nameForPTN, TitleLangLatin
+		result.MediaType = MediaTypeMovie
+		if result.StrictTV {
+			result.MediaType = MediaTypeTV
+		}
+		return result
+	}
+
+	searchName := normalizeYearLikeTokens(cleanString(nameForPTN))
+	leadingTitle := reLeadingTitleYear.FindStringSubmatch(strings.TrimSpace(cleanString(nameForPTN)))
 
 	manualYear := 0
 	maxAllowedYear := time.Now().Year() + 1 // +1 для ранніх WEB-релізів/анонсів
 
-	matches := reYear.FindAllString(searchName, -1)
-	for _, m := range matches {
-		y := mustAtoi(m)
-		// Беремо ПЕРШИЙ знайдений валідний рік. Це вирішує проблему, коли
-		// після року йде бітрейт (напр. "2017 BDRip 2000")
+	years := metadataTokenIndices(searchName, reYear)
+	for _, position := range years {
+		token := searchName[position[0]:position[1]]
+		if position[0] == 0 && len(leadingTitle) > 0 && leadingTitle[1] == token {
+			continue
+		}
+		y := mustAtoi(token)
 		if y > 1900 && y <= maxAllowedYear {
 			if manualYear == 0 {
 				manualYear = y
+			} else if manualYear != y {
+				result.YearUncertain = true
 			}
 		}
 	}
 
-	// 🟡 НОРМАЛІЗАЦІЯ ПРЕФІКСУ: go-ptn ламається, якщо S07E05 стоїть ДО назви.
-	// Зсуваємо маркер епізоду в кінець рядка (звичний формат для ptn).
-	if m := reFrontEpisode.FindStringSubmatch(name); len(m) == 3 {
-		name = m[2] + " " + strings.TrimRight(m[1], ".-_ ")
-	}
-
-	// Детектуємо S07 без епізоду ДО парсингу go-ptn
-	isSeasonOnly := reSeason.MatchString(name)
-
-	// 🛡️ ПЕРЕДОБРОБКА: Знімаємо мовні теги типу [2xUkr,Eng] або [UKR_ENG] ДО go-ptn.
-	// Також знімаємо "голі" лічильники мов виду 3xRus, 2xUkr, бо go-ptn бачить "3x" як маркер серіалу.
-	nameForPTN := reLangTag.ReplaceAllString(name, "")
-	nameForPTN = reNakedLang.ReplaceAllString(nameForPTN, "")
-	nameForPTN = trimTechnicalReleaseTail(nameForPTN)
-	nameForPTN = strings.TrimSpace(nameForPTN)
-
 	// go-ptn може повернути контейнер у Title, навіть якщо розпізнав розширення.
 	info, err := ptn.Parse(nameForPTN)
+	result.MediaType = MediaTypeMovie
+	if result.StrictTV || (info != nil && (!info.IsMovie || info.Season > 0)) {
+		result.MediaType = MediaTypeTV
+	}
+	result.Year = manualYear
 	if err != nil || info == nil {
-		result.CleanTitle = cleanFallback(name)
-		result.MediaType = MediaTypeMovie
-		result.Year = manualYear // 👈 Беремо знайдений вручну рік, якщо go-ptn впав
+		result.CleanTitle = cleanFallback(nameForPTN)
+		result.YearUncertain = manualYear > 0
 		result.TitleLang = detectLanguage(result.CleanTitle)
 		return result
 	}
 
-	// MediaType: серіал якщо go-ptn знайшов Season/Episode або ми знайшли S07
-	if !info.IsMovie || info.Season > 0 || isSeasonOnly {
-		result.MediaType = MediaTypeTV
-	} else {
-		result.MediaType = MediaTypeMovie
-	}
-
-	// 🛡️ Встановлюємо рік: пріоритет за go-ptn, якщо він не знайшов — беремо наш ручний
-	if info.Year != 0 {
-		result.Year = info.Year
-		// ЗАХИСТ: go-ptn часто плутає цифру 2000 в кінці (бітрейт/розмір) з роком.
-		// Якщо ми знайшли інший валідний рік раніше — довіряємо нашому.
-		if info.Year == 2000 && manualYear > 0 && manualYear != 2000 {
-			result.Year = manualYear
-		}
-	} else {
-		result.Year = manualYear
-	}
-
 	title := info.Title
+	if info.Year > 1900 && info.Year <= maxAllowedYear && info.Year != 2000 && info.Year != mustAtoi(firstTitleToken(leadingTitle)) {
+		if result.Year != 0 && result.Year != info.Year {
+			result.YearUncertain = true
+		}
+		result.Year = info.Year
+	}
+	if info.Year > maxAllowedYear {
+		yearToken := strconv.Itoa(info.Year)
+		if strings.HasSuffix(searchName, " "+yearToken) && !containsTitleTokens(normalizeForCompare(title), yearToken) {
+			title = strings.TrimSpace(title + " " + yearToken)
+		}
+	}
 
 	// 🔴 ХІРУРГІЧНЕ ВТРУЧАННЯ: Якщо go-ptn не розпізнав рік через друкарську помилку (напр. "2O09"),
 	// він залишає його в Title. Вичищаємо його.
@@ -128,19 +131,20 @@ func ParseFilename(fullPath string) ParsedFile {
 		}
 	}
 
-	// go-ptn залишає серіальний маркер у title якщо немає епізоду (напр. "The Rookie S07 WEB")
-	if isSeasonOnly {
-		title = reSeason.ReplaceAllString(title, "")
-	}
-
 	title = cleanResidual(title)
-	if strings.TrimSpace(title) == "" {
-		yearTokens := reYear.FindAllString(searchName, -1)
-		if len(yearTokens) >= 2 {
-			if leading := reLeadingTitleYear.FindStringSubmatch(searchName); len(leading) == 2 && mustAtoi(leading[1]) != result.Year {
-				title = leading[1]
-			}
+	if result.StrictTV && manualYear > 0 {
+		words := strings.Fields(cleanString(title))
+		if len(words) > 2 && strings.EqualFold(words[len(words)-1], "D") && mustAtoi(normalizeYearLikeTokens(words[len(words)-2])) == manualYear {
+			title = strings.Join(words[:len(words)-2], " ")
 		}
+	}
+	if len(leadingTitle) > 0 && !strings.HasPrefix(title+" ", leadingTitle[1]+" ") {
+		title = strings.TrimSpace(leadingTitle[1] + " " + title)
+	}
+	// A year-like token retained in the parsed title is ambiguous release evidence.
+	if result.Year > 0 {
+		result.YearUncertain = result.YearUncertain ||
+			containsTitleTokens(normalizeForCompare(normalizeYearLikeTokens(title)), strconv.Itoa(result.Year))
 	}
 	result.CleanTitle = strings.TrimSpace(title)
 	result.TitleLang = detectLanguage(result.CleanTitle)
@@ -148,10 +152,64 @@ func ParseFilename(fullPath string) ParsedFile {
 	return result
 }
 
+func firstTitleToken(match []string) string {
+	if len(match) > 0 {
+		return match[1]
+	}
+	return ""
+}
+
+func isSeasonFolder(name string) bool {
+	name = strings.TrimSpace(name)
+	return len(metadataTokenIndices(name, reSeason)) > 0 && normalizeForCompare(stripMetadataTokens(name, reSeason)) == ""
+}
+
 // normalizeYearLikeTokens виправляє O/o/О/о лише у чотиризначному токені року.
 // Звичайні слова на кшталт Room або Doctor залишаються незмінними.
 func normalizeYearLikeTokens(s string) string {
-	return reYearLike.ReplaceAllStringFunc(s, yearZeroReplacer.Replace)
+	tokens := metadataTokenIndices(s, reYearLike)
+	for i := len(tokens) - 1; i >= 0; i-- {
+		start, end := tokens[i][0], tokens[i][1]
+		s = s[:start] + yearZeroReplacer.Replace(s[start:end]) + s[end:]
+	}
+	return s
+}
+
+func metadataTokenIndices(s string, pattern *regexp.Regexp) [][]int {
+	var tokens [][]int
+	for _, match := range pattern.FindAllStringIndex(s, -1) {
+		left, _ := utf8.DecodeLastRuneInString(s[:match[0]])
+		right, _ := utf8.DecodeRuneInString(s[match[1]:])
+		if !titleWordRune(left) && !titleWordRune(right) {
+			tokens = append(tokens, match)
+		}
+	}
+	return tokens
+}
+
+func stripMetadataTokens(s string, pattern *regexp.Regexp) string {
+	var out strings.Builder
+	start := 0
+	for _, match := range metadataTokenIndices(s, pattern) {
+		out.WriteString(s[start:match[0]])
+		out.WriteByte(' ')
+		start = match[1]
+	}
+	out.WriteString(s[start:])
+	return out.String()
+}
+
+func imdbIDs(path string) []string {
+	var ids []string
+	seen := make(map[string]bool)
+	for _, match := range metadataTokenIndices(path, reIMDB) {
+		id := strings.ToLower(path[match[0]:match[1]])
+		if !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	return ids
 }
 
 // --- ОПТИМІЗАЦІЯ: Регулярки скомпільовані один раз при запуску ---

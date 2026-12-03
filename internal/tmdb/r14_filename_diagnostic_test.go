@@ -295,15 +295,15 @@ func TestR14OfflineDiagnostic(t *testing.T) {
 	}
 	first := results[0]
 	wantParsed := ParsedFile{OriginalName: "Зоря.S01E02.2021", CleanTitle: "Зоря", Year: 2021,
-		MediaType: MediaTypeTV, ParentDir: "TT1234567", IMDBID: "tt1234567", TitleLang: TitleLangCyrillic}
+		MediaType: MediaTypeTV, StrictTV: true, ParentDir: "TT1234567", IMDBID: "tt1234567", TitleLang: TitleLangCyrillic}
 	if first.Input != input || first.Parsed != wantParsed || first.ParseStatus != "PARSE_OK" ||
 		first.Expected.TMDBID != 42 || first.Identity != "NEEDS_LIVE_VERIFICATION" || first.PlanStatus != "SEARCH_PLAN" {
 		t.Fatalf("unexpected Cyrillic/IMDb scenario: %+v", first)
 	}
 	wantPrefix := []r14Request{
 		{Endpoint: "/3/find/tt1234567", Language: "uk-UA", IMDBID: "tt1234567", Reason: "initial_request"},
-		{Endpoint: "/3/search/tv", Language: "uk-UA", Query: "Зоря", YearKey: "first_air_date_year", Year: "2021", Reason: "imdb_find_empty; title_search"},
-		{Endpoint: "/3/search/tv", Language: "ru-RU", Query: "Зоря", YearKey: "first_air_date_year", Year: "2021", Reason: "previous_search_empty; language_changed"},
+		{Endpoint: "/3/search/tv", Language: "uk-UA", Query: "Зоря", Reason: "imdb_find_empty; title_search"},
+		{Endpoint: "/3/search/tv", Language: "ru-RU", Query: "Зоря", Reason: "previous_search_empty; language_changed"},
 	}
 	if len(first.Requests) != first.TypedHTTP+1 || len(first.Requests) < len(wantPrefix) || !reflect.DeepEqual(first.Requests[:len(wantPrefix)], wantPrefix) {
 		t.Fatalf("unexpected recorded HTTP sequence: %+v", first.Requests)

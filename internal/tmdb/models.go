@@ -23,35 +23,41 @@ const (
 
 // ParsedFile — результат парсингу імені файлу
 type ParsedFile struct {
-	OriginalName string
-	ParentDir    string // назва батьківської папки
-	CleanTitle   string
-	Year         int // 0 якщо не знайдено
-	MediaType    MediaType
-	TitleLang    TitleLanguage
-	IMDBID       string // IMDb ID (tt1234567) якщо знайдено
+	OriginalName   string
+	ParentDir      string // назва батьківської папки
+	CleanTitle     string
+	Year           int // 0 якщо не знайдено
+	YearUncertain  bool
+	StrictTV       bool
+	UseParentTitle bool // підтверджена групова ознака епізодного basename
+	MediaType      MediaType
+	TitleLang      TitleLanguage
+	IMDBID         string // IMDb ID (tt1234567) якщо знайдено
 }
 
 // MovieInfo — фінальний результат після верифікації через TMDB
 type MovieInfo struct {
-	TMDBID            int
-	TitleUA           string
-	TitleEN           string // Це насправді OriginalTitle (за базою)
-	SearchTitle       string // Знайдена локалізована назва (для TitleSimilarity)
-	MatchedAlias      string // Назва-аліас, яка дала найкращий бал при пошуку
-	Year              string
-	Genres            string
-	Plot              string
-	Cast              string
-	PosterURL         string
-	LocalPosterPath   string
-	MediaType         MediaType
-	AmbiguousExact    bool
-	VerificationScore float64
-	NeedsReview       bool
-	ReviewReason      string
-	VoteAverage       float64
-	VoteCount         int
+	TMDBID               int
+	TitleUA              string
+	TitleEN              string // Це насправді OriginalTitle (за базою)
+	SearchTitle          string // Знайдена локалізована назва (для TitleSimilarity)
+	MatchedAlias         string // Назва-аліас, яка дала найкращий бал при пошуку
+	Year                 string
+	Genres               string
+	Plot                 string
+	Cast                 string
+	PosterURL            string
+	LocalPosterPath      string
+	MediaType            MediaType
+	AmbiguousExact       bool
+	VerificationScore    float64
+	NeedsReview          bool
+	ReviewReason         string
+	VoteAverage          float64
+	VoteCount            int
+	Runtime              int
+	countryPriority      int
+	exactMovieCompetitor bool
 }
 
 type CandidateDetails struct {

@@ -54,9 +54,20 @@ type tmdbNamedItem struct {
 	Name string `json:"name"`
 }
 
+type tmdbCredits struct {
+	Cast []tmdbNamedItem `json:"cast"`
+}
+
+type recognitionMetadata struct {
+	ProductionCountries json.RawMessage `json:"production_countries"`
+	Aliases             json.RawMessage `json:"alternative_titles"`
+	Translations        json.RawMessage `json:"translations"`
+}
+
 // tmdbMovieDetails — відповідь TMDB для /movie/{id}
 type tmdbMovieDetails struct {
 	detailsIdentity
+	recognitionMetadata
 	ReleaseDate string          `json:"release_date"`
 	Overview    string          `json:"overview"`
 	PosterPath  string          `json:"poster_path"`
@@ -64,14 +75,13 @@ type tmdbMovieDetails struct {
 	VoteAverage float64         `json:"vote_average"`
 	VoteCount   int             `json:"vote_count"`
 	Runtime     int             `json:"runtime"`
-	Credits     struct {
-		Cast []tmdbNamedItem `json:"cast"`
-	} `json:"credits"`
+	Credits     tmdbCredits     `json:"credits"`
 }
 
 // tmdbTVDetails — відповідь TMDB для /tv/{id}
 type tmdbTVDetails struct {
 	detailsIdentity
+	recognitionMetadata
 	FirstAirDate   string          `json:"first_air_date"`
 	Overview       string          `json:"overview"`
 	PosterPath     string          `json:"poster_path"`
@@ -79,9 +89,7 @@ type tmdbTVDetails struct {
 	VoteAverage    float64         `json:"vote_average"`
 	VoteCount      int             `json:"vote_count"`
 	EpisodeRuntime []int           `json:"episode_run_time"`
-	Credits        struct {
-		Cast []tmdbNamedItem `json:"cast"`
-	} `json:"credits"`
+	Credits        tmdbCredits     `json:"credits"`
 }
 
 // A failed decode can populate some fields. Each HTTP retry must supply its
@@ -122,6 +130,10 @@ func (c *Client) loadTVDetails(ctx context.Context, url string, id int) (tmdbTVD
 
 // getMovieDetails отримує повні деталі фільму з TMDB (Каскад: UA -> RU -> EN)
 func (c *Client) getMovieDetails(ctx context.Context, id int, originalFilename string) (*MovieInfo, error) {
+	return c.catalogMovieDetails(ctx, id, originalFilename, nil)
+}
+
+func (c *Client) catalogMovieDetails(ctx context.Context, id int, originalFilename string, root *tmdbMovieDetails) (*MovieInfo, error) {
 	langs := []string{"uk-UA", "ru-RU", "en-US"}
 	var finalInfo *MovieInfo
 	var firstErr error
@@ -132,13 +144,19 @@ func (c *Client) getMovieDetails(ctx context.Context, id int, originalFilename s
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		url := fmt.Sprintf("%s/movie/%d?api_key=%s&language=%s&append_to_response=credits", baseURL, id, c.apiKey, lang)
-		d, err := c.loadMovieDetails(ctx, url, id)
+		var d tmdbMovieDetails
+		var err error
+		if root != nil && lang == "uk-UA" {
+			d = *root
+		} else {
+			url := c.detailsURL(MediaTypeMovie, id, lang, catalogAppend(root == nil))
+			d, err = c.loadMovieDetails(ctx, url, id)
+		}
 		if err != nil {
 			if canceled := searchCancellation(ctx, err); canceled != nil {
 				return nil, canceled
 			}
-			if errors.Is(err, errDetailsIdentity) {
+			if root == nil && errors.Is(err, errDetailsIdentity) {
 				return nil, err
 			}
 			firstErr = cmp.Or(firstErr, err)
@@ -151,16 +169,18 @@ func (c *Client) getMovieDetails(ctx context.Context, id int, originalFilename s
 
 		if finalInfo == nil {
 			finalInfo = &MovieInfo{
-				TMDBID:      d.ID,
-				TitleUA:     title,
-				TitleEN:     detailsTitle(d.OriginalTitle),
-				Year:        extractYearFromDate(d.ReleaseDate),
-				Plot:        d.Overview,
-				Genres:      joinGenres(d.Genres),
-				Cast:        joinCast(d.Credits.Cast),
-				MediaType:   MediaTypeMovie,
-				VoteAverage: d.VoteAverage,
-				VoteCount:   d.VoteCount,
+				TMDBID:          d.ID,
+				TitleUA:         title,
+				TitleEN:         detailsTitle(d.OriginalTitle),
+				Year:            extractYearFromDate(d.ReleaseDate),
+				Plot:            d.Overview,
+				Genres:          joinGenres(d.Genres),
+				Cast:            joinCast(d.Credits.Cast),
+				MediaType:       MediaTypeMovie,
+				VoteAverage:     d.VoteAverage,
+				VoteCount:       d.VoteCount,
+				Runtime:         d.Runtime,
+				countryPriority: d.countryPolicy(extractYearFromDate(d.ReleaseDate)),
 			}
 			if d.PosterPath != "" {
 				finalInfo.PosterURL = imageBaseURL + d.PosterPath
@@ -199,6 +219,10 @@ func (c *Client) getMovieDetails(ctx context.Context, id int, originalFilename s
 	}
 	finalInfo.TitleUA = preferredLocalizedText(titles["uk-UA"], titles["en-US"], titles["ru-RU"])
 	finalInfo.Plot = preferredLocalizedText(plots["uk-UA"], plots["ru-RU"], plots["en-US"])
+	if root != nil {
+		finalInfo.TitleUA = coalesce(finalInfo.TitleUA, titles["uk-UA"], finalInfo.TitleEN)
+		finalInfo.Plot = coalesce(finalInfo.Plot, plots["uk-UA"])
+	}
 
 	if finalInfo.PosterURL != "" && originalFilename != "" {
 		lp, err := c.DownloadPoster(ctx, finalInfo.PosterURL, fmt.Sprintf("%d_%s", finalInfo.TMDBID, originalFilename))
@@ -219,6 +243,10 @@ func (c *Client) getMovieDetails(ctx context.Context, id int, originalFilename s
 
 // getTVDetails отримує повні деталі серіалу з TMDB (Каскад: UA -> RU -> EN)
 func (c *Client) getTVDetails(ctx context.Context, id int, originalFilename string) (*MovieInfo, error) {
+	return c.catalogTVDetails(ctx, id, originalFilename, nil)
+}
+
+func (c *Client) catalogTVDetails(ctx context.Context, id int, originalFilename string, root *tmdbTVDetails) (*MovieInfo, error) {
 	langs := []string{"uk-UA", "ru-RU", "en-US"}
 	var finalInfo *MovieInfo
 	var firstErr error
@@ -229,13 +257,19 @@ func (c *Client) getTVDetails(ctx context.Context, id int, originalFilename stri
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		url := fmt.Sprintf("%s/tv/%d?api_key=%s&language=%s&append_to_response=credits", baseURL, id, c.apiKey, lang)
-		d, err := c.loadTVDetails(ctx, url, id)
+		var d tmdbTVDetails
+		var err error
+		if root != nil && lang == "uk-UA" {
+			d = *root
+		} else {
+			url := c.detailsURL(MediaTypeTV, id, lang, catalogAppend(root == nil))
+			d, err = c.loadTVDetails(ctx, url, id)
+		}
 		if err != nil {
 			if canceled := searchCancellation(ctx, err); canceled != nil {
 				return nil, canceled
 			}
-			if errors.Is(err, errDetailsIdentity) {
+			if root == nil && errors.Is(err, errDetailsIdentity) {
 				return nil, err
 			}
 			firstErr = cmp.Or(firstErr, err)
@@ -248,16 +282,20 @@ func (c *Client) getTVDetails(ctx context.Context, id int, originalFilename stri
 
 		if finalInfo == nil {
 			finalInfo = &MovieInfo{
-				TMDBID:      d.ID,
-				TitleUA:     title,
-				TitleEN:     detailsTitle(d.OriginalName),
-				Year:        extractYearFromDate(d.FirstAirDate),
-				Plot:        d.Overview,
-				Genres:      joinGenres(d.Genres),
-				Cast:        joinCast(d.Credits.Cast),
-				MediaType:   MediaTypeTV,
-				VoteAverage: d.VoteAverage,
-				VoteCount:   d.VoteCount,
+				TMDBID:          d.ID,
+				TitleUA:         title,
+				TitleEN:         detailsTitle(d.OriginalName),
+				Year:            extractYearFromDate(d.FirstAirDate),
+				Plot:            d.Overview,
+				Genres:          joinGenres(d.Genres),
+				Cast:            joinCast(d.Credits.Cast),
+				MediaType:       MediaTypeTV,
+				VoteAverage:     d.VoteAverage,
+				VoteCount:       d.VoteCount,
+				countryPriority: d.countryPolicy(extractYearFromDate(d.FirstAirDate)),
+			}
+			if len(d.EpisodeRuntime) > 0 {
+				finalInfo.Runtime = d.EpisodeRuntime[0]
 			}
 			if d.PosterPath != "" {
 				finalInfo.PosterURL = imageBaseURL + d.PosterPath
@@ -291,6 +329,10 @@ func (c *Client) getTVDetails(ctx context.Context, id int, originalFilename stri
 	}
 	finalInfo.TitleUA = preferredLocalizedText(titles["uk-UA"], titles["en-US"], titles["ru-RU"])
 	finalInfo.Plot = preferredLocalizedText(plots["uk-UA"], plots["ru-RU"], plots["en-US"])
+	if root != nil {
+		finalInfo.TitleUA = coalesce(finalInfo.TitleUA, titles["uk-UA"], finalInfo.TitleEN)
+		finalInfo.Plot = coalesce(finalInfo.Plot, plots["uk-UA"])
+	}
 
 	if finalInfo.PosterURL != "" && originalFilename != "" {
 		lp, err := c.DownloadPoster(ctx, finalInfo.PosterURL, fmt.Sprintf("%d_%s", finalInfo.TMDBID, originalFilename))
@@ -307,6 +349,21 @@ func (c *Client) getTVDetails(ctx context.Context, id int, originalFilename stri
 		return nil, err
 	}
 	return finalInfo, nil
+}
+
+func catalogAppend(withCredits bool) string {
+	if withCredits {
+		return "credits"
+	}
+	return ""
+}
+
+func (c *Client) detailsURL(kind MediaType, id int, language, appendResources string) string {
+	u := fmt.Sprintf("%s/%s/%d?api_key=%s&language=%s", baseURL, kind, id, c.apiKey, language)
+	if appendResources != "" {
+		u += "&append_to_response=" + appendResources
+	}
+	return u
 }
 
 func preferredLocalizedText(ukrainian, firstFallback, secondFallback string) string {

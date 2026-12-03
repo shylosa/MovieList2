@@ -10,15 +10,11 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"movielist-app/internal/utils"
-
-	"github.com/xrash/smetrics"
 )
 
 // SearchCandidates returns at most five deterministic lightweight candidates.
@@ -41,6 +37,9 @@ func (c *Client) SearchCandidates(ctx context.Context, title string, year int, r
 		return nil, fmt.Errorf("invalid media_type %q", requestedType)
 	}
 	norm := normalizeForCompare(title)
+	if norm == "" {
+		return []TMDBCandidate{}, nil
+	}
 	queryNorms := map[string]bool{norm: true}
 	out := make([]TMDBCandidate, 0, 10)
 	logger := utils.LoggerWithTrace(ctx)
@@ -93,7 +92,9 @@ func (c *Client) SearchCandidates(ctx context.Context, title string, year int, r
 	stopReason := "locales_exhausted"
 searchQueries:
 	for _, query := range queries {
-		queryNorms[normalizeForCompare(query)] = true
+		if norm := normalizeForCompare(query); norm != "" {
+			queryNorms[norm] = true
+		}
 		languages := []string{"en-US"}
 		if utils.HasCyrillic(query) {
 			languages = []string{"uk-UA", "ru-RU", "en-US"}
@@ -166,7 +167,8 @@ type tmdbSearchResult struct {
 
 // tmdbSearchResponse is shared by typed /search/movie and /search/tv responses.
 type tmdbSearchResponse struct {
-	Results []tmdbSearchResult `json:"results"`
+	Results        []tmdbSearchResult `json:"results"`
+	skipInvalidIDs bool
 }
 
 func (r *tmdbSearchResponse) UnmarshalJSON(data []byte) error {
@@ -179,11 +181,11 @@ func (r *tmdbSearchResponse) UnmarshalJSON(data []byte) error {
 		return errors.New("missing TMDB search result list")
 	}
 	for _, result := range fresh.Results {
-		if result.ID <= 0 {
+		if result.ID <= 0 && !r.skipInvalidIDs {
 			return errors.New("invalid TMDB search result ID")
 		}
 	}
-	*r = tmdbSearchResponse(fresh)
+	r.Results = fresh.Results
 	return nil
 }
 
@@ -196,6 +198,14 @@ func newTypedSearch(ctx context.Context, mediaType MediaType, query, language st
 }
 
 func (c *Client) searchTyped(ctx context.Context, mediaType MediaType, query, language string, queryYear int) ([]tmdbSearchResult, error) {
+	return c.searchTypedPage(ctx, mediaType, query, language, queryYear, false)
+}
+
+func (c *Client) searchTypedAutomatic(ctx context.Context, mediaType MediaType, query, language string, queryYear int) ([]tmdbSearchResult, error) {
+	return c.searchTypedPage(ctx, mediaType, query, language, queryYear, true)
+}
+
+func (c *Client) searchTypedPage(ctx context.Context, mediaType MediaType, query, language string, queryYear int, skipInvalidIDs bool) ([]tmdbSearchResult, error) {
 	searchURL := fmt.Sprintf("%s/search/%s?api_key=%s&query=%s&language=%s",
 		baseURL, mediaType, c.apiKey, url.QueryEscape(query), language)
 	if queryYear > 0 {
@@ -206,7 +216,7 @@ func (c *Client) searchTyped(ctx context.Context, mediaType MediaType, query, la
 		searchURL += fmt.Sprintf("&%s=%d", yearParam, queryYear)
 	}
 
-	var resp tmdbSearchResponse
+	resp := tmdbSearchResponse{skipInvalidIDs: skipInvalidIDs}
 	if err := c.doRequestWithRetry(ctx, searchURL, &resp); err != nil {
 		return nil, err
 	}
@@ -236,6 +246,9 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 		return nil, nil
 	}
 	norm := normalizeForCompare(title)
+	if norm == "" {
+		return nil, nil
+	}
 	var best *scoredResult
 	var exactCandidates []*scoredResult
 	types := []MediaType{MediaTypeMovie, MediaTypeTV}
@@ -320,6 +333,15 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 			return exactCandidates[i].result.ID < exactCandidates[j].result.ID
 		})
 		info.AmbiguousExact = len(exactCandidates) > 1 && exactCandidates[0].result.ID != exactCandidates[1].result.ID && exactCandidates[0].score-exactCandidates[1].score <= 10
+		if detailType == MediaTypeMovie {
+			for _, other := range exactCandidates {
+				if other.result.MediaType == "movie" && other.result.ID != best.result.ID &&
+					(year == 0 || other.year == 0 || abs(other.year-year) <= 1) {
+					info.exactMovieCompetitor = true
+					break
+				}
+			}
+		}
 	}
 	return info, err
 }
@@ -352,7 +374,7 @@ func manualAliasScore(result tmdbSearchResult, targetYear int, preferredType Med
 func manualCandidateScore(result tmdbSearchResult, normTitle string, targetYear int, preferredType MediaType) (int, int, bool) {
 	display := normalizeForCompare(coalesce(result.Title, result.Name))
 	original := normalizeForCompare(coalesce(result.OriginalTitle, result.OriginalName))
-	if display != normTitle && original != normTitle {
+	if normTitle == "" || (display != normTitle && original != normTitle) {
 		return 0, 0, false
 	}
 	resultYear := 0
@@ -612,36 +634,6 @@ type searchYearRejection struct {
 
 func (*searchYearRejection) Error() string { return "TMDB candidate did not pass the file year check" }
 
-type fileMovieMatchesKey struct{}
-
-// One filename cascade can see the same movie in several responses.
-type fileMovieMatches struct {
-	title     string
-	year      int
-	firstID   int
-	ambiguous bool
-}
-
-func (m *fileMovieMatches) observe(results []tmdbSearchResult) {
-	for _, result := range results {
-		if result.MediaType != string(MediaTypeMovie) || result.ID == m.firstID || len(result.ReleaseDate) < 4 ||
-			!compatibleExactSearchYear(mustAtoi(result.ReleaseDate[:4]), m.year) {
-			continue
-		}
-		if normalizeForCompare(result.Title) != m.title && normalizeForCompare(result.OriginalTitle) != m.title {
-			continue
-		}
-		if m.firstID != 0 {
-			m.ambiguous = true
-			return
-		}
-		m.firstID = result.ID
-	}
-}
-
-// searchAndFetch виконує каскад пошукових запитів до TMDB, ранжує результати,
-// і якщо знайшов переможця — витягує повні деталі.
-// 🔴 КАСКАД ПОШУКУ: Шукаємо в обох індексах (UA + RU) для кириличних запитів
 func (c *Client) searchAndFetch(
 	ctx context.Context,
 	query string,
@@ -656,7 +648,7 @@ func (c *Client) searchAndFetch(
 		langs = []string{"uk-UA", "ru-RU"}
 	}
 	attempt := searchAttempt{query: query, queryYear: queryYear, targetYear: targetYear, mediaType: preferredType}
-	return c.searchAndFetchInLocales(ctx, attempt, originalFilename, parsed, langs, false)
+	return c.searchAndFetchInLocales(ctx, attempt, originalFilename, parsed, langs)
 }
 
 func (c *Client) searchAndFetchInLocales(
@@ -665,7 +657,6 @@ func (c *Client) searchAndFetchInLocales(
 	originalFilename string,
 	parsed ParsedFile,
 	langs []string,
-	requireExact bool,
 ) (*MovieInfo, error) {
 	query, queryYear, targetYear, preferredType := attempt.query, attempt.queryYear, attempt.targetYear, attempt.mediaType
 	if err := ctx.Err(); err != nil {
@@ -685,7 +676,6 @@ func (c *Client) searchAndFetchInLocales(
 
 	var firstErr error
 	var winners []*scoredResult
-	fileMatches, _ := ctx.Value(fileMovieMatchesKey{}).(*fileMovieMatches)
 	triedDetails := make(map[struct {
 		mediaType string
 		id        int
@@ -715,15 +705,8 @@ func (c *Client) searchAndFetchInLocales(
 				firstErr = cmp.Or(firstErr, err)
 				continue
 			}
-			if requireExact && !compatibleExactSearchYear(mustAtoi(info.Year), targetYear) {
-				utils.LoggerWithTrace(best.searchCtx).Debug("exact_fallback_details_year_rejected", "media_type", info.MediaType, "target_year", targetYear, "reason_code", "details_year_conflict", slog.Int("tmdb_id", info.TMDBID), slog.String("year", info.Year))
-				continue
-			}
 			if !verifySearchYear(best.searchCtx, info, parsed) {
 				return nil, &searchYearRejection{priorFailure: firstErr}
-			}
-			if info.MediaType == MediaTypeMovie && fileMatches != nil && fileMatches.ambiguous && !info.NeedsReview {
-				info.NeedsReview, info.ReviewReason = true, "ambiguous_exact"
 			}
 			utils.LoggerWithTrace(best.searchCtx).Debug("candidate_selected", "tmdb_id", info.TMDBID, "media_type", info.MediaType,
 				"score", best.score, "needs_review", info.NeedsReview, "review_reason", info.ReviewReason, "reason_code", "verified_ranked_candidate")
@@ -752,16 +735,6 @@ func (c *Client) searchAndFetchInLocales(
 				continue
 			}
 
-			if requireExact {
-				results = slices.DeleteFunc(results, func(result tmdbSearchResult) bool {
-					mismatch := result.MediaType != "" && result.MediaType != string(mediaType)
-					if mismatch {
-						utils.LoggerWithTrace(searchCtx).Debug("candidate_type_rejected", "tmdb_id", result.ID,
-							"media_type", mediaType, "reported_media_type", result.MediaType, "reason_code", "endpoint_type_conflict")
-					}
-					return mismatch
-				})
-			}
 			for i := range results {
 				if results[i].MediaType == "" {
 					if preferredType != "" {
@@ -776,11 +749,7 @@ func (c *Client) searchAndFetchInLocales(
 				logger.Debug("no_results_for_lang", slog.String("lang", langParam), slog.String("endpoint", string(mediaType)))
 				continue
 			}
-			if mediaType == MediaTypeMovie && fileMatches != nil && !fileMatches.ambiguous {
-				fileMatches.observe(results)
-			}
-
-			bestForLang, err := c.rankResults(searchCtx, results, query, targetYear, preferredType, requireExact)
+			bestForLang, err := c.rankResults(searchCtx, results, query, targetYear, preferredType)
 			if canceled := searchCancellation(ctx, err); canceled != nil {
 				return nil, canceled
 			}
@@ -870,7 +839,6 @@ func (c *Client) rankResults(
 	query string,
 	targetYear int,
 	preferredType MediaType,
-	requireExact bool,
 ) (*scoredResult, error) {
 	normQuery := normalizeForCompare(query)
 
@@ -887,7 +855,7 @@ func (c *Client) rankResults(
 			continue
 		}
 
-		scored, err := c.scoreResult(ctx, res, i, normQuery, targetYear, preferredType, requireExact)
+		scored, err := c.scoreResult(ctx, res, i, normQuery, targetYear, preferredType)
 		if canceled := searchCancellation(ctx, err); canceled != nil {
 			return nil, canceled
 		}
@@ -946,15 +914,6 @@ func (c *Client) rankResults(
 		}
 		return ranked[i].result.ID < ranked[j].result.ID
 	})
-	if requireExact {
-		for _, candidate := range ranked {
-			if candidate.result.ID != best.result.ID && (targetYear <= 0 || abs(candidate.year-targetYear) == abs(best.year-targetYear)) {
-				utils.LoggerWithTrace(ctx).Debug("best_candidate_rejected", "tmdb_id", best.result.ID,
-					"media_type", best.result.MediaType, "score", best.score, "threshold", threshold, "reason_code", "ambiguous_exact_year")
-				return nil, firstErr
-			}
-		}
-	}
 	for _, candidate := range ranked {
 		if candidate.result.ID == best.result.ID {
 			continue
@@ -992,7 +951,6 @@ func (c *Client) scoreResult(
 	normQuery string,
 	targetYear int,
 	preferredType MediaType,
-	requireExact bool,
 ) (scoredResult, error) {
 	score := 0
 	yearScore := 0
@@ -1007,17 +965,13 @@ func (c *Client) scoreResult(
 	if len(dateStr) >= 4 {
 		resYear, _ = strconv.Atoi(dateStr[:4])
 	}
-	if requireExact && !compatibleExactSearchYear(resYear, targetYear) {
-		logger.Debug("candidate_hard_rejected", "candidate_year", resYear, "reason_code", "candidate_year_conflict")
-		return scoredResult{result: res, score: -1000, year: resYear}, nil
-	}
 
 	// --- Нормалізовані назви ---
 	resTitle := normalizeForCompare(coalesce(res.Title, res.Name))
 	resOrig := normalizeForCompare(coalesce(res.OriginalTitle, res.OriginalName))
 
 	// 💎 ДІАМАНТОВИЙ БОНУС (Оригінальна назва + Точний рік)
-	if targetYear > 0 && resYear == targetYear && resOrig == normQuery {
+	if targetYear > 0 && resYear == targetYear && resOrig != "" && resOrig == normQuery {
 		diamondBonus = 300
 		score += diamondBonus
 		logger.Info("diamond_match",
@@ -1028,9 +982,6 @@ func (c *Client) scoreResult(
 
 	// --- Збіг назви: точний → contains → fuzzy ---
 	titleScore := matchScore(normQuery, resTitle, resOrig)
-	if requireExact && titleScore != ScoreExactMatch {
-		titleScore = 0
-	}
 
 	// --- ПЕРЕВІРКА АЛІАСІВ (ПУНКТ 1) ---
 	// Якщо базовий збіг низький, але це топовий результат TMDB — перевіряємо аліаси
@@ -1052,11 +1003,8 @@ func (c *Client) scoreResult(
 			for _, alt := range alts {
 				altNorm := normalizeForCompare(alt)
 				altScore := fuzzyMatchScoreJW(normQuery, altNorm)
-				if requireExact {
-					if altNorm != normQuery {
-						continue
-					}
-					altScore = ScoreExactMatch
+				if altNorm != "" && altNorm == normQuery {
+					altScore = 150
 				}
 				if altScore > titleScore {
 					titleScore = altScore
@@ -1064,13 +1012,6 @@ func (c *Client) scoreResult(
 					if altScore >= 150 { // Ідеальний збіг в аліасах
 						break
 					}
-				}
-			}
-			if requireExact && titleScore == 0 {
-				matchedAlias, err = c.findExactTranslatedTitle(ctx, mediaType, res.ID, normQuery)
-				aliasErr = cmp.Or(aliasErr, err)
-				if matchedAlias != "" {
-					titleScore = ScoreExactMatch
 				}
 			}
 		}
@@ -1159,15 +1100,14 @@ func (c *Client) scoreResult(
 	return scoredResult{result: res, score: score, identityScore: identityScore, year: resYear, matchedAlias: matchedAlias}, aliasErr
 }
 
-func compatibleExactSearchYear(found, target int) bool {
-	return target <= 0 || (found > 0 && abs(found-target) <= 1)
-}
-
 // matchScore повертає бал за збіг запиту з назвами результату.
 // Ієрархія: точний збіг > contains > fuzzy > 0
 func matchScore(normQuery, resTitle, resOrig string) int {
+	if normQuery == "" {
+		return 0
+	}
 	// Точний збіг
-	if resTitle == normQuery || resOrig == normQuery {
+	if resTitle == normQuery || resOrig != "" && resOrig == normQuery {
 		return ScoreExactMatch
 	}
 
@@ -1177,10 +1117,10 @@ func matchScore(normQuery, resTitle, resOrig string) int {
 	}
 
 	// Contains (запит є підрядком назви або навпаки)
-	if strings.Contains(resTitle, normQuery) || strings.Contains(resOrig, normQuery) {
+	if containsTitleTokens(resTitle, normQuery) || containsTitleTokens(resOrig, normQuery) {
 		return ScoreContainsMatch
 	}
-	if strings.Contains(normQuery, resTitle) && len([]rune(resTitle)) > 3 {
+	if containsTitleTokens(normQuery, resTitle) && len([]rune(resTitle)) > 3 {
 		return ScoreContainsMatch / 2
 	}
 
@@ -1197,16 +1137,22 @@ func TitleSimilarity(a, b string) float64 {
 	if a == "" || b == "" {
 		return 0
 	}
-	return smetrics.JaroWinkler(a, b, 0.7, 4)
+	if a == b {
+		return 1
+	}
+	if significantRunes(a) < 4 || significantRunes(b) < 4 {
+		return 0
+	}
+	return runeJaroWinkler(a, b)
 }
 
 // fuzzyMatchScoreJW використовує Jaro-Winkler для порівняння рядків.
 func fuzzyMatchScoreJW(a, b string) int {
-	if a == "" || b == "" {
+	if significantRunes(a) < 4 || significantRunes(b) < 4 {
 		return 0
 	}
 
-	score := smetrics.JaroWinkler(a, b, 0.7, 4)
+	score := runeJaroWinkler(a, b)
 
 	if score > 0.95 {
 		return 150
@@ -1265,7 +1211,7 @@ func trimTechnicalReleaseTail(filename string) string {
 		return filename
 	}
 	if marker := reQuality.FindStringIndex(s[year[1]:]); marker != nil {
-		if reSeason.MatchString(s[year[1]+marker[0]:]) {
+		if len(metadataTokenIndices(s[year[1]+marker[0]:], reSeason)) > 0 {
 			return filename
 		}
 		// Provider tags between the release year and quality marker are metadata.
@@ -1351,29 +1297,6 @@ func generateTitleCandidates(ptnTitle, filename string) []string {
 	add(soft)
 
 	return candidates
-}
-
-// normalizeForCompare приводить рядок до нижнього регістру,
-// замінює пунктуацію/пробіли на один пробіл
-func normalizeForCompare(s string) string {
-	s = strings.ToLower(s)
-	var b strings.Builder
-	b.Grow(len(s))
-	prevSpace := false
-	for _, r := range s {
-		isAlphaNum := (r >= 'a' && r <= 'z') ||
-			(r >= '0' && r <= '9') ||
-			unicode.Is(unicode.Cyrillic, r)
-
-		if isAlphaNum {
-			b.WriteRune(r)
-			prevSpace = false
-		} else if !prevSpace {
-			b.WriteRune(' ')
-			prevSpace = true
-		}
-	}
-	return strings.TrimSpace(b.String())
 }
 
 // coalesce повертає перший непорожній рядок

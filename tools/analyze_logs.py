@@ -31,6 +31,9 @@ FILE_EVENTS = (
     "recognition_saved", "recognition_completed", "manual_correction_completed", "api_request_completed",
     "ai_batch_started", "ai_batch_member", "ai_batch_completed", "ai_fallback", "year_mismatch_blocking",
     "gemini_merge_post_verify_rejected", "gemini_merge_tmdb_accepted", "ai_semantic_retry_filename_unverified",
+    "recognition_candidate_evaluated", "recognition_candidate_selected", "recognition_candidate_budget",
+    "recognition_candidate_unverified", "recognition_details_verified", "recognition_root_reused",
+    "recognition_policy_unresolved", "recognition_credits_unavailable",
 )
 TIMELINE_FIELDS = (
     "msg", "time", "trace_id", "search_attempt_id", "recognition_id", "batch_id", "api_request_id",
@@ -40,6 +43,9 @@ TIMELINE_FIELDS = (
     "score", "threshold", "identity_score", "titleScore", "yearScore", "langScore", "popBonus",
     "diamond_bonus", "type_score", "reason_code", "needs_review", "review_reason", "persistence",
     "reason", "finalScore", "recognition_phase", "member_recognition_id", "operation_id",
+    "title_evidence", "title_class", "year_role", "movie_year_class", "runtime", "flpr",
+    "production_countries", "country_priority", "strict_type", "append_to_response",
+    "limit", "used", "reserved", "next_class", "alias_state", "translation_state",
 )
 HASH = re.compile(r"[a-f0-9]{64}")
 
@@ -139,6 +145,8 @@ class Scan:
     searches: set = field(default_factory=set)
     searches_with_http: set = field(default_factory=set)
     http: Counter = field(default_factory=Counter)
+    tmdb_combined: Counter = field(default_factory=Counter)
+    tmdb_appended: Counter = field(default_factory=Counter)
     retries: Counter = field(default_factory=Counter)
     http_outcomes: Counter = field(default_factory=Counter)
     unit_http: dict = field(default_factory=lambda: defaultdict(Counter))
@@ -222,6 +230,11 @@ class Scan:
             self.searches_with_http.add(key(event, "search_attempt_id"))
         name = provider + "." + category
         self.http[name] += 1
+        if name == "tmdb.details":
+            resources = key(event, "append_to_response")
+            if resources:
+                self.tmdb_combined[resources] += 1
+                self.tmdb_appended.update(set(resources.split(",")))
         self.http_outcomes[name + "." + (key(event, "outcome") or "unknown")] += 1
         if event.get("retry") is True:
             self.retries[name] += 1
@@ -391,6 +404,8 @@ class Scan:
             }),
             "tmdb_logical_searches": None if legacy else len(self.searches),
             "http": None if legacy else dict(self.http), "http_outcomes": dict(self.http_outcomes),
+            "tmdb_combined_details": dict(self.tmdb_combined) or None,
+            "tmdb_appended_resources": dict(self.tmdb_appended) or None,
             "http_retries": dict(self.retries), "ai_requests": ai, "ai_batches": dict(batch_groups),
             "ai_provider_fallbacks": dict(self.fallback),
             "legacy_counters": {name: self.end.get(name) for name in LEGACY_HTTP} if legacy else {},

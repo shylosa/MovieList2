@@ -74,8 +74,8 @@ func r2CheckCalls(t *testing.T, got, want []string) {
 func TestR2FolderAfterIndependentMiss(t *testing.T) {
 	const movie = "/search/movie?language=en-US&query=Signal"
 	const tv = "/search/tv?language=en-US&query=Signal"
-	const folder = "/search/movie?language=en-US&query=Beacon&year=2024"
-	const details = "/movie/42?append_to_response=credits&language=uk-UA"
+	const folder = "/search/movie?language=en-US&query=Beacon"
+	const details = "/movie/42?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
 	for _, order := range []string{"root_first", "nested_first"} {
 		t.Run(order, func(t *testing.T) {
 			c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
@@ -83,7 +83,8 @@ func TestR2FolderAfterIndependentMiss(t *testing.T) {
 					return r2Response(200, strings.ReplaceAll(r2Movie, "Signal", "Beacon"))
 				}
 				if req.URL.Path == "/3/movie/42" {
-					return r2Response(200, strings.ReplaceAll(fixtureMovieDetails, "Signal", "Beacon"))
+					root := strings.ReplaceAll(fixtureMovieDetails, "Signal", "Beacon")
+					return r2Response(200, strings.TrimSuffix(root, "}")+`,"alternative_titles":{"titles":[]},"translations":{"translations":[]}}`)
 				}
 				return r2Response(200, r2Empty)
 			})
@@ -100,8 +101,7 @@ func TestR2FolderAfterIndependentMiss(t *testing.T) {
 				want := r2Identity{}
 				wantCalls := []string{movie + "&year=2024", movie, tv}
 				if filepath.Dir(path) != "." {
-					want = r2Identity{MediaTypeMovie, 42}
-					wantCalls = append(wantCalls, folder, details)
+					wantCalls = []string{movie + "&year=2024", movie, folder, details, tv}
 				}
 				got, err := c.FetchFromParsed(context.Background(), parsed, filepath.Join(root, path))
 				r2Check(t, path, got, err, want, (*calls)[start:])
@@ -120,8 +120,8 @@ func TestR2PositiveFileContext(t *testing.T) {
 					return r2Response(200, r2Movie)
 				case "/3/search/tv":
 					return r2Response(200, `{"results":[{"id":73,"name":"Signa","original_name":"Outpost","original_language":"ru","popularity":50,"first_air_date":"2024-01-01"}]}`)
-				case "/3/tv/73/alternative_titles":
-					return r2Response(200, `{"results":[]}`)
+				case "/3/tv/73/credits":
+					return r2Response(200, `{"id":73,"cast":[]}`)
 				case "/3/movie/42":
 					body := fixtureMovieDetails
 					if name == "year_guard" {
@@ -158,11 +158,12 @@ func TestR2PositiveFileContext(t *testing.T) {
 				switch {
 				case name == "year_guard":
 					want = r2Identity{}
+					wantCalls = append(wantCalls, "/search/movie?language=en-US&query=Signal", "/search/movie?language=en-US&query="+parsed.ParentDir)
 				case name == "different_context" && i == 1:
 					// Identical parser hints are resolved by the existing filename series rule.
 					want = r2Identity{MediaTypeTV, 73}
-					year, searchTitle, poster, review = "2022", "Signa", "73_______2_Signal_mkv.jpg", "low_verification_score"
-					wantCalls = []string{"/search/tv?first_air_date_year=2024&language=en-US&query=Signal", "/tv/73/alternative_titles?", "/tv/73?append_to_response=credits&language=uk-UA", "/t/p/w500/tv.jpg?"}
+					year, searchTitle, poster, review = "2022", "Signa", "73_______2_Signal_mkv.jpg", ""
+					wantCalls = []string{"/search/tv?language=en-US&query=Signal", "/tv/73?append_to_response=alternative_titles%2Ctranslations&language=uk-UA", "/tv/73/credits?language=uk-UA", "/t/p/w500/tv.jpg?"}
 				default:
 					wantCalls = append(wantCalls, "/t/p/w500/movie.jpg?")
 				}
@@ -218,6 +219,9 @@ func TestR2IndependentSearchAfterMissOrError(t *testing.T) {
 					if req.URL.Path == "/3/movie/42" {
 						return r2Response(200, fixtureMovieDetails)
 					}
+					if req.URL.Path == "/3/movie/9" {
+						return r2Response(200, `{"id":9,"title":"Signal","release_date":"1999-01-01"}`)
+					}
 					if !warm {
 						if req.URL.Path == "/3/search/movie" {
 							return r2Response(tc.status, tc.body)
@@ -227,12 +231,15 @@ func TestR2IndependentSearchAfterMissOrError(t *testing.T) {
 					return r2Response(200, r2Movie)
 				})
 				var wantCalls []string
-				for _, search := range []string{dated, undated} {
-					for range tc.attempts {
-						wantCalls = append(wantCalls, search)
-					}
+				for range tc.attempts {
+					wantCalls = append(wantCalls, dated)
 				}
-				wantCalls = append(wantCalls, "/search/tv?language=en-US&query=Signal")
+				switch tc.name {
+				case "empty":
+					wantCalls = append(wantCalls, undated, "/search/tv?language=en-US&query=Signal")
+				case "rejected":
+					wantCalls = append(wantCalls, undated, "/movie/9?append_to_response=credits&language=uk-UA")
+				}
 				var firstIdentity r2Identity
 				secondCalls := []string{dated, details}
 				if tc.name == "success" {
@@ -291,7 +298,7 @@ func TestR2LocalAttemptOrder(t *testing.T) {
 func TestR2IMDbPrecedenceAndMissFallback(t *testing.T) {
 	const dated = "/search/movie?language=en-US&query=Signal&year=2024"
 	const movieDetails = "/movie/42?append_to_response=credits&language=uk-UA"
-	const tvDetails = "/tv/73?append_to_response=credits&language=uk-UA"
+	const tvDetails = "/tv/73?language=uk-UA"
 	c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/3/search/movie":
@@ -302,6 +309,8 @@ func TestR2IMDbPrecedenceAndMissFallback(t *testing.T) {
 			return r2Response(200, `{"tv_results":[{"id":73}]}`)
 		case "/3/find/tt7654321":
 			return r2Response(200, `{"movie_results":[],"tv_results":[]}`)
+		case "/3/tv/73/credits":
+			return r2Response(200, `{"id":73,"cast":[]}`)
 		case "/3/tv/73":
 			return r2Response(200, r2TVDetails)
 		default:
@@ -315,7 +324,7 @@ func TestR2IMDbPrecedenceAndMissFallback(t *testing.T) {
 		wire           []string
 	}{
 		{"Signal.mkv", "", r2Identity{MediaTypeMovie, 42}, []string{dated, movieDetails}},
-		{"Signal.tt1234567.mkv", "tt1234567", r2Identity{MediaTypeTV, 73}, []string{"/find/tt1234567?external_source=imdb_id&language=uk-UA", tvDetails}},
+		{"Signal.tt1234567.mkv", "tt1234567", r2Identity{MediaTypeTV, 73}, []string{"/find/tt1234567?external_source=imdb_id&language=uk-UA", tvDetails, "/tv/73/credits?language=uk-UA"}},
 		// R7: після miss fallback на пошук йде свіжий details HTTP, а не кеш першої identity.
 		{"Signal.tt7654321.mkv", "tt7654321", r2Identity{MediaTypeMovie, 42}, []string{"/find/tt7654321?external_source=imdb_id&language=uk-UA", dated, movieDetails}},
 	} {

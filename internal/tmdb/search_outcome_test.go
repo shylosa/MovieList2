@@ -20,33 +20,33 @@ func TestR4AutomaticOutcome(t *testing.T) {
 		search, details, find, alt int
 	}{
 		{"empty", "NO_MATCH", 3, 0, 0, 0},
-		{"wrong_year", "NO_MATCH", 1, 1, 0, 0},
-		{"weak_title", "NO_MATCH", 3, 0, 0, 2},
-		{"outage", "TMDB_ERROR", 9, 0, 0, 0},
-		{"partial_outage", "TMDB_ERROR", 5, 0, 0, 0},
-		{"partial_success", "movie:42", 4, 1, 0, 0},
-		{"network", "TMDB_ERROR", 5, 0, 0, 0},
-		{"malformed", "TMDB_ERROR", 5, 0, 0, 0},
-		{"partial_json", "TMDB_ERROR", 5, 0, 0, 0},
-		{"missing_results", "TMDB_ERROR", 5, 0, 0, 0},
-		{"search_movie_404", "TMDB_ERROR", 3, 0, 0, 0},
+		{"wrong_year", "NO_MATCH", 2, 1, 0, 0},
+		{"weak_title", "NO_MATCH", 3, 1, 0, 0},
+		{"outage", "TMDB_ERROR", 3, 0, 0, 0},
+		{"partial_outage", "TMDB_ERROR", 3, 0, 0, 0},
+		{"partial_success", "TMDB_ERROR", 3, 0, 0, 0},
+		{"network", "TMDB_ERROR", 3, 0, 0, 0},
+		{"malformed", "TMDB_ERROR", 3, 0, 0, 0},
+		{"partial_json", "TMDB_ERROR", 3, 0, 0, 0},
+		{"missing_results", "TMDB_ERROR", 3, 0, 0, 0},
+		{"search_movie_404", "TMDB_ERROR", 1, 0, 0, 0},
 		{"search_tv_404", "TMDB_ERROR", 3, 0, 0, 0},
-		{"movie_details_404", "TMDB_ERROR", 3, 3, 0, 0},
-		{"tv_details_404", "TMDB_ERROR", 3, 3, 0, 0},
-		{"details_mismatch", "TMDB_ERROR", 3, 1, 0, 0},
-		{"details_recovery", "tv:73", 3, 2, 0, 0},
-		{"alias_failure", "TMDB_ERROR", 3, 0, 0, 1},
-		{"alias_invalid", "TMDB_ERROR", 3, 0, 0, 3},
+		{"movie_details_404", "TMDB_ERROR", 1, 1, 0, 0},
+		{"tv_details_404", "TMDB_ERROR", 3, 1, 0, 0},
+		{"details_mismatch", "TMDB_ERROR", 1, 1, 0, 0},
+		{"details_recovery", "TMDB_ERROR", 1, 1, 0, 0},
+		{"alias_failure", "TMDB_ERROR", 2, 1, 0, 1},
+		{"alias_invalid", "TMDB_ERROR", 2, 1, 0, 1},
 		{"imdb_found", "tv:73", 0, 1, 1, 0},
 		{"imdb_empty", "NO_MATCH", 3, 0, 1, 0},
-		{"imdb_404", "TMDB_ERROR", 3, 0, 1, 0},
-		{"imdb_outage", "TMDB_ERROR", 3, 0, 3, 0},
+		{"imdb_404", "TMDB_ERROR", 0, 0, 1, 0},
+		{"imdb_outage", "TMDB_ERROR", 0, 0, 3, 0},
 		{"imdb_title_recovery", "movie:42", 1, 1, 1, 0},
-		{"language_recovery", "movie:42", 4, 1, 0, 0},
-		{"language_error_year_rejected", "TMDB_ERROR", 7, 1, 0, 0},
-		{"language_details_recovery", "movie:43", 2, 2, 0, 0},
-		{"transliteration_recovery", "movie:42", 7, 1, 0, 0},
-		{"folder_transliteration_recovery", "movie:42", 8, 1, 0, 0},
+		{"language_recovery", "TMDB_ERROR", 3, 0, 0, 0},
+		{"language_error_year_rejected", "TMDB_ERROR", 3, 0, 0, 0},
+		{"language_details_recovery", "TMDB_ERROR", 1, 1, 0, 0},
+		{"no_reverse_transliteration", "NO_MATCH", 4, 0, 0, 0},
+		{"folder_transliteration_recovery", "TMDB_ERROR", 5, 0, 0, 0},
 		{"poster_error", "movie:42", 1, 1, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,7 +56,7 @@ func TestR4AutomaticOutcome(t *testing.T) {
 				if strings.HasPrefix(tc.name, "imdb_") {
 					parsed.IMDBID = "tt1234567"
 				}
-				if strings.HasPrefix(tc.name, "language_") || tc.name == "transliteration_recovery" {
+				if strings.HasPrefix(tc.name, "language_") || tc.name == "no_reverse_transliteration" {
 					parsed.CleanTitle, parsed.TitleLang = "Сигнал", TitleLangCyrillic
 				}
 				if tc.name == "folder_transliteration_recovery" {
@@ -75,7 +75,7 @@ func TestR4AutomaticOutcome(t *testing.T) {
 						switch tc.name {
 						case "imdb_found":
 							return r2Response(200, `{"movie_results":[],"tv_results":[{"id":73}]}`)
-						case "imdb_empty":
+						case "imdb_empty", "imdb_title_recovery":
 							return r2Response(200, `{"movie_results":[],"tv_results":[]}`)
 						case "imdb_outage":
 							return r2Response(500, "")
@@ -103,7 +103,7 @@ func TestR4AutomaticOutcome(t *testing.T) {
 							return r2Response(500, "")
 						case tc.name == "language_error_year_rejected" && dated && uk:
 							return r2Response(500, "")
-						case tc.name == "transliteration_recovery" && uk && dated, tc.name == "folder_transliteration_recovery" && q.Get("query") == "Сигнал" && uk:
+						case tc.name == "folder_transliteration_recovery" && q.Get("query") == "Сигнал" && uk:
 							return r2Response(500, "")
 						case (tc.name == "language_recovery" || tc.name == "language_error_year_rejected") && dated && q.Get("query") == "Сигнал", tc.name == "language_details_recovery" && movie && q.Get("query") == "Сигнал":
 							id := 42
@@ -111,7 +111,7 @@ func TestR4AutomaticOutcome(t *testing.T) {
 								id = 43
 							}
 							return r2Response(200, fmt.Sprintf(`{"results":[{"id":%d,"title":"Сигнал","original_title":"Сигнал","release_date":"2024-01-01"}]}`, id))
-						case (tc.name == "transliteration_recovery" || tc.name == "folder_transliteration_recovery") && strings.EqualFold(q.Get("query"), "Signal"):
+						case (tc.name == "no_reverse_transliteration" || tc.name == "folder_transliteration_recovery") && strings.EqualFold(q.Get("query"), "Signal"):
 							return r2Response(200, r2Movie)
 						case tc.name == "weak_title" && movie, (tc.name == "alias_failure" || tc.name == "alias_invalid") && dated:
 							return r2Response(200, `{"results":[{"id":42,"title":"ZZZ","release_date":"2024-01-01"}]}`)
@@ -133,11 +133,17 @@ func TestR4AutomaticOutcome(t *testing.T) {
 							return r2Response(200, strings.ReplaceAll(fixtureMovieDetails, `"id":42`, `"id":99`))
 						case "language_details_recovery":
 							return r2Response(200, strings.ReplaceAll(fixtureMovieDetails, `"id":42`, `"id":43`))
+						case "weak_title":
+							return r2Response(200, `{"id":42,"title":"ZZZ","release_date":"2024-01-01","alternative_titles":{"titles":[]},"translations":{"translations":[]}}`)
+						case "alias_failure", "alias_invalid":
+							return r2Response(200, `{"id":42,"title":"ZZZ","release_date":"2024-01-01","translations":{"translations":[]}}`)
 						case "poster_error":
 							return r2Response(200, strings.TrimSuffix(fixtureMovieDetails, "}")+`,"poster_path":"/fixture.jpg"}`)
 						default:
 							return r2Response(200, fixtureMovieDetails)
 						}
+					case "/3/tv/73/credits":
+						return r2Response(200, `{"id":73,"cast":[]}`)
 					case "/3/tv/73":
 						if tc.name == "tv_details_404" {
 							return r2Response(404, "")

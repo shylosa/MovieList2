@@ -1,0 +1,496 @@
+package tmdb
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode"
+
+	"movielist-app/internal/utils"
+)
+
+const recognitionCandidateLimit = 3
+
+type recognitionID struct {
+	kind MediaType
+	id   int
+}
+
+type searchKey struct {
+	kind          MediaType
+	query, locale string
+	year          int
+}
+
+type titleQuery struct {
+	title  string
+	source string
+}
+
+type titleEvidence struct {
+	class         int
+	score         float64
+	title, source string
+	transformed   bool
+}
+
+const (
+	titleNone = iota
+	titleFuzzy
+	titlePartial
+	titleNear
+	titleStrong
+	titleExact
+	titleIMDb
+)
+
+var titleClasses = [...]string{"none", "fuzzy", "partial", "near", "strong", "exact", "imdb"}
+
+type recognitionCandidate struct {
+	key              recognitionID
+	ctx              context.Context
+	display          string
+	observed         []observedTitle
+	direct, proof    titleEvidence
+	searchYear, year int
+	eligible         bool
+	cyrillicPage     int
+
+	movie                 *tmdbMovieDetails
+	tv                    *tmdbTVDetails
+	date                  string
+	runtime, country      int
+	aliases, translations titleSection
+	appendResources       string
+}
+
+type observedTitle struct {
+	title, source string
+}
+
+func (p recognitionCandidate) verified() bool { return p.movie != nil || p.tv != nil }
+
+type fileRecognition struct {
+	client     *Client
+	ctx        context.Context
+	parsed     ParsedFile
+	filename   string
+	kind       MediaType
+	targetYear int
+	queries    []titleQuery
+	searched   map[searchKey]bool
+	ukSearches []searchKey
+	ukMatches  map[searchKey][]*recognitionCandidate
+	candidates map[recognitionID]*recognitionCandidate
+	order      []*recognitionCandidate
+	slots      int
+}
+
+type recognitionDecision struct {
+	winner             *recognitionCandidate
+	review, unresolved string
+}
+
+// RecognizeFromParsed distinguishes a terminal unresolved result from a clean
+// miss eligible for AI. All evidence belongs to this synchronous operation.
+func (c *Client) RecognizeFromParsed(ctx context.Context, parsed ParsedFile, filename string) (*MovieInfo, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	if parsed.ParentDir == "" {
+		parsed.ParentDir = filepath.Base(filepath.Dir(filename))
+	}
+	parsed.StrictTV = parsed.StrictTV || isSeasonFolder(parsed.ParentDir)
+	r := fileRecognition{
+		client: c, ctx: ctx, parsed: parsed, filename: filename,
+		kind: parsed.MediaType, searched: make(map[searchKey]bool),
+		candidates: make(map[recognitionID]*recognitionCandidate), ukMatches: make(map[searchKey][]*recognitionCandidate),
+	}
+	if r.kind != MediaTypeTV {
+		r.kind = MediaTypeMovie
+	}
+	if parsed.StrictTV {
+		r.kind = MediaTypeTV
+	}
+	yearRole := "unknown"
+	switch {
+	case parsed.Year <= 0:
+	case parsed.StrictTV:
+		yearRole = "episode_or_file"
+	case parsed.YearUncertain:
+		yearRole = "uncertain"
+	default:
+		r.targetYear = parsed.Year
+		yearRole = "release"
+	}
+	utils.LoggerWithTrace(ctx).Info("filename_parsed", "filename", filename, "clean_title", parsed.CleanTitle,
+		"year", parsed.Year, "year_role", yearRole, "media_type", r.kind, "strict_type", parsed.StrictTV, "imdb_id", parsed.IMDBID)
+	decision, err := r.recognize()
+	if canceled := searchCancellation(ctx, err); canceled != nil {
+		return nil, "", canceled
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if decision.winner == nil {
+		if decision.unresolved != "" {
+			utils.LoggerWithTrace(ctx).Info("recognition_policy_unresolved", "reason_code", decision.unresolved)
+		}
+		return nil, decision.unresolved, nil
+	}
+	info, err := r.catalog(decision)
+	return info, "", err
+}
+
+func (r *fileRecognition) recognize() (recognitionDecision, error) {
+	if r.parsed.IMDBID != "" {
+		winner, err := r.findIMDb()
+		if err != nil {
+			return recognitionDecision{}, err
+		}
+		if winner != nil {
+			if err := r.verify(winner, ""); err != nil {
+				return recognitionDecision{}, err
+			}
+			winner.proof = titleEvidence{class: titleIMDb, score: 1, source: "imdb"}
+			if winner.country == countryBlocked {
+				r.logDecision(winner, AutomaticCountryRejection)
+				return recognitionDecision{unresolved: AutomaticCountryRejection}, nil
+			}
+			return recognitionDecision{winner: winner, review: recognitionReview(winner, 0, false)}, nil
+		}
+	}
+
+	base := cleanReleaseTitle(r.parsed.CleanTitle, filepath.Base(r.filename))
+	parent, parentYear := r.parentTitle()
+	useParent := r.parsed.UseParentTitle && parent != ""
+	query := correctMixedQuery(base)
+	source := "basename"
+	if query != base {
+		source = "homoglyph"
+	}
+	var decision recognitionDecision
+	if normalizeForCompare(base) != "" {
+		r.addQuery(titleQuery{base, "basename"})
+		if !useParent {
+			if err := r.search(r.kind, titleQuery{query, source}, r.targetYear); err != nil {
+				return decision, err
+			}
+			filtered := r.kind == MediaTypeMovie && r.targetYear > 0
+			if err := r.verifyCandidates(titleExact, recognitionCandidateLimit, filtered); err != nil {
+				return decision, err
+			}
+			// An exact alias can settle a filtered Cyrillic search immediately.
+			// Leave a slot available for a stronger ID on the unfiltered page.
+			if filtered && utils.HasCyrillic(query) && !hasLatin(query) && r.slots == 0 {
+				if err := r.verifyCandidates(titleNone, recognitionCandidateLimit-1, false); err != nil {
+					return decision, err
+				}
+			}
+			decision = r.choose()
+			if filtered && (decision.winner == nil || decision.review != "" || decision.winner.year != r.targetYear) {
+				if err := r.search(r.kind, titleQuery{query, source}, 0); err != nil {
+					return decision, err
+				}
+				if err := r.verifyCandidates(titleExact, recognitionCandidateLimit, false); err != nil {
+					return decision, err
+				}
+				decision = r.choose()
+			}
+			if decision.winner != nil || decision.unresolved != "" {
+				return decision, nil
+			}
+			if hasLatin(query) && !utils.HasCyrillic(query) {
+				variants, _, _ := transliterationVariantsForFile(r.parsed, r.filename)
+				if len(variants) > 0 {
+					if soft := softSignTransliteration(base); soft != "" && soft != variants[0] {
+						variants = []string{variants[0], soft}
+					}
+				}
+				for _, variant := range variants {
+					if err := r.search(r.kind, titleQuery{variant, "transliteration"}, 0); err != nil {
+						return decision, err
+					}
+					if err := r.verifyCandidates(titleExact, recognitionCandidateLimit, false); err != nil {
+						return decision, err
+					}
+					decision = r.choose()
+					if decision.winner != nil || decision.unresolved != "" {
+						return decision, nil
+					}
+				}
+			}
+		}
+	}
+
+	if parent != "" {
+		folderSource := "folder_context"
+		if normalizeForCompare(base) == "" || useParent {
+			folderSource = "folder"
+		}
+		if r.targetYear == 0 && r.parsed.Year == 0 && r.kind == MediaTypeMovie && folderSource == "folder" {
+			r.targetYear = parentYear
+		}
+		if err := r.search(r.kind, titleQuery{parent, folderSource}, 0); err != nil {
+			return decision, err
+		}
+		if err := r.verifyCandidates(titleExact, recognitionCandidateLimit, false); err != nil {
+			return decision, err
+		}
+		decision = r.choose()
+		if decision.winner != nil || decision.unresolved != "" {
+			return decision, nil
+		}
+	}
+
+	// Leave one slot for a new exact ID from the last eligible search. Weak
+	// IDs never consume the entire budget before these reserves can run.
+	limit := recognitionCandidateLimit
+	if len(r.ukSearches) > 0 || (!r.parsed.StrictTV && normalizeForCompare(base) != "") {
+		limit--
+	}
+	if err := r.verifyCandidates(titleNone, limit, false); err != nil {
+		return decision, err
+	}
+	decision = r.choose()
+	if decision.unresolved != "" || (decision.winner != nil && decision.winner.proof.class >= titleExact) {
+		return decision, nil
+	}
+
+	if !r.parsed.StrictTV && normalizeForCompare(base) != "" && !r.hasVerifiedExact(r.kind) {
+		other := MediaTypeTV
+		if r.kind == MediaTypeTV {
+			other = MediaTypeMovie
+		}
+		if err := r.search(other, titleQuery{query, source}, 0); err != nil {
+			return decision, err
+		}
+		// Verify an exact contender before any weaker result of the other type.
+		if err := r.verifyCandidates(titleExact, recognitionCandidateLimit, false); err != nil {
+			return decision, err
+		}
+		decision = r.choose()
+		if decision.unresolved != "" || (decision.winner != nil && decision.winner.proof.class >= titleExact) {
+			return decision, nil
+		}
+	}
+
+	if key, ok := r.localeFallback(); ok && (decision.winner == nil || decision.winner.proof.class < titleExact) {
+		key.locale = "ru-RU"
+		key.year = 0
+		if err := r.readSearch(key); err != nil {
+			return decision, err
+		}
+	}
+	if err := r.verifyCandidates(titleNone, recognitionCandidateLimit, false); err != nil {
+		return decision, err
+	}
+	decision = r.choose()
+	if decision.winner == nil && len(r.queries) == 0 {
+		decision.unresolved = "no_usable_title"
+	}
+	return decision, nil
+}
+
+func (r *fileRecognition) addQuery(query titleQuery) {
+	if !slices.Contains(r.queries, query) {
+		r.queries = append(r.queries, query)
+	}
+}
+
+func (r *fileRecognition) search(kind MediaType, query titleQuery, year int) error {
+	if kind == MediaTypeTV {
+		year = 0
+	}
+	locale := "en-US"
+	if utils.HasCyrillic(query.title) && !hasLatin(query.title) {
+		locale = "uk-UA"
+	}
+	r.addQuery(query)
+	return r.readSearch(searchKey{kind, query.title, locale, year})
+}
+
+func (r *fileRecognition) readSearch(key searchKey) error {
+	if r.searched[key] {
+		return r.ctx.Err()
+	}
+	r.searched[key] = true
+	searchCtx := newTypedSearch(r.ctx, key.kind, key.query, key.locale, key.year, r.targetYear)
+	results, err := r.client.searchTypedAutomatic(searchCtx, key.kind, key.query, key.locale, key.year)
+	if err != nil {
+		return err
+	}
+	utils.LoggerWithTrace(searchCtx).Debug("recognition_search_page", "count", len(results), "language", key.locale)
+	if key.locale == "uk-UA" {
+		r.ukSearches = append(r.ukSearches, key)
+	}
+	eligible := 0
+	for _, row := range results {
+		titles, date := row.titleFields(key.kind)
+		if row.ID <= 0 || (row.MediaType != "" && MediaType(row.MediaType) != key.kind) ||
+			(normalizeForCompare(titles[0]) == "" && normalizeForCompare(titles[1]) == "") {
+			continue
+		}
+		id := recognitionID{key.kind, row.ID}
+		cand := r.candidates[id]
+		if cand == nil {
+			cand = &recognitionCandidate{key: id, ctx: searchCtx, display: coalesce(titles[0], titles[1])}
+			r.candidates[id] = cand
+			r.order = append(r.order, cand)
+		}
+		year := mustAtoi(extractYearFromDate(date))
+		if cand.searchYear == 0 || (year > 0 && abs(year-r.targetYear) < abs(cand.searchYear-r.targetYear)) {
+			cand.searchYear = year
+		}
+		for i, value := range titles {
+			source := []string{"search_display", "search_original"}[i]
+			title := observedTitle{value, source}
+			if value != "" && !slices.Contains(cand.observed, title) {
+				cand.observed = append(cand.observed, title)
+			}
+		}
+		cand.direct = r.prove(cand, cand.observed, false)
+		plausibleYear := key.kind == MediaTypeTV || r.targetYear == 0 || year == 0 || abs(year-r.targetYear) <= 2
+		if plausibleYear {
+			eligible++
+		}
+		cand.eligible = cand.eligible || cand.direct.class == titleExact ||
+			(plausibleYear && (eligible <= 3 || cand.direct.class > titleNone))
+		if key.locale == "uk-UA" {
+			r.ukMatches[key] = append(r.ukMatches[key], cand)
+			if plausibleYear && eligible <= 3 {
+				cand.cyrillicPage = len(r.ukSearches)
+			}
+		}
+	}
+	return r.ctx.Err()
+}
+
+func (row tmdbSearchResult) titleFields(kind MediaType) ([2]string, string) {
+	if kind == MediaTypeTV {
+		if row.Title != "" || row.OriginalTitle != "" {
+			return [2]string{}, ""
+		}
+		return [2]string{row.Name, row.OriginalName}, row.FirstAirDate
+	}
+	if row.Name != "" || row.OriginalName != "" {
+		return [2]string{}, ""
+	}
+	return [2]string{row.Title, row.OriginalTitle}, row.ReleaseDate
+}
+
+func (r *fileRecognition) parentTitle() (string, int) {
+	parent := r.parsed.ParentDir
+	if parent == "" || parent == "." || genericParentDirs[strings.ToLower(parent)] ||
+		isScanRootParent(r.filename, r.client.mediaRootForFile(r.filename)) {
+		return "", 0
+	}
+	p := ParseFilename(parent)
+	title := cleanReleaseTitle(p.CleanTitle, parent)
+	if normalizeForCompare(title) == "" || reOnlyDigits.MatchString(title) || genericParentDirs[strings.ToLower(title)] ||
+		normalizeForCompare(title) == normalizeForCompare(r.parsed.CleanTitle) {
+		return "", 0
+	}
+	if p.YearUncertain {
+		p.Year = 0
+	}
+	return title, p.Year
+}
+
+func (r *fileRecognition) localeFallback() (searchKey, bool) {
+	var best searchKey
+	bestClass := -1
+	for _, key := range r.ukSearches {
+		class := 0
+		for _, candidate := range r.ukMatches[key] {
+			if !candidate.eligible || candidate.country == countryBlocked {
+				continue
+			}
+			class = max(class, 1)
+			for _, name := range candidate.observed {
+				class = max(class, 1+matchTitle(key.query, name.title).class)
+			}
+		}
+		if class > bestClass {
+			best, bestClass = key, class
+		}
+	}
+	return best, bestClass >= 0
+}
+
+func (r *fileRecognition) hasVerifiedExact(kind MediaType) bool {
+	return slices.ContainsFunc(r.order, func(p *recognitionCandidate) bool {
+		return p.key.kind == kind && p.proof.class == titleExact
+	})
+}
+
+func (r *fileRecognition) findIMDb() (*recognitionCandidate, error) {
+	url := fmt.Sprintf("%s/find/%s?api_key=%s&external_source=imdb_id&language=uk-UA", baseURL, r.parsed.IMDBID, r.client.apiKey)
+	var found imdbFindResponse
+	if err := r.client.doRequestWithRetry(r.ctx, url, &found); err != nil {
+		return nil, err
+	}
+	ids := make(map[recognitionID]bool)
+	for kind, list := range map[MediaType][]tmdbSearchResult{MediaTypeMovie: found.MovieResults, MediaTypeTV: found.TvResults} {
+		if r.parsed.StrictTV && kind != MediaTypeTV {
+			continue
+		}
+		for _, row := range list {
+			if row.ID > 0 && (row.MediaType == "" || MediaType(row.MediaType) == kind) {
+				ids[recognitionID{kind, row.ID}] = true
+			}
+		}
+	}
+	if len(ids) == 1 {
+		for id := range ids {
+			return &recognitionCandidate{key: id, ctx: r.ctx}, nil
+		}
+	}
+	return nil, nil
+}
+
+func hasLatin(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Latin, r) })
+}
+
+func correctMixedQuery(s string) string {
+	words := strings.Fields(s)
+	for i, word := range words {
+		words[i] = correctMixedWord(word)
+	}
+	return strings.Join(words, " ")
+}
+
+func correctMixedWord(word string) string {
+	// Only a mixed word with a clear dominant script is eligible.
+	var latin, cyrillic int
+	for _, r := range word {
+		switch {
+		case unicode.Is(unicode.Latin, r):
+			latin++
+		case unicode.Is(unicode.Cyrillic, r):
+			cyrillic++
+		}
+	}
+	if latin == 0 || cyrillic == 0 || latin == cyrillic {
+		return word
+	}
+	if cyrillic > latin {
+		if corrected := homoglyphToCyrillic.Replace(word); !hasLatin(corrected) {
+			return corrected
+		}
+	} else if corrected := homoglyphToLatin.Replace(word); !utils.HasCyrillic(corrected) {
+		return corrected
+	}
+	return word
+}
+
+func (r *fileRecognition) logDecision(p *recognitionCandidate, reason string) {
+	utils.LoggerWithTrace(p.ctx).Debug("recognition_candidate_evaluated",
+		slog.Int("tmdb_id", p.key.id), "media_type", p.key.kind, "title_evidence", p.proof.source,
+		"title_class", titleClasses[p.proof.class], "movie_year_class", r.movieYear(p), "runtime", p.runtime,
+		"flpr", runtimeClass(p.runtime), "country_priority", p.country, "reason_code", reason)
+}

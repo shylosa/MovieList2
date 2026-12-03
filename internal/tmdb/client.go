@@ -18,7 +18,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"movielist-app/internal/config"
 	"movielist-app/internal/utils"
@@ -240,115 +239,8 @@ func (c *Client) FetchFromFilename(ctx context.Context, filename string) (*Movie
 }
 
 func (c *Client) FetchFromParsed(ctx context.Context, parsed ParsedFile, filename string) (*MovieInfo, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	// 🟢 ДОДАНО: Очищуємо омогліфи одразу після парсингу
-	parsed.CleanTitle = resolveHomoglyphs(parsed.CleanTitle)
-
-	utils.LoggerWithTrace(ctx).Info("filename_parsed",
-		slog.String("filename", filename),
-		slog.String("clean_title", parsed.CleanTitle),
-		slog.Int("year", parsed.Year),
-		slog.String("media_type", string(parsed.MediaType)),
-		slog.String("imdb_id", parsed.IMDBID),
-	)
-
-	// IMDb ID має пріоритет над пошуком за назвою. Два однойменні твори
-	// можуть мати однаковий title/year/type, але різні IMDb identities.
-	var imdbErr error
-	if parsed.IMDBID != "" {
-		info, err := c.tryFindByIMDB(ctx, parsed.IMDBID, filename)
-		if canceled := searchCancellation(ctx, err); canceled != nil {
-			return nil, canceled
-		}
-		if err == nil && info != nil {
-			utils.LoggerWithTrace(ctx).Info("imdb_match_found", slog.String("imdb_id", parsed.IMDBID), slog.String("title", info.TitleUA))
-			return info, nil
-		}
-		if err != nil {
-			imdbErr = fmt.Errorf("TMDB /find: %w", err)
-			utils.LoggerWithTrace(ctx).Warn("imdb_lookup_failed", slog.Any("error", imdbErr))
-		}
-	}
-
-	if parsed.CleanTitle == "" {
-		utils.LoggerWithTrace(ctx).Warn("empty_title_after_parsing", slog.String("filename", filename))
-		return nil, imdbErr
-	}
-
-	if parsed.Year > 0 {
-		fileTitle := parsed.CleanTitle
-		if parsed.MediaType == MediaTypeTV {
-			// Grouped TV searches can substitute a folder title for the filename title.
-			fileTitle = ParseFilename(filename).CleanTitle
-		}
-		if title := normalizeForCompare(fileTitle); title != "" {
-			ctx = context.WithValue(ctx, fileMovieMatchesKey{}, &fileMovieMatches{title: title, year: parsed.Year})
-		}
-	}
-
-	info, err := c.runPipeline(ctx, parsed, filename)
-	if canceled := searchCancellation(ctx, err); canceled != nil {
-		return nil, canceled
-	}
-	if info != nil {
-		return info, nil
-	}
-	if err := cmp.Or(imdbErr, err); err != nil {
-		return nil, err
-	}
-	return c.searchExactAfterMiss(ctx, parsed, filename)
-}
-
-// searchExactAfterMiss retries localized titles only after ordinary recognition
-// has exhausted its fallbacks. It uses the parsed type and keeps the target year
-// for verification even though the supplemental requests omit the year filter.
-func (c *Client) searchExactAfterMiss(ctx context.Context, parsed ParsedFile, filename string) (*MovieInfo, error) {
-	if parsed.MediaType == MediaTypeMovie && isCyrillicSeries(filename) {
-		parsed.MediaType = MediaTypeTV
-	}
-	if parsed.MediaType != MediaTypeMovie && parsed.MediaType != MediaTypeTV {
-		return nil, ctx.Err()
-	}
-	logger := utils.LoggerWithTrace(ctx)
-	search := func(query string, locales []string) (*MovieInfo, error) {
-		if !utils.HasCyrillic(query) {
-			return nil, ctx.Err()
-		}
-		attempt := searchAttempt{query: query, targetYear: parsed.Year, mediaType: parsed.MediaType}
-		logger.Debug("exact_fallback_query", slog.String("query", query), slog.Any("locales", locales), slog.String("media_type", string(parsed.MediaType)))
-		info, err := c.searchAndFetchInLocales(ctx, attempt, filename, parsed, locales, true)
-		if canceled := searchCancellation(ctx, err); canceled != nil {
-			return nil, canceled
-		}
-		if err != nil {
-			// Failure of an optional lookup preserves the ordinary clean miss.
-			logger.Warn("exact_fallback_failed", slog.Any("error", err))
-		}
-		if info != nil {
-			logger.Info("exact_fallback_resolved", slog.Int("tmdb_id", info.TMDBID), slog.String("media_type", string(info.MediaType)))
-		}
-		return info, nil
-	}
-
-	title := cleanReleaseTitle(parsed.CleanTitle, filepath.Base(filename))
-	en := []string{"en-US"}
-	if utils.HasCyrillic(title) {
-		return search(title, en)
-	}
-	variants, _, _ := transliterationVariantsForFile(parsed, filename)
-	for _, variant := range variants {
-		if info, err := search(variant, en); info != nil || err != nil {
-			return info, err
-		}
-	}
-	// Use the same conservative spelling variant as the manual candidate search.
-	if len(variants) > 0 {
-		return search(softSignTransliteration(title), []string{"uk-UA", "ru-RU", "en-US"})
-	}
-	return nil, ctx.Err()
+	info, _, err := c.RecognizeFromParsed(ctx, parsed, filename)
+	return info, err
 }
 
 type imdbFindResponse struct {
@@ -890,8 +782,11 @@ func (c *Client) doRequestAttempt(ctx context.Context, url string, target any, a
 	started := time.Now()
 	status := 0
 	defer func() {
-		utils.LogRequest(ctx, "tmdb", tmdbRequestCategory(path), started, status, requestErr,
-			"attempt", attempt, "retry", attempt > 1)
+		attrs := []any{"attempt", attempt, "retry", attempt > 1}
+		if appendResources := req.URL.Query().Get("append_to_response"); appendResources != "" {
+			attrs = append(attrs, "append_to_response", appendResources)
+		}
+		utils.LogRequest(ctx, "tmdb", tmdbRequestCategory(path), started, status, requestErr, attrs...)
 	}()
 	resp, err := c.client.Do(req)
 	if resp != nil {
@@ -929,6 +824,8 @@ func tmdbRequestCategory(path string) string {
 		return "alternative_titles"
 	case strings.HasSuffix(path, "/translations"):
 		return "translations"
+	case strings.HasSuffix(path, "/credits"):
+		return "credits"
 	case strings.HasPrefix(path, "/3/find/"):
 		return "find"
 	case strings.HasSuffix(path, "/images"):
@@ -1035,28 +932,6 @@ func mustAtoi(s string) int {
 	return n
 }
 
-// resolveHomoglyphs нормалізує суміш кирилиці та латиниці (омогліфи).
-// Зводить рядок до домінуючої абетки.
-func resolveHomoglyphs(s string) string {
-	lat, cyr := 0, 0
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
-			lat++
-		} else if unicode.Is(unicode.Cyrillic, r) {
-			cyr++
-		}
-	}
-
-	// Якщо є суміш, застосовуємо заміну
-	if lat > 0 && cyr > 0 {
-		if lat >= cyr {
-			return homoglyphToLatin.Replace(s)
-		}
-		return homoglyphToCyrillic.Replace(s)
-	}
-	return s
-}
-
 type tmdbAliasResponse struct {
 	mediaType MediaType
 	titles    []string
@@ -1095,31 +970,4 @@ func (c *Client) getAlternativeTitles(ctx context.Context, id int, mediaType Med
 		return nil, err
 	}
 	return resp.titles, nil
-}
-
-// TMDB text search can match a translation absent from alternative_titles.
-func (c *Client) findExactTranslatedTitle(ctx context.Context, mediaType MediaType, id int, normalizedTitle string) (string, error) {
-	url := fmt.Sprintf("%s/%s/%d/translations?api_key=%s", baseURL, mediaType, id, c.apiKey)
-	var resp struct {
-		ID           int `json:"id"`
-		Translations []struct {
-			Data struct {
-				Title string `json:"title"`
-				Name  string `json:"name"`
-			} `json:"data"`
-		} `json:"translations"`
-	}
-	if err := c.doRequestWithRetry(ctx, url, &resp); err != nil {
-		return "", fmt.Errorf("TMDB translations %s:%d: %w", mediaType, id, err)
-	}
-	if resp.ID != id || resp.Translations == nil {
-		return "", fmt.Errorf("invalid TMDB translations for %s:%d", mediaType, id)
-	}
-	for _, translation := range resp.Translations {
-		title := coalesce(translation.Data.Title, translation.Data.Name)
-		if title != "" && normalizeForCompare(title) == normalizedTitle {
-			return title, nil
-		}
-	}
-	return "", nil
 }

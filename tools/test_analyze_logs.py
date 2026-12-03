@@ -54,6 +54,21 @@ def legacy_scan(scan="legacy", snapshots=(), **summary):
 
 
 class AnalyzeLogsTest(unittest.TestCase):
+    def test_combined_details_counts_one_physical_request(self):
+        events = schema2()
+        details = {**events[4], "category": "details", "api_request_id": "combined",
+                   "outcome": "success", "http_status": 200, "append_to_response": "alternative_titles,translations"}
+        events.insert(6, details)
+        events[-2]["requests"]["tmdb.details"] = 1
+        events[-1]["requests_and_outcomes"]["tmdb.details"] = 1
+        report, _ = analyze(self.write(events))
+        scan = report["scan"]
+        self.assertEqual(scan["http"]["tmdb.details"], 1)
+        self.assertEqual(scan["tmdb_combined_details"], {"alternative_titles,translations": 1})
+        self.assertEqual(scan["tmdb_appended_resources"], {"alternative_titles": 1, "translations": 1})
+        self.assertNotIn("tmdb.translations", scan["http"])
+        self.assertEqual(scan["counter_differences"], {})
+
     def write(self, events, malformed=b""):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)

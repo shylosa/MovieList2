@@ -30,6 +30,7 @@ func TestParseFilename(t *testing.T) {
 			expected: ParsedFile{
 				OriginalName: "Rick.and.Morty.S07E05.WEBRip",
 				CleanTitle:   "Rick and Morty",
+				StrictTV:     true,
 				MediaType:    MediaTypeTV,
 				TitleLang:    TitleLangLatin,
 			},
@@ -40,6 +41,7 @@ func TestParseFilename(t *testing.T) {
 			expected: ParsedFile{
 				OriginalName: "S02E04.The.Boys.1080p",
 				CleanTitle:   "The Boys",
+				StrictTV:     true,
 				MediaType:    MediaTypeTV,
 				TitleLang:    TitleLangLatin,
 			},
@@ -160,7 +162,7 @@ func TestR13AParseFilenameExtensions(t *testing.T) {
 		t.Run(tt.input, func(t *testing.T) {
 			want := ParsedFile{
 				OriginalName: tt.original, CleanTitle: tt.title, Year: tt.year,
-				MediaType: tt.mediaType, TitleLang: tt.lang, ParentDir: tt.parent, IMDBID: tt.imdb,
+				MediaType: tt.mediaType, TitleLang: tt.lang, ParentDir: tt.parent, IMDBID: tt.imdb, StrictTV: tt.mediaType == MediaTypeTV,
 			}
 			got := ParseFilename(tt.input)
 			observation, err := json.Marshal(got)
@@ -175,7 +177,7 @@ func TestR13AParseFilenameExtensions(t *testing.T) {
 	}
 }
 
-func TestResolveHomoglyphs(t *testing.T) {
+func TestCorrectMixedQuery(t *testing.T) {
 	tests := []struct {
 		input    string
 		expected string
@@ -187,7 +189,7 @@ func TestResolveHomoglyphs(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		if got := resolveHomoglyphs(tt.input); got != tt.expected {
+		if got := correctMixedQuery(tt.input); got != tt.expected {
 			t.Errorf("Для %q очікувано %q, отримано %q", tt.input, tt.expected, got)
 		}
 	}

@@ -54,12 +54,14 @@ func TestOculusAmbiguityCanBeResolvedManually(t *testing.T) {
 				body = searchResults
 			}
 		case "/3/movie/385938", "/3/movie/157547":
-			date := "2013-01-01"
+			date, runtime := "2013-01-01", 14
 			if endpoint == "/3/movie/157547" {
-				date = "2014-01-01"
+				date, runtime = "2014-01-01", 105
 			}
-			body = fmt.Sprintf(`{"id":%s,"title":"Окулус","original_title":"Oculus","release_date":%q,"overview":"Український опис."}`,
-				strings.TrimPrefix(endpoint, "/3/movie/"), date)
+			body = fmt.Sprintf(`{"id":%s,"title":"Окулус","original_title":"Oculus","release_date":%q,"runtime":%d,"overview":"Український опис."}`,
+				strings.TrimPrefix(endpoint, "/3/movie/"), date, runtime)
+		case "/3/movie/157547/credits":
+			body = `{"id":157547,"cast":[]}`
 		default:
 			return nil, fmt.Errorf("unexpected local request %s", endpoint)
 		}
@@ -71,24 +73,24 @@ func TestOculusAmbiguityCanBeResolvedManually(t *testing.T) {
 		t.Fatalf("scan: %+v", scan)
 	}
 	got, err := db.GetMovieByFilename(ctx, filename)
-	if err != nil || got == nil || got.TmdbID != shortID || got.MediaType != "movie" {
+	if err != nil || got == nil || got.TmdbID != featureID || got.MediaType != "movie" {
 		t.Fatalf("automatic identity: %+v, %v", got, err)
 	}
-	if !got.NeedsReview || got.ReviewReason != "ambiguous_exact" {
+	if got.NeedsReview || got.ReviewReason != "" {
 		t.Errorf("automatic review: %+v", got)
 	}
 
 	variants, err := a.SearchTMDBCandidates(CandidateSearchRequest{Filename: filename, MediaType: "auto"})
 	if err != nil || !slices.ContainsFunc(variants, func(candidate tmdb.TMDBCandidate) bool {
-		return candidate.TMDBID == featureID && candidate.MediaType == tmdb.MediaTypeMovie
+		return candidate.TMDBID == shortID && candidate.MediaType == tmdb.MediaTypeMovie
 	}) {
-		t.Fatalf("feature missing from variants: %+v, %v", variants, err)
+		t.Fatalf("short missing from variants: %+v, %v", variants, err)
 	}
-	if err := a.ConfirmTMDBCandidate(CandidateConfirmRequest{Filename: filename, TMDBID: featureID, MediaType: "movie"}); err != nil {
+	if err := a.ConfirmTMDBCandidate(CandidateConfirmRequest{Filename: filename, TMDBID: shortID, MediaType: "movie"}); err != nil {
 		t.Fatal(err)
 	}
 	manual, err := db.GetMovieByFilename(ctx, filename)
-	if err != nil || manual == nil || manual.TmdbID != featureID || manual.MediaType != "movie" ||
+	if err != nil || manual == nil || manual.TmdbID != shortID || manual.MediaType != "movie" ||
 		manual.RecognitionSource != "manual_id" || manual.NeedsReview || manual.ReviewReason != "" {
 		t.Fatalf("manual confirmation: %+v, %v", manual, err)
 	}
@@ -102,9 +104,61 @@ func TestOculusAmbiguityCanBeResolvedManually(t *testing.T) {
 		t.Fatalf("confirmed record after repeat scan: %+v, %v", again, err)
 	}
 	wantCalls := []string{"/3/search/movie en-US 2013", "/3/movie/385938 uk-UA ",
-		"/3/search/movie en-US ", "/3/search/tv en-US ", "/3/movie/157547 uk-UA "}
+		"/3/search/movie en-US ", "/3/movie/157547 uk-UA ", "/3/movie/157547/credits uk-UA ",
+		"/3/search/movie en-US ", "/3/search/tv en-US ", "/3/movie/385938 uk-UA "}
 	if !slices.Equal(calls, wantCalls) {
 		t.Errorf("HTTP sequence: got %q, want %q", calls, wantCalls)
+	}
+}
+
+func TestStage26CountryPolicyAutomaticAndManual(t *testing.T) {
+	a, db := newConfirmTestApp(t)
+	ctx := t.Context()
+	a.ctx = ctx
+	a.eventEmitter = func(context.Context, string, ...interface{}) {}
+	a.cfg.MediaFolderPath = t.TempDir()
+	a.cfg.TMDBAPIKey = "fixture"
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+	const filename = "Red Gate.2014.mkv"
+	path := filepath.Join(a.cfg.MediaFolderPath, filename)
+	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch req.URL.Path {
+		case "/3/search/movie":
+			body = `{"results":[{"id":265180,"title":"Red Gate","release_date":"2014-01-01"}]}`
+		case "/3/search/tv":
+			body = `{"results":[]}`
+		case "/3/movie/265180":
+			body = `{"id":265180,"title":"Червона брама","original_title":"Red Gate","overview":"Розповідь про українські міста","release_date":"2014-01-01","runtime":110,"production_countries":[{"iso_3166_1":"RU"}]}`
+		default:
+			t.Errorf("unexpected endpoint %s", req.URL.Path)
+			return nil, tmdb.ErrNotFound
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	scan := a.recognizeAutomaticScan(ctx, []string{path})
+	if scan.tmdbAccepted != 0 || scan.aiAccepted != 0 || scan.unresolved != 1 {
+		t.Fatalf("scan: %+v", scan)
+	}
+	row, err := db.GetMovieByFilename(ctx, filename)
+	if err != nil || row == nil || row.TmdbID != 0 || !row.NeedsReview {
+		t.Fatalf("policy placeholder: %+v %v", row, err)
+	}
+	year := 2014
+	rec := ai.RecognizedTitle{ENTitle: "Red Gate", MediaType: "movie", Year: &year, Confidence: .99, Status: "resolved"}
+	for _, candidate := range []*storage.ReviewCandidate{nil, {}} {
+		got, reason, err := a.verifyQueueHypothesis(ctx, path, &rec, candidate)
+		if err != nil || got.TmdbID != 0 || reason != tmdb.AutomaticCountryRejection {
+			t.Fatal(got, reason, err)
+		}
+	}
+	if err := a.ConfirmTMDBCandidate(CandidateConfirmRequest{Filename: filename, TMDBID: 265180, MediaType: "movie"}); err != nil {
+		t.Fatal(err)
+	}
+	row, err = db.GetMovieByFilename(ctx, filename)
+	if err != nil || row == nil || row.TmdbID != 265180 || row.NeedsReview || row.RecognitionSource != "manual_id" {
+		t.Fatalf("manual policy exception: %+v %v", row, err)
 	}
 }
 

@@ -92,6 +92,7 @@ type scanResult struct {
 	fname        string
 	info         *tmdb.MovieInfo
 	tmdbFailed   bool
+	unresolved   string
 	needsReview  bool
 	reviewReason string
 }
@@ -174,18 +175,19 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 			parsed := tmdb.ParseFilename(path)
 			originalMediaType := parsed.MediaType
 			groupDecision, grouped := groupTV[path]
+			if grouped && groupDecision.reason == "adjacent_episode_numbers" &&
+				strings.EqualFold(filepath.Clean(filepath.Dir(path)), filepath.Clean(a.cfg.RootForPath(path))) {
+				grouped = false
+			}
 			if grouped {
 				parsed.MediaType = tmdb.MediaTypeTV
-				if parent := filepath.Base(filepath.Dir(path)); groupDecision.useParentTitle && isMeaningfulSeriesParent(parent) {
-					parentParsed := tmdb.ParseFilename(parent)
-					if parentParsed.CleanTitle != "" {
-						parsed.CleanTitle = parentParsed.CleanTitle
-					}
-				}
+				parsed.StrictTV = true
+				parsed.UseParentTitle = groupDecision.useParentTitle && groupDecision.reason == "adjacent_episode_numbers" &&
+					isMeaningfulSeriesParent(parsed.ParentDir)
 				logger.Info("grouped_tv_applied", slog.String("reason", groupDecision.reason), slog.String("title", parsed.CleanTitle))
 			}
 			unit.parsed = parsed
-			info, err := a.tmdbClient.FetchFromParsed(fileCtx, parsed, path)
+			info, unresolved, err := a.tmdbClient.RecognizeFromParsed(fileCtx, parsed, path)
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				unit.outcome = "cancelled"
 				return
@@ -198,7 +200,7 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 				a.logFront(fmt.Sprintf("⚠️ TMDB помилка для '%s': %v", fname, err))
 			}
 
-			result := scanResult{path: path, fname: fname, info: info, tmdbFailed: err != nil}
+			result := scanResult{path: path, fname: fname, info: info, tmdbFailed: err != nil, unresolved: unresolved}
 			if grouped && originalMediaType == tmdb.MediaTypeMovie {
 				result.needsReview = true
 				result.reviewReason = groupedTVReviewReason
@@ -323,6 +325,13 @@ func (a *App) processScanResults(ctx context.Context, results <-chan scanResult)
 				unit.outcome, unit.reason = "api_error", "tmdb_lookup_failed"
 			}
 			// The merge upsert protects confirmed rows, including concurrent updates.
+			toSave = append(toSave, buildUnresolvedMovie(res.fname, res.path))
+			continue
+		}
+		if res.unresolved != "" {
+			if unit != nil {
+				unit.outcome, unit.reason = "unresolved", res.unresolved
+			}
 			toSave = append(toSave, buildUnresolvedMovie(res.fname, res.path))
 			continue
 		}
@@ -519,7 +528,8 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 			verified[j] = movie
 			completed[j] = err == nil
 			noteAIRecognition(ctx, fname, movie, rejection, err)
-			if !semanticRetry || lookupErr != nil || err != nil || movie.TmdbID > 0 || existingMovies[fname].TmdbID > 0 {
+			if !semanticRetry || lookupErr != nil || err != nil || movie.TmdbID > 0 || existingMovies[fname].TmdbID > 0 ||
+				rejection == tmdb.AutomaticCountryRejection {
 				continue
 			}
 
@@ -657,7 +667,7 @@ func (a *App) verifyQueueHypothesis(ctx context.Context, path string, rec *ai.Re
 		}
 		return movie, "missing_english_title", err
 	}
-	movie, rejection, err := a.verifyAIHypothesis(ctx, path, *rec, false, reviewCandidate)
+	movie, rejection, err := a.verifyAIHypothesis(ctx, path, *rec, false, true, reviewCandidate)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 		logger.Warn("gemini_queue_merge_tmdb_error", slog.String("en_title", rec.ENTitle), slog.Any("error", err))
 		a.logFront(fmt.Sprintf("⚠️ TMDB помилка для '%s': %v", fname, err))
@@ -683,11 +693,11 @@ func (a *App) mergeGeminiWithTMDB(ctx context.Context, filePath string, rec ai.R
 //
 // Підтверджений збіг має пріоритет над помилками раніше дозволених спроб.
 func (a *App) mergeGeminiWithTMDBForType(ctx context.Context, filePath string, rec ai.RecognizedTitle, strictMediaType bool) (storage.Movie, error) {
-	movie, _, err := a.verifyAIHypothesis(ctx, filePath, rec, strictMediaType, nil)
+	movie, _, err := a.verifyAIHypothesis(ctx, filePath, rec, strictMediaType, false, nil)
 	return movie, err
 }
 
-func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.RecognizedTitle, strictMediaType bool, reviewCandidate *storage.ReviewCandidate) (storage.Movie, string, error) {
+func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.RecognizedTitle, strictMediaType, automatic bool, reviewCandidate *storage.ReviewCandidate) (storage.Movie, string, error) {
 	fname := a.getFileIdentifier(filePath)
 	logger := utils.LoggerWithTrace(ctx).With(
 		slog.String("file", fname),
@@ -712,7 +722,14 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 
 	// 🛡️ КРОК 4: КОНТРОЛЬ РОКУ
 	parsed := tmdb.ParseFilename(filePath)
-	if parsed.Year > 0 {
+	if unit := recognitionUnitFor(ctx, fname); unit != nil && unit.parsed.StrictTV {
+		parsed.StrictTV = true
+	}
+	fileYear := parsed.Year
+	if automatic && (parsed.StrictTV || parsed.YearUncertain) {
+		fileYear = 0
+	}
+	if fileYear > 0 {
 		if rec.Year != nil {
 			diff := *rec.Year - parsed.Year
 			// Допускаємо похибку ±1 рік. Якщо більше — логуємо як потенційну галюцинацію,
@@ -722,7 +739,7 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 			}
 		} else {
 			// Якщо ШІ взагалі не дав року, страхуємо його
-			rec.Year = &parsed.Year
+			rec.Year = &fileYear
 		}
 	}
 
@@ -739,6 +756,9 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 	mt := tmdb.MediaTypeMovie
 	if rec.MediaType == "tv" {
 		mt = tmdb.MediaTypeTV
+	}
+	if automatic && parsed.StrictTV {
+		mt, strictMediaType = tmdb.MediaTypeTV, true
 	}
 
 	// Пошук в TMDB за EN назвою від Gemini + ПЕРЕВІРЕНИМ РОКОМ
@@ -806,6 +826,10 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 		return storage.Movie{Filename: fname}, "tmdb_no_match", nil
 	}
 
+	if reason := tmdbInfo.AutomaticPolicyReason(parsed); automatic && reason != "" {
+		logger.Info("gemini_merge_post_verify_rejected", "tmdb_id", tmdbInfo.TMDBID, "media_type", tmdbInfo.MediaType, "reason_code", reason)
+		return storage.Movie{Filename: fname}, reason, nil
+	}
 	strongJW := tmdb.TitleSimilarity(rec.ENTitle, tmdbInfo.TitleEN)
 	if tmdbInfo.MatchedAlias != "" {
 		jwAlias := tmdb.TitleSimilarity(rec.ENTitle, tmdbInfo.MatchedAlias)
@@ -814,7 +838,7 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 		}
 	}
 	localizedJW := maxLocalizedTitleSimilarity(rec.ENTitle, tmdbInfo)
-	yearCompatible := geminiTMDBYearCompatible(parsed.Year, rec.Year, tmdbInfo.Year)
+	yearCompatible := automatic && tmdbInfo.MediaType == tmdb.MediaTypeTV || geminiTMDBYearCompatible(fileYear, rec.Year, tmdbInfo.Year)
 	typeCompatible := tmdbInfo.MediaType == mt || strongJW >= 0.99
 
 	if strongJW < geminiTMDBVerifyMinJW || !yearCompatible || !typeCompatible {
@@ -908,6 +932,10 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 		}
 		logger.Info("recognition_needs_review", slog.String("reason", movie.ReviewReason))
 	}
+	if reason := tmdbInfo.AutomaticMovieReview(parsed); automatic && reason != "" &&
+		(reason == "year_conflict" || movie.ReviewReason != "ambiguous_exact") {
+		movie.NeedsReview, movie.ReviewReason = true, reason
+	}
 
 	return movie, "", nil
 }
@@ -928,6 +956,9 @@ func (a *App) rescueEmptyGeminiWithFolder(ctx context.Context, filePath string) 
 	}
 
 	parsed := tmdb.ParseFilename(filePath)
+	if unit := recognitionUnitFor(ctx, fname); unit != nil && unit.parsed.StrictTV {
+		parsed.StrictTV = true
+	}
 	parentTitle := cleanRescueParentTitle(filePath, a.cfg.RootForPath(filePath), parsed.ParentDir)
 	if parentTitle == "" {
 		logger.Warn("gemini_empty_rescue_skipped_no_parent_title")
@@ -938,6 +969,10 @@ func (a *App) rescueEmptyGeminiWithFolder(ctx context.Context, filePath string) 
 	year := parsed.Year
 	if year == 0 {
 		year = parentParsed.Year
+	}
+	kind := tmdb.MediaTypeMovie
+	if parsed.StrictTV {
+		kind, year = tmdb.MediaTypeTV, 0
 	}
 	yearStr := ""
 	if year > 0 {
@@ -965,7 +1000,7 @@ func (a *App) rescueEmptyGeminiWithFolder(ctx context.Context, filePath string) 
 			return storage.Movie{Filename: fname}, ctx.Err()
 		}
 
-		tmdbInfo, err := a.tmdbClient.FetchByCleanTitle(ctx, candidate, yearStr, tmdb.MediaTypeMovie)
+		tmdbInfo, err := a.tmdbClient.FetchByCleanTitle(ctx, candidate, yearStr, kind)
 		if err != nil {
 			logger.Warn("gemini_empty_rescue_tmdb_error",
 				slog.String("candidate", candidate),
@@ -974,7 +1009,7 @@ func (a *App) rescueEmptyGeminiWithFolder(ctx context.Context, filePath string) 
 			firstErr = cmp.Or(firstErr, err)
 			continue
 		}
-		if tmdbInfo == nil && ctx.Err() == nil {
+		if tmdbInfo == nil && ctx.Err() == nil && kind == tmdb.MediaTypeMovie {
 			logger.Info("gemini_empty_rescue_tv_retry", slog.String("candidate", candidate))
 			tmdbInfo, err = a.tmdbClient.FetchByCleanTitle(ctx, candidate, yearStr, tmdb.MediaTypeTV)
 			if err != nil {
@@ -989,6 +1024,11 @@ func (a *App) rescueEmptyGeminiWithFolder(ctx context.Context, filePath string) 
 		if tmdbInfo == nil {
 			logger.Info("gemini_empty_rescue_candidate_miss", slog.String("candidate", candidate))
 			continue
+		}
+		if reason := tmdbInfo.AutomaticPolicyReason(parsed); reason != "" {
+			logger.Info("gemini_empty_rescue_post_verify_rejected", "tmdb_id", tmdbInfo.TMDBID,
+				"media_type", tmdbInfo.MediaType, "reason_code", reason)
+			return storage.Movie{Filename: fname}, nil
 		}
 
 		jw := maxTitleSimilarity(candidate, tmdbInfo)
@@ -1016,7 +1056,11 @@ func (a *App) rescueEmptyGeminiWithFolder(ctx context.Context, filePath string) 
 		)
 		a.logFront(fmt.Sprintf("✅ [RESCUE] TMDB знайшов: '%s' (%s)", tmdbInfo.TitleEN, tmdbInfo.Year))
 		// Підтверджений кандидат — FOUND, пріоритет над раніше збереженою помилкою.
-		return movieFromTMDB(fname, tmdbInfo), nil
+		movie := movieFromTMDB(fname, tmdbInfo)
+		if reason := tmdbInfo.AutomaticMovieReview(parsed); reason != "" {
+			movie.NeedsReview, movie.ReviewReason = true, reason
+		}
+		return movie, nil
 	}
 
 	logger.Warn("gemini_empty_rescue_failed", slog.String("parent", parentTitle))

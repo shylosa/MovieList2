@@ -1,0 +1,461 @@
+package tmdb
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"movielist-app/internal/utils"
+)
+
+func matchTitle(query, title string) titleEvidence {
+	a, b := normalizeForCompare(query), normalizeForCompare(title)
+	proof := titleEvidence{title: title}
+	if a == "" || b == "" {
+		return proof
+	}
+	if a == b {
+		proof.class, proof.score = titleExact, 1
+		return proof
+	}
+	if significantRunes(a) < 4 || significantRunes(b) < 4 {
+		return proof
+	}
+	score := runeJaroWinkler(a, b)
+	proof.score = score
+	switch {
+	case containsTitleTokens(a, b) || containsTitleTokens(b, a):
+		proof.class = titlePartial
+	case score > 0.95:
+		proof.class = titleStrong
+	case score > 0.90:
+		proof.class = titleNear
+	case score > 0.85:
+		proof.class = titleFuzzy
+	}
+	return proof
+}
+
+func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle, verified bool) titleEvidence {
+	var best titleEvidence
+	for _, query := range r.queries {
+		if query.source == "folder_context" {
+			continue // A contradictory basename must supply its own proof.
+		}
+		for _, title := range titles {
+			proof := matchTitle(query.title, title.title)
+			proof.source = query.source + ":" + title.source
+			proof.transformed = query.source == "homoglyph" || query.source == "transliteration"
+			if verified && proof.class == titleExact && proof.transformed {
+				switch p.key.kind {
+				case MediaTypeTV:
+					if !r.parsed.StrictTV || strings.HasPrefix(title.source, "search_") {
+						continue
+					}
+				case MediaTypeMovie:
+					if r.targetYear == 0 || p.year == 0 || abs(r.targetYear-p.year) > 1 {
+						continue
+					}
+				}
+			}
+			if proof.class > best.class || (proof.class == best.class && proof.class > titleNone &&
+				(best.transformed && !proof.transformed || proof.score > best.score)) {
+				best = proof
+			}
+		}
+	}
+	return best
+}
+
+func (r *fileRecognition) candidateProof(p *recognitionCandidate) titleEvidence {
+	titles := append([]observedTitle(nil), p.observed...)
+	switch {
+	case p.movie != nil:
+		titles = append(titles, observedTitle{detailsTitle(p.movie.Title), "details_display"},
+			observedTitle{detailsTitle(p.movie.OriginalTitle), "details_original"})
+	case p.tv != nil:
+		titles = append(titles, observedTitle{detailsTitle(p.tv.Name), "details_display"},
+			observedTitle{detailsTitle(p.tv.OriginalName), "details_original"})
+	}
+	for _, title := range p.aliases.titles {
+		titles = append(titles, observedTitle{title, "alias"})
+	}
+	for _, title := range p.translations.titles {
+		titles = append(titles, observedTitle{title, "translation"})
+	}
+	return r.prove(p, titles, true)
+}
+
+func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) error {
+	var pool []*recognitionCandidate
+	for _, p := range r.order {
+		p.direct = r.prove(p, p.observed, false)
+		p.eligible = p.eligible || p.direct.class == titleExact
+		if p.verified() {
+			p.proof = r.candidateProof(p)
+		} else if p.eligible && p.direct.class >= minimum {
+			pool = append(pool, p)
+		}
+	}
+	slices.SortStableFunc(pool, func(a, b *recognitionCandidate) int {
+		if byClass := cmp.Compare(b.direct.class, a.direct.class); byClass != 0 {
+			return byClass
+		}
+		if a.direct.class == titleNone && a.cyrillicPage != b.cyrillicPage {
+			return cmp.Compare(b.cyrillicPage, a.cyrillicPage)
+		}
+		return cmp.Compare(r.yearClass(a.key.kind, a.searchYear), r.yearClass(b.key.kind, b.searchYear))
+	})
+	exact := 0
+	for _, p := range r.order {
+		if p.direct.class == titleExact {
+			exact++
+		}
+	}
+	for _, p := range pool {
+		if r.slots >= limit {
+			utils.LoggerWithTrace(p.ctx).Debug("recognition_candidate_budget", "limit", recognitionCandidateLimit,
+				"used", r.slots, "reserved", recognitionCandidateLimit-limit, "next_class", titleClasses[p.direct.class])
+			break
+		}
+		// Search dates only order exact candidates. An inexact filtered date
+		// can wait for the unfiltered page without consuming a slot.
+		if filtered && p.key.kind == MediaTypeMovie && p.searchYear != r.targetYear {
+			continue
+		}
+		appendResources := "alternative_titles,translations"
+		if exact == 1 && p.direct.class == titleExact && !p.direct.transformed {
+			appendResources = "credits"
+		}
+		if err := r.verify(p, appendResources); err != nil {
+			return err
+		}
+		r.slots++
+		p.proof = r.candidateProof(p)
+		if p.proof.class < titleExact && appendResources != "" && p.proof.class != titleIMDb {
+			if err := r.ensureTitleEvidence(p); err != nil {
+				return err
+			}
+		}
+		if p.direct.class == titleExact && p.proof.class == titleExact && exact == 1 &&
+			r.movieYear(p) != yearIncompatible && p.country != countryBlocked {
+			break
+		}
+	}
+	return r.ctx.Err()
+}
+
+func (r *fileRecognition) verify(p *recognitionCandidate, appendResources string) error {
+	var metadata recognitionMetadata
+	u := r.client.detailsURL(p.key.kind, p.key.id, "uk-UA", appendResources)
+	p.appendResources = appendResources
+	if p.key.kind == MediaTypeTV {
+		root, err := r.client.loadTVDetails(p.ctx, u, p.key.id)
+		if err != nil {
+			return err
+		}
+		p.tv, p.date, metadata = &root, root.FirstAirDate, root.recognitionMetadata
+	} else {
+		root, err := r.client.loadMovieDetails(p.ctx, u, p.key.id)
+		if err != nil {
+			return err
+		}
+		p.movie, p.date, p.runtime, metadata = &root, root.ReleaseDate, root.Runtime, root.recognitionMetadata
+	}
+	year := extractYearFromDate(p.date)
+	p.year, p.country = mustAtoi(year), metadata.countryPolicy(year)
+	p.aliases = decodeTitleSection(metadata.Aliases, p.key, "alternative_titles", true)
+	p.translations = decodeTitleSection(metadata.Translations, p.key, "translations", true)
+	utils.LoggerWithTrace(p.ctx).Debug("recognition_details_verified", "tmdb_id", p.key.id, "media_type", p.key.kind,
+		"append_to_response", appendResources, "alias_state", p.aliases.state, "translation_state", p.translations.state,
+		"production_countries", metadata.countryCodes())
+	return nil
+}
+
+func (r *fileRecognition) ensureTitleEvidence(p *recognitionCandidate) error {
+	for _, item := range []struct {
+		resource string
+		section  *titleSection
+	}{{"alternative_titles", &p.aliases}, {"translations", &p.translations}} {
+		if item.section.state == titleSectionValid {
+			continue
+		}
+		section, err := r.client.loadTitleSection(p.ctx, p.key, item.resource)
+		if err != nil {
+			return err
+		}
+		*item.section = section
+		p.proof = r.candidateProof(p)
+		if p.proof.class == titleExact {
+			break
+		}
+	}
+	return nil
+}
+
+const (
+	yearExact = iota
+	yearAdjacent
+	yearUnknown
+	yearReview
+	yearIncompatible
+)
+
+func (r *fileRecognition) yearClass(kind MediaType, year int) int {
+	if kind != MediaTypeMovie || r.targetYear <= 0 || year <= 0 {
+		return yearUnknown
+	}
+	switch abs(r.targetYear - year) {
+	case 0:
+		return yearExact
+	case 1:
+		return yearAdjacent
+	case 2:
+		return yearReview
+	default:
+		return yearIncompatible
+	}
+}
+
+func (r *fileRecognition) movieYear(p *recognitionCandidate) int {
+	return r.yearClass(p.key.kind, p.year)
+}
+
+func runtimeClass(runtime int) string {
+	switch {
+	case runtime <= 0:
+		return "unknown"
+	case runtime < 40:
+		return "short"
+	case runtime < 60:
+		return "borderline"
+	default:
+		return "feature"
+	}
+}
+
+func runtimeRank(runtime int) int {
+	if runtime <= 0 || runtime >= 60 {
+		return 0
+	}
+	if runtime >= 40 {
+		return 1
+	}
+	return 2
+}
+
+func (r *fileRecognition) featureOutranksShort(feature, short *recognitionCandidate) bool {
+	return feature.key.kind == MediaTypeMovie && short.key.kind == MediaTypeMovie &&
+		feature.proof.class == titleExact && short.proof.class == titleExact &&
+		feature.runtime >= 60 && short.runtime > 0 && short.runtime < 40 &&
+		(r.targetYear == 0 || (r.movieYear(feature) <= yearAdjacent && r.movieYear(short) <= yearAdjacent))
+}
+
+func (r *fileRecognition) choose() recognitionDecision {
+	var allowed, blocked []*recognitionCandidate
+	for _, p := range r.order {
+		if !p.verified() {
+			continue
+		}
+		reason := ""
+		year := r.movieYear(p)
+		switch {
+		case year == yearIncompatible:
+			reason = "year_mismatch"
+		case p.proof.class < titleExact && (p.proof.class != titleStrong || p.key.kind != MediaTypeMovie ||
+			year > yearAdjacent || runtimeRank(p.runtime) != 0):
+			reason = "insufficient_title_evidence"
+		case p.country == countryBlocked:
+			reason = AutomaticCountryRejection
+			blocked = append(blocked, p)
+		default:
+			allowed = append(allowed, p)
+		}
+		r.logDecision(p, reason)
+	}
+
+	byType := make(map[MediaType][]*recognitionCandidate, 2)
+	for _, p := range allowed {
+		if slices.ContainsFunc(allowed, func(other *recognitionCandidate) bool { return r.featureOutranksShort(other, p) }) {
+			continue
+		}
+		finalists := byType[p.key.kind]
+		if len(finalists) == 0 {
+			byType[p.key.kind] = append(finalists, p)
+			continue
+		}
+		best := finalists[0]
+		switch c := r.compare(p, best, true); {
+		case c > 0:
+			byType[p.key.kind] = append(finalists[:0], p)
+		case c == 0:
+			byType[p.key.kind] = append(finalists, p)
+		}
+	}
+	finalists, tv := byType[MediaTypeMovie], byType[MediaTypeTV]
+	if len(tv) > 0 {
+		switch {
+		case len(finalists) == 0 || tv[0].proof.class > finalists[0].proof.class:
+			finalists = tv
+		case tv[0].proof.class == finalists[0].proof.class:
+			finalists = append(finalists, tv...)
+		}
+	}
+	if len(finalists) == 0 {
+		if len(blocked) > 0 {
+			return recognitionDecision{unresolved: AutomaticCountryRejection}
+		}
+		return recognitionDecision{}
+	}
+	best := finalists[0]
+	for _, denied := range blocked {
+		if !r.featureOutranksShort(best, denied) && r.compare(best, denied, false) <= 0 {
+			return recognitionDecision{unresolved: AutomaticCountryRejection}
+		}
+	}
+	for _, other := range r.order {
+		if !other.verified() && other.eligible && (other.direct.class == titleExact ||
+			(r.slots >= recognitionCandidateLimit && (best.proof.class == titleStrong && other.direct.class >= titleStrong ||
+				best.direct.class < titleExact && other.direct.class >= best.direct.class))) {
+			utils.LoggerWithTrace(other.ctx).Debug("recognition_candidate_unverified", "reason_code", "unverified_competitor",
+				"tmdb_id", other.key.id, "media_type", other.key.kind, "used", r.slots)
+			return recognitionDecision{}
+		}
+	}
+	if best.proof.class == titleStrong {
+		if len(finalists) > 1 || slices.ContainsFunc(allowed, func(p *recognitionCandidate) bool {
+			return p != best && p.proof.class == titleStrong
+		}) {
+			return recognitionDecision{}
+		}
+		return recognitionDecision{winner: best, review: "low_verification_score"}
+	}
+	ambiguous := len(finalists) > 1
+	if best.key.kind == MediaTypeMovie && r.targetYear == 0 && reOnlyDigits.MatchString(r.parsed.CleanTitle) {
+		if ambiguous {
+			return recognitionDecision{}
+		}
+		return recognitionDecision{winner: best, review: "ambiguous_exact"}
+	}
+	if ambiguous {
+		var ok bool
+		best, ok = r.newest(finalists)
+		if !ok {
+			return recognitionDecision{}
+		}
+	}
+	return recognitionDecision{winner: best, review: recognitionReview(best, r.targetYear, ambiguous)}
+}
+
+func (r *fileRecognition) compare(a, b *recognitionCandidate, includeCountryAndRuntime bool) int {
+	if result := cmp.Compare(a.proof.class, b.proof.class); result != 0 {
+		return result
+	}
+	if a.key.kind != b.key.kind {
+		return 0 // Soft type is never a tiebreaker.
+	}
+	if byYear := cmp.Compare(r.movieYear(b), r.movieYear(a)); byYear != 0 {
+		return byYear
+	}
+	if !includeCountryAndRuntime {
+		return 0
+	}
+	if byCountry := cmp.Compare(b.country, a.country); byCountry != 0 {
+		return byCountry
+	}
+	return cmp.Compare(runtimeRank(b.runtime), runtimeRank(a.runtime))
+}
+
+func (r *fileRecognition) newest(candidates []*recognitionCandidate) (*recognitionCandidate, bool) {
+	best := candidates[0]
+	kind := best.key.kind
+	if kind == MediaTypeMovie && r.targetYear > 0 {
+		return nil, false
+	}
+	newest, unique := "", false
+	for _, p := range candidates {
+		if p.key.kind != kind || p.year <= 0 {
+			return nil, false
+		}
+		date := extractYearFromDate(p.date)
+		if kind == MediaTypeTV {
+			if _, err := time.Parse(time.DateOnly, p.date); err != nil {
+				return nil, false
+			}
+			date = p.date
+		}
+		switch {
+		case date > newest:
+			newest, best, unique = date, p, true
+		case date == newest:
+			unique = false
+		}
+	}
+	return best, unique
+}
+
+func recognitionReview(p *recognitionCandidate, targetYear int, ambiguous bool) string {
+	if p.key.kind == MediaTypeMovie && targetYear > 0 && p.year > 0 && abs(p.year-targetYear) == 2 {
+		return "year_conflict"
+	}
+	if ambiguous {
+		return "ambiguous_exact"
+	}
+	if p.key.kind == MediaTypeMovie && runtimeRank(p.runtime) != 0 {
+		return "short_runtime"
+	}
+	return ""
+}
+
+func (r *fileRecognition) catalog(decision recognitionDecision) (*MovieInfo, error) {
+	p := decision.winner
+	if err := r.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p.appendResources != "credits" {
+		u := fmt.Sprintf("%s/%s/%d/credits?api_key=%s&language=uk-UA", baseURL, p.key.kind, p.key.id, r.client.apiKey)
+		var credits struct {
+			ID int `json:"id"`
+			tmdbCredits
+		}
+		err := r.client.doRequestWithRetry(p.ctx, u, &credits)
+		if canceled := searchCancellation(r.ctx, err); canceled != nil {
+			return nil, canceled
+		}
+		if err == nil && credits.ID == p.key.id {
+			if p.movie != nil {
+				p.movie.Credits = credits.tmdbCredits
+			} else {
+				p.tv.Credits = credits.tmdbCredits
+			}
+		} else {
+			utils.LoggerWithTrace(p.ctx).Warn("recognition_credits_unavailable", "tmdb_id", p.key.id, "media_type", p.key.kind, "error", err)
+		}
+	}
+
+	utils.LoggerWithTrace(p.ctx).Debug("recognition_root_reused", "tmdb_id", p.key.id, "media_type", p.key.kind,
+		"append_to_response", p.appendResources)
+	var info *MovieInfo
+	var err error
+	if p.movie != nil {
+		info, err = r.client.catalogMovieDetails(p.ctx, p.key.id, r.filename, p.movie)
+	} else {
+		info, err = r.client.catalogTVDetails(p.ctx, p.key.id, r.filename, p.tv)
+	}
+	if err != nil {
+		return nil, err
+	}
+	info.SearchTitle, info.MatchedAlias = p.display, ""
+	if strings.HasSuffix(p.proof.source, ":alias") || strings.HasSuffix(p.proof.source, ":translation") {
+		info.MatchedAlias = p.proof.title
+	}
+	info.NeedsReview, info.ReviewReason = decision.review != "", decision.review
+	info.AmbiguousExact = decision.review == "ambiguous_exact"
+	info.VerificationScore = p.proof.score
+	utils.LoggerWithTrace(p.ctx).Info("recognition_candidate_selected", "tmdb_id", p.key.id, "media_type", p.key.kind,
+		"title_evidence", p.proof.source, "title_class", titleClasses[p.proof.class], "needs_review", info.NeedsReview,
+		"reason_code", decision.review)
+	return info, nil
+}
