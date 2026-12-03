@@ -1,0 +1,1552 @@
+{
+  "baseline": "b48ae6e4ad4abd5f9b760c2956c4cc48c872f975",
+  "synthetic": {
+    "dataset": "synthetic",
+    "unicode_only": false,
+    "keys_by_source": {
+      "synthetic": 342
+    },
+    "cases": 20,
+    "paired": 20,
+    "A": {
+      "correct_auto": 7,
+      "ai_queue": 10,
+      "poster_cdn": 0,
+      "search": 35,
+      "physical": 82,
+      "logical": 82,
+      "retries": 0,
+      "combined": 36,
+      "body_bytes_known": 24455,
+      "responses_with_unknown_size": 0,
+      "details": 46,
+      "appended_credits": 9,
+      "unresolved": 11,
+      "correct_review": 2,
+      "appended_alternative_titles": 27,
+      "appended_translations": 27,
+      "credits": 1
+    },
+    "B": {
+      "correct_auto": 12,
+      "ai_queue": 5,
+      "poster_cdn": 0,
+      "search": 30,
+      "physical": 86,
+      "logical": 86,
+      "retries": 0,
+      "combined": 35,
+      "body_bytes_known": 25675,
+      "responses_with_unknown_size": 0,
+      "details": 51,
+      "appended_credits": 10,
+      "unresolved": 6,
+      "correct_review": 2,
+      "appended_alternative_titles": 25,
+      "appended_translations": 25,
+      "credits": 5
+    },
+    "changes": [
+      {
+        "path": "Relay.2024.BDRip.mkv",
+        "oracle": "movie:1088166",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 1088166,
+          "Review": false,
+          "Reason": "",
+          "AI": false
+        }
+      },
+      {
+        "path": "Oculus.2013.BDRip.mkv",
+        "oracle": "movie:157547",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 157547,
+          "Review": false,
+          "Reason": "",
+          "AI": false
+        }
+      },
+      {
+        "path": "The Shack.2016.BDRip.mkv",
+        "oracle": "movie:345938",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 345938,
+          "Review": false,
+          "Reason": "",
+          "AI": false
+        }
+      },
+      {
+        "path": "Птичий.короб.-.Bird.Box.2018.BDRip.mkv",
+        "oracle": "movie:405774",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 405774,
+          "Review": false,
+          "Reason": "",
+          "AI": false
+        }
+      },
+      {
+        "path": "Убить Джеки/Kill.Jackie.S01.E02.RG.Anonymous.mkv",
+        "oracle": "tv:284558",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 284558,
+          "Review": false,
+          "Reason": "",
+          "AI": false
+        }
+      }
+    ],
+    "missing": [],
+    "paired_decisions": [
+      {
+        "path": "Rick and Morty S07E05 (2023).mkv",
+        "oracle": "tv:60625",
+        "A": {
+          "Type": "tv",
+          "ID": 60625,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 60625,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        }
+      },
+      {
+        "path": "Futurama S8.mkv",
+        "oracle": "tv:615",
+        "A": {
+          "Type": "tv",
+          "ID": 615,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 615,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        }
+      },
+      {
+        "path": "Red Gate.2014.mkv",
+        "oracle": "movie:9102",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": false,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": false,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "1917.mkv",
+        "oracle": "movie:530915",
+        "A": {
+          "Type": "movie",
+          "ID": 530915,
+          "Review": true,
+          "Reason": "ambiguous_exact",
+          "AI": false,
+          "tmdb_get": 2
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 530915,
+          "Review": true,
+          "Reason": "ambiguous_exact",
+          "AI": false,
+          "tmdb_get": 2
+        }
+      },
+      {
+        "path": "Signal.2024.mkv",
+        "oracle": "movie:42",
+        "A": {
+          "Type": "movie",
+          "ID": 42,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 42,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        }
+      },
+      {
+        "path": "I See You.2019.BDRip.mkv",
+        "oracle": "movie:524251",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        }
+      },
+      {
+        "path": "Relay.2024.BDRip.mkv",
+        "oracle": "movie:1088166",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 1088166,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 8
+        }
+      },
+      {
+        "path": "Spaceman.2024.BDRip.mkv",
+        "oracle": "movie:636706",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        }
+      },
+      {
+        "path": "Oculus.2013.BDRip.mkv",
+        "oracle": "movie:157547",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 157547,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 7
+        }
+      },
+      {
+        "path": "The Guest.2014.BDRip.mkv",
+        "oracle": "movie:241848",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        }
+      },
+      {
+        "path": "The Shack.2016.BDRip.mkv",
+        "oracle": "movie:345938",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 345938,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 7
+        }
+      },
+      {
+        "path": "Runner.2026.BDRip.mkv",
+        "oracle": "movie:1377237",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        }
+      },
+      {
+        "path": "mother.2017.BDRip.mkv",
+        "oracle": "movie:381283",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        }
+      },
+      {
+        "path": "Птичий.короб.-.Bird.Box.2018.BDRip.mkv",
+        "oracle": "movie:405774",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 405774,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 4
+        }
+      },
+      {
+        "path": "Убить Джеки/Kill.Jackie.S01.E02.RG.Anonymous.mkv",
+        "oracle": "tv:284558",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 6
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 284558,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        }
+      },
+      {
+        "path": "Landman.S08E01.2026.WEB-DL.mkv",
+        "oracle": "tv:157741",
+        "A": {
+          "Type": "tv",
+          "ID": 157741,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 4
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 157741,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 4
+        }
+      },
+      {
+        "path": "Coven Academy.S08E01.2026.WEB-DL.mkv",
+        "oracle": "tv:298505",
+        "A": {
+          "Type": "tv",
+          "ID": 298505,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 4
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 298505,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 4
+        }
+      },
+      {
+        "path": "Popoz.S08E01.2026.WEB-DL.mkv",
+        "oracle": "tv:62237",
+        "A": {
+          "Type": "tv",
+          "ID": 62237,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 4
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 62237,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 4
+        }
+      },
+      {
+        "path": "Outlander.S08E01.2026.WEB-DL.mkv",
+        "oracle": "tv:56570",
+        "A": {
+          "Type": "tv",
+          "ID": 56570,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 4
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 56570,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 4
+        }
+      },
+      {
+        "path": "Scrubs.S08E01.2026.WEB-DL.mkv",
+        "oracle": "tv:295778",
+        "A": {
+          "Type": "tv",
+          "ID": 295778,
+          "Review": true,
+          "Reason": "ambiguous_exact",
+          "AI": false,
+          "tmdb_get": 6
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 295778,
+          "Review": true,
+          "Reason": "ambiguous_exact",
+          "AI": false,
+          "tmdb_get": 6
+        }
+      }
+    ]
+  },
+  "composite": {
+    "dataset": "composite",
+    "unicode_only": false,
+    "keys_by_source": {
+      "archive": 218,
+      "manual-live": 0,
+      "tmdb-language-impact": 135,
+      "minimal-metadata-retrieval": 18
+    },
+    "cases": 74,
+    "paired": 26,
+    "A": {
+      "unresolved": 23,
+      "ai_queue": 23,
+      "poster_cdn": 3,
+      "search": 90,
+      "physical": 93,
+      "logical": 93,
+      "retries": 0,
+      "combined": 3,
+      "body_bytes_known": 55055,
+      "responses_with_unknown_size": 3,
+      "correct_auto": 3,
+      "details": 3,
+      "appended_credits": 3
+    },
+    "B": {
+      "unresolved": 23,
+      "ai_queue": 23,
+      "poster_cdn": 3,
+      "search": 90,
+      "physical": 93,
+      "logical": 93,
+      "retries": 0,
+      "combined": 3,
+      "body_bytes_known": 55055,
+      "responses_with_unknown_size": 3,
+      "correct_auto": 3,
+      "details": 3,
+      "appended_credits": 3
+    },
+    "changes": [],
+    "missing": [
+      {
+        "path": "Genialnyj.plan.2026.AMZN.WEB-DLRip.AVC.mkv",
+        "A": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "B": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ]
+      },
+      {
+        "path": "Konklav.2024.AMZN.WEB-DLRip.AVC.mkv",
+        "A": [
+          "/3/movie/974576?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/974576?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Podarok.2015.D.HDRip.2.05GB.avi",
+        "A": [
+          "/3/movie/278095?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/278095?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Vrag.2013.DUAL.BDRip.x264.-HELLYWOOD.mkv",
+        "A": [
+          "/3/movie/173980?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/173980?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Annihilation 2018 WEBRip 1080p-LQ.mkv",
+        "A": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "40 свиданий, 40 ночей_2026_WEB-DLRip.avi",
+        "A": [
+          "/3/movie/1431804?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/1431804?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Chernaya babochka 2017 HDRip.avi",
+        "A": [
+          "/3/search/movie?language=uk-UA&query=%D0%A7%D0%B5%D1%80%D0%BD%D0%B0%D1%8F+%D0%B1%D0%B0%D0%B1%D0%BE%D1%87%D0%BA%D0%B0"
+        ],
+        "B": [
+          "/3/search/movie?language=uk-UA&query=%D0%A7%D0%B5%D1%80%D0%BD%D0%B0%D1%8F+%D0%B1%D0%B0%D0%B1%D0%BE%D1%87%D0%BA%D0%B0"
+        ]
+      },
+      {
+        "path": "Oculus 2013 BDRip.avi",
+        "A": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ],
+        "B": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ]
+      },
+      {
+        "path": "Охрана звёзд.2026.DUB.WEB-DLRip.x264.seleZen.mkv",
+        "A": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ]
+      },
+      {
+        "path": "Oculus (2013).mkv",
+        "A": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ],
+        "B": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ]
+      },
+      {
+        "path": "Taking Chance (2009).mkv",
+        "A": [
+          "/3/movie/25405?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/25405?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Забирая Чэнса.mkv",
+        "A": [
+          "/3/movie/25405/credits?language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/25405/credits?language=uk-UA"
+        ]
+      },
+      {
+        "path": "The Banshees of Inisherin (2022).mkv",
+        "A": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Банші Інішеріна.mkv",
+        "A": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Masterplan (2026).mkv",
+        "A": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "B": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ]
+      },
+      {
+        "path": "Genialnyj plan (2026).mkv",
+        "A": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "B": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ]
+      },
+      {
+        "path": "Гениальный план.mkv",
+        "A": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "B": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ]
+      },
+      {
+        "path": "Охрана звёзд (2026).mkv",
+        "A": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ]
+      },
+      {
+        "path": "Охрана звезд (2026).mkv",
+        "A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D0%B5%D0%B7%D0%B4"
+        ],
+        "B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D0%B5%D0%B7%D0%B4"
+        ]
+      },
+      {
+        "path": "Okhrana zvyozd.mkv",
+        "A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D1%91%D0%B7%D0%B4"
+        ],
+        "B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D1%91%D0%B7%D0%B4"
+        ]
+      },
+      {
+        "path": "Unlocked (2017).mkv",
+        "A": [
+          "/3/movie/291276?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/291276?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Futurama S01.mkv",
+        "A": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Futurama S8.mkv",
+        "A": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Футурама S01.mkv",
+        "A": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Rick and Morty The Anime S01 (2024).mkv",
+        "A": [
+          "/3/search/tv?language=en-US&query=Rick+and+Morty+The+Anime"
+        ],
+        "B": [
+          "/3/search/tv?language=en-US&query=Rick+and+Morty+The+Anime"
+        ]
+      },
+      {
+        "path": "Рік і Морті S01.mkv",
+        "A": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Рик и Морти S01.mkv",
+        "A": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Annihilation (2018).mkv",
+        "A": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Анігіляція.mkv",
+        "A": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Аннигиляция.mkv",
+        "A": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "King Kong (1933).mkv",
+        "A": [
+          "/3/movie/244?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/244?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "King Kong (2005).mkv",
+        "A": [
+          "/3/movie/254?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/254?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "The Office S01 (2005).mkv",
+        "A": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "The Office S01 (2001).mkv",
+        "A": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "B": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Breaking Bad S01 (2008).mkv",
+        "A": [
+          "/3/search/tv?language=en-US&query=Breaking+Bad"
+        ],
+        "B": [
+          "/3/search/tv?language=en-US&query=Breaking+Bad"
+        ]
+      },
+      {
+        "path": "Better Call Saul S01.mkv",
+        "A": [
+          "/3/tv/60059?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/tv/60059?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Пуститися берега S01.mkv",
+        "A": [
+          "/3/tv/1396?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/tv/1396?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Гра престолів S01 (2011).mkv",
+        "A": [
+          "/3/search/tv?language=uk-UA&query=%D0%93%D1%80%D0%B0+%D0%BF%D1%80%D0%B5%D1%81%D1%82%D0%BE%D0%BB%D1%96%D0%B2"
+        ],
+        "B": [
+          "/3/search/tv?language=uk-UA&query=%D0%93%D1%80%D0%B0+%D0%BF%D1%80%D0%B5%D1%81%D1%82%D0%BE%D0%BB%D1%96%D0%B2"
+        ]
+      },
+      {
+        "path": "Гаррі Поттер і філософський камінь (2001).mkv",
+        "A": [
+          "/3/movie/671?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/671?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Властелин колец Братство кольца (2001).mkv",
+        "A": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D0%BB%D0%B0%D1%81%D1%82%D0%B5%D0%BB%D0%B8%D0%BD+%D0%BA%D0%BE%D0%BB%D0%B5%D1%86+%D0%91%D1%80%D0%B0%D1%82%D1%81%D1%82%D0%B2%D0%BE+%D0%BA%D0%BE%D0%BB%D1%8C%D1%86%D0%B0&year=2001"
+        ],
+        "B": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D0%BB%D0%B0%D1%81%D1%82%D0%B5%D0%BB%D0%B8%D0%BD+%D0%BA%D0%BE%D0%BB%D0%B5%D1%86+%D0%91%D1%80%D0%B0%D1%82%D1%81%D1%82%D0%B2%D0%BE+%D0%BA%D0%BE%D0%BB%D1%8C%D1%86%D0%B0&year=2001"
+        ]
+      },
+      {
+        "path": "La casa de papel S01 (2017).mkv",
+        "A": [
+          "/3/search/tv?language=en-US&query=La+casa+de+papel"
+        ],
+        "B": [
+          "/3/search/tv?language=en-US&query=La+casa+de+papel"
+        ]
+      },
+      {
+        "path": "El laberinto del fauno (2006).mkv",
+        "A": [
+          "/3/movie/1417?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/1417?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Le Fabuleux Destin d'Amélie Poulain.mkv",
+        "A": [
+          "/3/movie/194?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/194?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Intouchables (2011).mkv",
+        "A": [
+          "/3/movie/77338?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/77338?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Cidade de Deus (2002).mkv",
+        "A": [
+          "/3/movie/598?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/598?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "Das Leben der Anderen.mkv",
+        "A": [
+          "/3/movie/582?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/582?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "千と千尋の神隠し (2001).mkv",
+        "A": [
+          "/3/movie/129?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/129?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "path": "기생충 (2019).mkv",
+        "A": [
+          "/3/movie/496243?append_to_response=credits&language=uk-UA"
+        ],
+        "B": [
+          "/3/movie/496243?append_to_response=credits&language=uk-UA"
+        ]
+      }
+    ],
+    "paired_decisions": [
+      {
+        "path": "Banshi.Inisherina.2022.WEB-DLRip/Banshi.Inisherina.2022.WEB-DLRip.avi",
+        "oracle": "movie:674324",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi",
+        "oracle": "movie:207686",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        }
+      },
+      {
+        "path": "Ebigejl.2024.WEB-DLRip.AVC.mkv",
+        "oracle": "movie:1111873",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        }
+      },
+      {
+        "path": "Iz.Tmy.2O16.D.BDRip.H.264.NNM-CLUB.mkv",
+        "oracle": "movie:312831",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 2
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 2
+        }
+      },
+      {
+        "path": "Kanikuly.mechty.2014.RUS.BDRip.XviD.AC3.-HQCLUB.avi",
+        "oracle": "movie:276843",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Konec tura 2O15 HDRip 1400.avi",
+        "oracle": "movie:249688",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Luchshee.Predlojenie.2013.Dual.BDRip-AVC.mkv",
+        "oracle": "movie:152742",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 6
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 6
+        }
+      },
+      {
+        "path": "Odnim.menshe.2013.D.HDRip.avi",
+        "oracle": "movie:102362",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Plennicy_2013_BDRip_Dub_by_Dalemake.avi",
+        "oracle": "movie:146233",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Sekretnyi.Agent.2017.DUAL.BDRip.NNM-CLUB.mkv",
+        "oracle": "movie:291276",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 6
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 6
+        }
+      },
+      {
+        "path": "Stuk.v.hizhine.2023.AMZN.WEB-DLRip.AVC.mkv",
+        "oracle": "movie:631842",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Tri.Iksa.2.Novy'y.Uroven'.2005.DUAL.BDRip.XviD.AC3.-HQCLUB/Tri.Iksa.2.Novy'y.Uroven'.2005.DUAL.BDRip.XviD.AC3.-HQCLUB.avi",
+        "oracle": "movie:11679",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Ubiystvennyiy.podkast.2022.WEB-DLRip.ELEKTRI4KA.UNIONGANG/Ubiystvennyiy.podkast.2022.WEB-DLRip.ELEKTRI4KA.UNIONGANG.avi",
+        "oracle": "movie:842948",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Uspet.Do.Polunochi.1988.DUAL.BDRip.XviD.AC3.-HRIME/Uspet.Do.Polunochi.1988.DUAL.BDRip.XviD.AC3.-HRIME.avi",
+        "oracle": "movie:9013",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Vorovka_knig_(2013).HDRip-AVC.DUB.ENG_[All.Films][RG].mkv",
+        "oracle": "movie:203833",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Vremya.Ubivat.1996.TRIPLE.BDRip-AVC.AC3.-HRIME.mkv",
+        "oracle": "movie:1645",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Zabiraja.Chjensa.2009.P.DVDRip.avi",
+        "oracle": "movie:25405",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 6
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 6
+        }
+      },
+      {
+        "path": "Zabiraja Chjensa (2009).mkv",
+        "oracle": "movie:25405",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        }
+      },
+      {
+        "path": "Забирая Чйенса (2009).mkv",
+        "oracle": "movie:25405",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 4
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 4
+        }
+      },
+      {
+        "path": "Banshi Inisherina (2022).mkv",
+        "oracle": "movie:674324",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Гениалный план.mkv",
+        "oracle": "movie:1561726",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 3
+        }
+      },
+      {
+        "path": "Guarding Stars (2026).mkv",
+        "oracle": "movie:1551025",
+        "A": {
+          "Type": "movie",
+          "ID": 1551025,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 1551025,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        }
+      },
+      {
+        "path": "Sekretnyi Agent (2017).mkv",
+        "oracle": "movie:291276",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 5
+        }
+      },
+      {
+        "path": "Секретний Агент (2017).mkv",
+        "oracle": "movie:291276",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 4
+        },
+        "B": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true,
+          "tmdb_get": 4
+        }
+      },
+      {
+        "path": "Rick and Morty S07E05 (2023).mkv",
+        "oracle": "tv:60625",
+        "A": {
+          "Type": "tv",
+          "ID": 60625,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 60625,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        }
+      },
+      {
+        "path": "Rick and Morty S01.mkv",
+        "oracle": "tv:60625",
+        "A": {
+          "Type": "tv",
+          "ID": 60625,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        },
+        "B": {
+          "Type": "tv",
+          "ID": 60625,
+          "Review": false,
+          "Reason": "",
+          "AI": false,
+          "tmdb_get": 2
+        }
+      }
+    ]
+  }
+}

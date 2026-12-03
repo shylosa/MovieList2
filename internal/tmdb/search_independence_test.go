@@ -436,7 +436,7 @@ func TestR2ParallelFileContexts(t *testing.T) {
 					case "/3/movie/42":
 						return r2Response(200, fixtureMovieDetails)
 					case "/3/tv/73":
-						return r2Response(200, r2TVDetails)
+						return r2Response(200, strings.TrimSuffix(r2TVDetails, "}")+`,"credits":{"cast":[]}}`)
 					default:
 						return nil, fmt.Errorf("unexpected path %s", req.URL.Path)
 					}

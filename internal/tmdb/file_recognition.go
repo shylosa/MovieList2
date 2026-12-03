@@ -87,6 +87,7 @@ type fileRecognition struct {
 	candidates map[recognitionID]*recognitionCandidate
 	order      []*recognitionCandidate
 	slots      int
+	dualTitle  bool
 }
 
 type recognitionDecision struct {
@@ -166,13 +167,16 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 
 	base := cleanReleaseTitle(r.parsed.CleanTitle, filepath.Base(r.filename))
 	parent, parentYear := r.parentTitle()
-	useParent := r.parsed.UseParentTitle && parent != ""
+	useParent := parent != "" && (r.parsed.UseParentTitle || r.parsed.StrictTV && reOnlyDigits.MatchString(base))
 	query := correctMixedQuery(base)
 	source := "basename"
 	if query != base {
 		source = "homoglyph"
 	}
 	var decision recognitionDecision
+	if first, second := bilingualReleaseTitles(base, filepath.Base(r.filename)); first != "" && !useParent {
+		return r.recognizeDualTitle(first, second)
+	}
 	if normalizeForCompare(base) != "" {
 		r.addQuery(titleQuery{base, "basename"})
 		if !useParent {

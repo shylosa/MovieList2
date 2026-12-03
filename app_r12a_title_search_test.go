@@ -371,6 +371,9 @@ func r12aTMDB(t *testing.T, f r12aFixture, obs *r12aObservation, cancel, stop fu
 			}
 			body := w.payload(w.localized)
 			body["overview"] = "Український опис цієї історії."
+			if params.Get("append_to_response") == "credits" {
+				body["credits"] = map[string]any{"cast": []any{}}
+			}
 			if f.poster {
 				body["poster_path"] = "/r12a.jpg"
 			}

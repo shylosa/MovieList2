@@ -81,7 +81,7 @@ func TestStage26DecisionBoundaries(t *testing.T) {
 				case "/3/search/movie":
 					return r2Response(200, `{"results":[{"id":8,"title":"Signal","release_date":"2024-01-01"}]}`)
 				case "/3/movie/8":
-					return r2Response(200, stage26Movie(8, "Signal", tc.year, tc.runtime, tc.countries, ""))
+					return r2Response(200, stage26Movie(8, "Signal", tc.year, tc.runtime, tc.countries, `,"credits":{"cast":[]}`))
 				default:
 					t.Fatalf("unexpected endpoint %s", req.URL.Path)
 					return nil, nil
@@ -185,7 +185,7 @@ func TestStage26StrictTV(t *testing.T) {
 				return r2Response(200, fmt.Sprintf(`{"results":[{"id":202282,"name":%q,"popularity":999},
 					{"id":%d,"name":%q,"first_air_date":"2013-01-01"}]}`, tc.title+" The Anime", tc.id, tc.title))
 			case fmt.Sprintf("/3/tv/%d", tc.id):
-				return r2Response(200, fmt.Sprintf(`{"id":%d,"name":"Українська назва","original_name":%q,"first_air_date":"2013-01-01","overview":"Розповідь про українські міста"}`, tc.id, tc.title))
+				return r2Response(200, fmt.Sprintf(`{"id":%d,"name":"Українська назва","original_name":%q,"first_air_date":"2013-01-01","overview":"Розповідь про українські міста","credits":{"cast":[]}}`, tc.id, tc.title))
 			default:
 				t.Fatalf("unexpected endpoint %s", req.URL.Path)
 				return nil, nil
@@ -208,7 +208,7 @@ func TestStage26VerificationBudget(t *testing.T) {
 			}
 			return r2Response(200, `{"results":[{"id":4,"title":"Signal","release_date":"2024-01-01"}]}`)
 		case "/3/movie/4":
-			return r2Response(200, stage26Movie(4, "Signal", 2024, 100, "[]", ""))
+			return r2Response(200, stage26Movie(4, "Signal", 2024, 100, "[]", `,"credits":{"cast":[]}`))
 		default:
 			t.Fatalf("a weak candidate displaced the reserve: %s", req.URL.Path)
 			return nil, nil

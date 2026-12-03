@@ -56,6 +56,35 @@ type tmdbNamedItem struct {
 
 type tmdbCredits struct {
 	Cast []tmdbNamedItem `json:"cast"`
+	id   int
+}
+
+func (c *tmdbCredits) UnmarshalJSON(data []byte) error {
+	*c = tmdbCredits{}
+	var payload struct {
+		ID   json.RawMessage  `json:"id"`
+		Cast []*tmdbNamedItem `json:"cast"`
+	}
+	if json.Unmarshal(data, &payload) != nil || payload.Cast == nil {
+		return nil // Optional section. Keep the typed Details root usable.
+	}
+	var id int
+	if len(payload.ID) > 0 && (json.Unmarshal(payload.ID, &id) != nil || id <= 0) {
+		return nil
+	}
+	cast := make([]tmdbNamedItem, 0, len(payload.Cast))
+	for _, item := range payload.Cast {
+		if item == nil || strings.TrimSpace(item.Name) == "" {
+			return nil
+		}
+		cast = append(cast, *item)
+	}
+	c.Cast, c.id = cast, id
+	return nil
+}
+
+func (c tmdbCredits) validFor(id int) bool {
+	return c.Cast != nil && (c.id == 0 || c.id == id)
 }
 
 type recognitionMetadata struct {
@@ -114,6 +143,9 @@ func (c *Client) loadMovieDetails(ctx context.Context, url string, id int) (tmdb
 	if err := ctx.Err(); err != nil {
 		return d, err
 	}
+	if !d.Credits.validFor(id) {
+		d.Credits = tmdbCredits{}
+	}
 	return d, d.verify(MediaTypeMovie, id)
 }
 
@@ -124,6 +156,9 @@ func (c *Client) loadTVDetails(ctx context.Context, url string, id int) (tmdbTVD
 	}
 	if err := ctx.Err(); err != nil {
 		return d, err
+	}
+	if !d.Credits.validFor(id) {
+		d.Credits = tmdbCredits{}
 	}
 	return d, d.verify(MediaTypeTV, id)
 }

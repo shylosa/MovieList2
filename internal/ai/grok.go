@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"movielist-app/internal/utils"
 )
@@ -42,7 +43,10 @@ func (c *Client) callGrok(ctx context.Context, prompt string) (string, error) {
 	return c.callGrokModel(ctx, prompt, c.getGrokModels()[0])
 }
 
-func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (_ string, requestErr error) {
+func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (resultText string, requestErr error) {
+	ctx, cancel := c.withModelBudget(ctx)
+	defer cancel()
+	defer finishModelAttempt(ctx, &resultText, &requestErr)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -55,11 +59,15 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (_ str
 		return "", fmt.Errorf("grok: API key not configured")
 	}
 
+	reasoning := ""
+	if strings.HasPrefix(model, "grok-3-mini") {
+		reasoning = "low"
+	}
 	payload, err := json.Marshal(grokRequest{
 		Model:           model,
 		Messages:        []grokMessage{{Role: "user", Content: prompt}},
 		Temperature:     0.1,
-		ReasoningEffort: "none",
+		ReasoningEffort: reasoning,
 	})
 	if err != nil {
 		return "", err
@@ -73,7 +81,11 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (_ str
 	req.Header.Set("Authorization", "Bearer "+c.cfg.GrokAPIKey)
 
 	observation := startAIRequest(ctx, "grok", model)
-	defer func() { observation.finish(requestErr) }()
+	observation.thinking = reasoning
+	defer func() {
+		finishModelAttempt(ctx, &resultText, &requestErr)
+		observation.finish(requestErr)
+	}()
 	resp, err := c.grokHTTPClient.Do(req)
 	if resp != nil {
 		observation.status = resp.StatusCode

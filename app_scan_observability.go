@@ -67,6 +67,11 @@ func recognitionContext(ctx context.Context, filename string) context.Context {
 	return ctx
 }
 
+func budgetedRecognitionContext(ctx context.Context, filename, phase string) context.Context {
+	unit := recognitionUnitFor(ctx, filename)
+	return utils.LogScope(ctx, &unit.counts, "recognition_id", unit.id, "file_key", utils.FileKey(filename), "recognition_phase", phase)
+}
+
 func (log *recognitionLog) finish(ctx context.Context) {
 	for _, u := range log.units {
 		u.finish(ctx)
@@ -106,6 +111,12 @@ func (u *recognitionUnit) finish(ctx context.Context) {
 	if u.saved != nil {
 		fields = append(fields, "saved_tmdb_id", u.saved.TmdbID, "saved_media_type", u.saved.MediaType,
 			"saved_needs_review", u.saved.NeedsReview, "saved_review_reason", u.saved.ReviewReason)
+	}
+	if outcome == "incomplete" {
+		switch u.reason {
+		case "provider_timeout", "batch_deadline", "stage_deadline", "deadline_exceeded":
+			utils.CountRequest(u.ctx, "recognition.ai_deadline")
+		}
 	}
 	utils.CountRequest(u.ctx, "recognition.completed")
 	utils.CountRequest(u.ctx, "recognition."+outcome)

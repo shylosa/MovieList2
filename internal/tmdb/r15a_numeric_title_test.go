@@ -95,7 +95,11 @@ func TestR15ANumericTitleIdentity(t *testing.T) {
 					if req.URL.Path == "/3/movie/102" {
 						id, year = 102, 2024
 					}
-					return r2Response(200, fmt.Sprintf(`{"id":%d,"title":"1917","original_title":"1917","release_date":"%d-01-01","overview":"Опис фільму українською"}`, id, year))
+					extra := ""
+					if req.URL.Query().Get("append_to_response") == "credits" {
+						extra = `,"credits":{"cast":[]}`
+					}
+					return r2Response(200, fmt.Sprintf(`{"id":%d,"title":"1917","original_title":"1917","release_date":"%d-01-01","overview":"Опис фільму українською"%s}`, id, year, extra))
 				default:
 					t.Fatalf("unexpected local request %s", req.URL.Path)
 					return nil, nil

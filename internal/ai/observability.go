@@ -27,14 +27,15 @@ func WithRecognitionMembers(ctx context.Context, members map[string]RecognitionL
 }
 
 type aiBatch struct {
-	id       string
-	parent   context.Context
-	ctx      context.Context
-	started  time.Time
-	inputs   int
-	attempts int
-	received int
-	valid    int
+	id          string
+	parent      context.Context
+	ctx         context.Context
+	started     time.Time
+	inputs      int
+	attempts    int
+	received    int
+	valid       int
+	undelivered int
 }
 
 func startAIBatch(ctx context.Context, operation string, size int) *aiBatch {
@@ -73,16 +74,24 @@ func startLocalizationBatch(ctx context.Context, operation string, items []BulkT
 func (b *aiBatch) finish(err error) {
 	outcome := "success"
 	switch {
-	case b.ctx.Err() != nil || errors.Is(err, context.Canceled):
+	case errors.Is(b.ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled):
 		outcome = "cancelled"
+	case errors.Is(b.ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+		outcome = "timeout"
 	case err != nil:
 		outcome = "error"
 	case b.attempts == 0:
 		outcome = "no_request"
+	case b.undelivered > 0:
+		outcome = "partial"
+	}
+	reason := BudgetReason(b.ctx)
+	if reason == "" && errors.Is(err, context.DeadlineExceeded) {
+		reason = "provider_timeout"
 	}
 	utils.LoggerWithTrace(b.ctx).Info("ai_batch_completed", "outcome", outcome, "input_count", b.inputs,
 		"received_count", b.received, "valid_count", b.valid, "api_calls", b.attempts,
-		"duration_ms", time.Since(b.started).Milliseconds())
+		"duration_ms", time.Since(b.started).Milliseconds(), "reason_code", reason, "undelivered_count", b.undelivered)
 }
 
 func noteChatResults(ctx context.Context, count int) {
@@ -105,6 +114,7 @@ type aiRequest struct {
 	ctx      context.Context
 	provider string
 	model    string
+	thinking string
 	started  time.Time
 	status   int
 	usage    map[string]int64
@@ -117,7 +127,10 @@ func startAIRequest(ctx context.Context, provider, model string) *aiRequest {
 }
 
 func (r *aiRequest) finish(err error) {
-	fields := []any{"model", r.model, "usage", r.usage, "choices_count", r.choices}
+	budget, _ := r.ctx.Value(budgetKey{}).(budgetDeadlines)
+	fields := []any{"model", r.model, "usage", r.usage, "choices_count", r.choices,
+		"model_timeout_ms", ModelTimeout.Milliseconds(), "batch_remaining_ms", remainingMillis(budget.batch),
+		"stage_remaining_ms", remainingMillis(budget.stage), "thinking_or_reasoning", r.thinking}
 	if batch, ok := r.ctx.Value(aiBatchKey{}).(*aiBatch); ok {
 		batch.attempts++
 		if r.results != nil {
@@ -129,7 +142,11 @@ func (r *aiRequest) finish(err error) {
 		fields = append(fields, "received_count", *r.results)
 	}
 	if err != nil {
-		fields = append(fields, "reason_code", aiFailureReason(err, r.status))
+		reason := BudgetReason(r.ctx)
+		if reason == "" {
+			reason = aiFailureReason(err, r.status)
+		}
+		fields = append(fields, "reason_code", reason)
 	}
 	utils.LogRequest(r.ctx, r.provider, "generation", r.started, r.status, err, fields...)
 }
@@ -141,7 +158,7 @@ func aiFailureReason(err error, status int) string {
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline_exceeded"
+		return "provider_timeout"
 	case status == 429:
 		return "rate_limited"
 	case isQuotaExhaustedError(err):
@@ -158,6 +175,13 @@ func aiFailureReason(err error, status int) string {
 func logAIFallback(ctx context.Context, from, to, reason string) {
 	utils.LoggerWithTrace(ctx).Warn("ai_fallback", slog.String("from_provider", from),
 		slog.String("to_provider", to), slog.String("reason_code", reason))
+}
+
+func logModelFallback(ctx context.Context, provider, model string, prior error) {
+	if prior != nil {
+		utils.LoggerWithTrace(ctx).Info("ai_model_fallback", "provider", provider, "model", model,
+			"reason_code", aiFailureReason(prior, 0))
+	}
 }
 
 func (r *aiRequest) geminiResponse(resp *genai.GenerateContentResponse, err error) {

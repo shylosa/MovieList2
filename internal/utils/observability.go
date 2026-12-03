@@ -80,6 +80,8 @@ func LogRequest(ctx context.Context, provider, category string, started time.Tim
 	outcome := "success"
 	level := slog.LevelInfo
 	switch {
+	case category == "generation" && errors.Is(err, context.DeadlineExceeded):
+		outcome, level = "timeout", slog.LevelWarn
 	case err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled)):
 		outcome = "cancelled"
 	case status == 404 && provider == "tmdb" && category != "posters":

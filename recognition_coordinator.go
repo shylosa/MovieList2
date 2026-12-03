@@ -406,13 +406,19 @@ func (a *App) processGeminiQueue(ctx context.Context, paths []string, aiClient *
 }
 
 func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, aiClient *ai.Client, semanticRetry bool) []string {
-	var recognizedFiles []string
 	if _, ok := ctx.Value(recognitionLogKey{}).(*recognitionLog); !ok {
 		var recognition *recognitionLog
 		ctx, recognition = startRecognitionLog(ctx)
 		defer recognition.finish(ctx)
 	}
 
+	stageCtx, cancelStage := ai.WithStageBudget(ctx, ai.RecognitionTimeout)
+	defer cancelStage()
+	return a.processGeminiQueueWithinBudget(ctx, stageCtx, paths, aiClient, semanticRetry)
+}
+
+func (a *App) processGeminiQueueWithinBudget(ctx, stageCtx context.Context, paths []string, aiClient *ai.Client, semanticRetry bool) []string {
+	var recognizedFiles []string
 	const batchSize = 10
 	total := len(paths)
 	totalBatches := (total + batchSize - 1) / batchSize
@@ -465,39 +471,22 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 		if ctx.Err() != nil {
 			break
 		}
-		for _, fname := range batchFnames {
-			recognitionUnitFor(ctx, fname).aiStarted = true
-		}
-		batchCtx := ai.WithRecognitionMembers(ctx, members)
-		results, err := aiClient.RecognizeBulk(batchCtx, contexts)
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		batchCtx, cancelBatch := ai.WithBatchBudget(ai.WithRecognitionMembers(stageCtx, members))
+		var results []*ai.RecognizedTitle
+		var batchErr error
+		if stageCtx.Err() == nil {
 			for _, fname := range batchFnames {
-				unit := recognitionUnitFor(ctx, fname)
-				unit.outcome, unit.finished = "cancelled", time.Now()
+				recognitionUnitFor(ctx, fname).aiStarted = true
 			}
+			results, batchErr = aiClient.RecognizeBulk(batchCtx, contexts)
+		}
+		if ctx.Err() != nil {
+			cancelBatch()
 			break
 		}
-		if err != nil {
-			a.logFront(fmt.Sprintf("⚠️ Gemini помилка пачки %d: %v", currentBatchIdx, err))
-			utils.LoggerWithTrace(ctx).Warn("gemini_batch_failed", slog.Int("batch", currentBatchIdx), slog.Any("error", err))
-
-			// Create placeholders for all files in this failed batch so they don't disappear.
-			var failedBatchMovies []storage.Movie
-			for j, path := range batch {
-				unit := recognitionUnitFor(ctx, batchFnames[j])
-				unit.outcome, unit.reason = "api_error", "ai_batch_failed"
-				a.appendUnresolvedFromMap(ctx, &failedBatchMovies, path, existingMovies)
-			}
-			if len(failedBatchMovies) > 0 {
-				errSave := a.db.SaveMoviesBatch(ctx, failedBatchMovies)
-				noteRecognitionPersistence(ctx, failedBatchMovies, errSave)
-				if errSave != nil {
-					utils.LoggerWithTrace(ctx).Error("batch_save_failed", slog.Any("error", errSave))
-				} else {
-					a.logRecognitionSnapshot(ctx, failedBatchMovies, "ai_failed_batch")
-				}
-			}
-			continue
+		if batchErr != nil {
+			utils.LoggerWithTrace(ctx).Warn("gemini_batch_failed", "batch", currentBatchIdx, "reason_code", ai.BudgetReason(batchCtx))
+			a.logFront(fmt.Sprintf("Не вдалося отримати всі відповіді AI у пачці %d.", currentBatchIdx))
 		}
 
 		verified := make([]storage.Movie, len(batch))
@@ -507,24 +496,54 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 		var retrySlots []int
 		for j, path := range batch {
 			if ctx.Err() != nil {
+				cancelBatch()
 				return recognizedFiles
 			}
 			processed++
 			fname := batchFnames[j]
+			if stageCtx.Err() != nil || j >= len(results) || results[j] == nil {
+				unit := recognitionUnitFor(ctx, fname)
+				unit.outcome, unit.reason = "incomplete", ai.BudgetReason(stageCtx)
+				if unit.reason == "" {
+					unit.reason = ai.BudgetReason(batchCtx)
+				}
+				if unit.reason == "" {
+					switch {
+					case errors.Is(batchErr, context.DeadlineExceeded):
+						unit.reason = "provider_timeout"
+					case batchErr != nil:
+						unit.outcome, unit.reason = "api_error", "ai_batch_failed"
+					default:
+						unit.reason = "ai_slot_undelivered"
+					}
+				}
+				if unit.reason == "ai_slot_undelivered" && semanticRetry && lookupErr == nil && existingMovies[fname].TmdbID == 0 {
+					input := contexts[j]
+					input.ParentDir = ""
+					input.PreviousRejection = "missing_or_conflicting_response"
+					retryInputs, retrySlots = append(retryInputs, input), append(retrySlots, j)
+				}
+				continue
+			}
 			rec := results[j]
-			if rec == nil || rec.ENTitle == "" {
+			if rec.ENTitle == "" {
 				a.logFront(fmt.Sprintf("⚠️ Gemini не розпізнав: '%s'", fname))
 				a.emitProgress(processed, total, "❓ Не розпізнано: "+fname)
 			} else {
 				a.emitProgress(processed, total, "🤖 Gemini: "+rec.ENTitle)
 			}
-			verifyCtx := utils.LogScope(recognitionContext(ctx, fname), nil, "recognition_phase", "ai_verification")
+			verifyCtx := budgetedRecognitionContext(stageCtx, fname, "ai_verification")
 			movie, rejection, err := a.verifyQueueHypothesis(verifyCtx, path, rec, nil)
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-				unit := recognitionUnitFor(ctx, fname)
-				unit.outcome, unit.finished = "cancelled", time.Now()
+			if ctx.Err() != nil {
+				cancelBatch()
 				return recognizedFiles
 			}
+			if stageCtx.Err() != nil {
+				unit := recognitionUnitFor(ctx, fname)
+				unit.outcome, unit.reason = "incomplete", ai.BudgetReason(stageCtx)
+				continue
+			}
+
 			verified[j] = movie
 			completed[j] = err == nil
 			noteAIRecognition(ctx, fname, movie, rejection, err)
@@ -538,16 +557,15 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 			input.PreviousRejection = rejection
 			// Keep the basename and parsed file evidence, without sending directory names.
 			input.ParentDir = ""
-			if rec != nil {
-				input.PreviousENTitle, input.PreviousModel = rec.ENTitle, rec.Model
-			}
+			input.PreviousENTitle, input.PreviousModel = rec.ENTitle, rec.Model
 			retryInputs, retrySlots = append(retryInputs, input), append(retrySlots, j)
 		}
 
 		var retried map[string]bool
-		if len(retryInputs) > 0 && ctx.Err() == nil {
+		var retryErr error
+		if len(retryInputs) > 0 && batchCtx.Err() == nil && batchErr == nil {
 			// A manual confirmation can arrive while the first pass is in flight.
-			current, err := a.db.GetMoviesByFilenames(ctx, batchFnames)
+			current, err := a.db.GetMoviesByFilenames(batchCtx, batchFnames)
 			if err != nil {
 				utils.LoggerWithTrace(ctx).Warn("semantic_retry_lookup_failed")
 			} else {
@@ -562,35 +580,36 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 				retryInputs, retrySlots = retryInputs[:n], retrySlots[:n]
 
 				retries, err := aiClient.RetryRecognition(batchCtx, retryInputs)
-				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				retryErr = err
+				if ctx.Err() != nil {
+					cancelBatch()
 					return recognizedFiles
 				}
 				if err != nil {
-					utils.LoggerWithTrace(ctx).Warn("ai_semantic_retry_failed")
-				} else {
-					for _, slot := range retrySlots {
-						completed[slot] = true
-					}
+					utils.LoggerWithTrace(ctx).Warn("ai_semantic_retry_failed", "reason_code", ai.BudgetReason(batchCtx))
 				}
 				for i, rec := range retries {
-					if ctx.Err() != nil {
-						return recognizedFiles
-					}
-					if rec == nil || rec.ENTitle == "" {
-						continue
-					}
 					slot := retrySlots[i]
 					fname := batchFnames[slot]
-					verifyCtx := utils.LogScope(recognitionContext(ctx, fname), nil, "recognition_phase", "semantic_verification")
+					if stageCtx.Err() != nil || rec == nil {
+						continue
+					}
+					if rec.ENTitle == "" {
+						completed[slot] = true
+						continue
+					}
+					verifyCtx := budgetedRecognitionContext(stageCtx, fname, "semantic_verification")
 					var candidate storage.ReviewCandidate
 					movie, rejection, err := a.verifyQueueHypothesis(verifyCtx, batch[slot], rec, &candidate)
-					if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-						unit := recognitionUnitFor(ctx, fname)
-						unit.outcome, unit.finished = "cancelled", time.Now()
+					if ctx.Err() != nil {
+						cancelBatch()
 						return recognizedFiles
 					}
+					if stageCtx.Err() != nil {
+						break
+					}
 					noteAIRecognition(ctx, fname, movie, rejection, err)
-					completed[slot] = completed[slot] && err == nil
+					completed[slot] = err == nil
 					if completed[slot] && candidate.Valid() {
 						reviewCandidates[fname] = candidate
 					}
@@ -604,6 +623,26 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 				}
 			}
 		}
+
+		retryReason := ai.BudgetReason(batchCtx)
+		if retryReason == "" && (errors.Is(batchErr, context.DeadlineExceeded) || errors.Is(retryErr, context.DeadlineExceeded)) {
+			retryReason = "provider_timeout"
+		}
+		for _, slot := range retrySlots {
+			if completed[slot] {
+				continue
+			}
+			unit := recognitionUnitFor(ctx, batchFnames[slot])
+			switch {
+			case retryReason != "":
+				unit.outcome, unit.reason = "incomplete", retryReason
+			case retryErr != nil:
+				unit.outcome, unit.reason = "api_error", "ai_semantic_retry_failed"
+			case unit.outcome == "unresolved":
+				unit.outcome, unit.reason = "incomplete", "ai_semantic_slot_undelivered"
+			}
+		}
+		cancelBatch()
 
 		if ctx.Err() != nil {
 			return recognizedFiles
@@ -621,6 +660,16 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 			}
 		}
 
+		if batchErr != nil && len(results) == 0 && !errors.Is(batchErr, context.DeadlineExceeded) {
+			err := a.db.SaveMoviesBatch(ctx, moviesToSave)
+			noteRecognitionPersistence(ctx, moviesToSave, err)
+			if err != nil {
+				utils.LoggerWithTrace(ctx).Error("batch_save_failed", slog.Any("error", err))
+			} else {
+				a.logRecognitionSnapshot(ctx, moviesToSave, "ai_failed_batch")
+			}
+			continue
+		}
 		saved, err := a.commitRecognitionBatch(ctx, moviesToSave, "gemini_queue", retried, reviewCandidates)
 		if err != nil {
 			utils.LoggerWithTrace(ctx).Error("batch_save_failed", slog.Any("error", err))
@@ -633,8 +682,9 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 		}
 	}
 
-	if ctx.Err() == nil {
-		a.logFront("✅ Gemini черга оброблена!")
+	if ctx.Err() == nil && stageCtx.Err() != nil {
+		utils.LoggerWithTrace(ctx).Warn("ai_stage_deadline", "reason_code", ai.BudgetReason(stageCtx))
+		a.logFront("Вичерпано час на AI-розпізнавання. Непідтверджені файли потребують перевірки.")
 	}
 	return recognizedFiles
 }

@@ -98,11 +98,7 @@ func TestCallGrok_HappyPath(t *testing.T) {
 	}
 }
 
-// TestCallGrok_ReasoningEffortNone verifies that the request body contains
-// "reasoning_effort":"none" to prevent <think>...</think> blocks from grok-3-mini.
-// Since callGrok does NOT strip thinking tokens, the fix relies entirely on
-// sending reasoning_effort="none" in the API request.
-func TestCallGrok_ReasoningEffortNone(t *testing.T) {
+func TestCallGrok_ReasoningEffortLow(t *testing.T) {
 	var capturedBody []byte
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,13 +128,13 @@ func TestCallGrok_ReasoningEffortNone(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// Verify the request body contains reasoning_effort:"none"
+	// Verify the request body contains reasoning_effort:"low"
 	var reqBody grokRequest
 	if err := json.Unmarshal(capturedBody, &reqBody); err != nil {
 		t.Fatalf("failed to parse captured request body: %v", err)
 	}
-	if reqBody.ReasoningEffort != "none" {
-		t.Errorf("expected reasoning_effort='none', got '%s'", reqBody.ReasoningEffort)
+	if reqBody.ReasoningEffort != "low" {
+		t.Errorf("expected reasoning_effort='low', got '%s'", reqBody.ReasoningEffort)
 	}
 }
 

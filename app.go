@@ -670,7 +670,7 @@ func (a *App) RunScan() {
 				case metrics["recognition.storage_error"] > 0:
 					scanOutcome = "storage_error"
 				case metrics["recognition.api_error"] > 0 || metrics["recognition.incomplete"] > 0 ||
-					metrics["recognition.cancelled"] > 0 || metrics["scan.storage_filter_error"] > 0:
+					metrics["recognition.cancelled"] > 0 || metrics["scan.storage_filter_error"] > 0 || metrics["localization.timeout"] > 0:
 					scanOutcome = "degraded"
 				}
 			}
@@ -691,10 +691,13 @@ func (a *App) RunScan() {
 
 			if !scanFinished {
 				msg := "Сканування завершено"
-				if stoppedByUser {
+				switch scanOutcome {
+				case "cancelled":
 					msg = "Сканування перервано користувачем"
+				case "degraded", "storage_error":
+					msg = "Сканування завершено частково."
 				}
-				finalization = a.finalizeScan(msg, !stoppedByUser)
+				finalization = a.finalizeScan(msg, !stoppedByUser && metrics["recognition.ai_deadline"] == 0 && metrics["localization.timeout"] == 0)
 			}
 			if scanOutcome == "completed" && finalization.failed() {
 				scanOutcome = "degraded"
@@ -818,16 +821,15 @@ func (a *App) RunScan() {
 		utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "housekeeping",
 			"duration_ms", time.Since(housekeepingStarted).Milliseconds())
 		if len(filesToProcess) == 0 {
-			localizationStarted := time.Now()
-			a.localizeStoredMovies(scanCtx, nil)
-			utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "localization",
-				"duration_ms", time.Since(localizationStarted).Milliseconds())
+			a.localizeScan(scanCtx, nil)
 			if scanCtx.Err() != nil {
 				return
 			}
-			a.cleanOrphanPostersAfterSuccess(scanCtx)
-			finalization = a.finalizeScan("Змін не знайдено.", true)
-			scanFinished = true
+			if counts.Snapshot()["localization.timeout"] == 0 {
+				a.cleanOrphanPostersAfterSuccess(scanCtx)
+				finalization = a.finalizeScan("Змін не знайдено.", true)
+				scanFinished = true
+			}
 			return
 		}
 
@@ -836,14 +838,9 @@ func (a *App) RunScan() {
 		// Автоматичне розпізнавання: TMDB → класифікація → commit → AI → TMDB-верифікація → commit.
 		recognition := a.recognizeAutomaticScan(scanCtx, filesToProcess)
 
-		localizationStarted := time.Now()
-		if len(recognition.translationQueue) > 0 {
-			a.processTranslationQueue(scanCtx, recognition.translationQueue, a.aiClient, nil)
-		}
-		a.localizeStoredMovies(scanCtx, recognition.translationQueue)
-		utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "localization",
-			"duration_ms", time.Since(localizationStarted).Milliseconds())
-		if scanCtx.Err() == nil {
+		a.localizeScan(scanCtx, recognition.translationQueue)
+		metrics := counts.Snapshot()
+		if scanCtx.Err() == nil && metrics["recognition.ai_deadline"] == 0 && metrics["localization.timeout"] == 0 {
 			a.cleanOrphanPostersAfterSuccess(scanCtx)
 		}
 	}()
@@ -1782,10 +1779,33 @@ func (a *App) openInExplorer(path string) {
 	}
 }
 
-// localizeStoredMovies retries localization for recognized records from earlier scans.
-// Entries already attempted in this scan are excluded to avoid duplicate AI calls.
+func (a *App) localizeScan(ctx context.Context, queue []string) {
+	started := time.Now()
+	stageCtx, cancel := ai.WithStageBudget(ctx, ai.LocalizationTimeout)
+	defer cancel()
+	if len(queue) > 0 {
+		a.processTranslationQueueWithinBudget(ctx, stageCtx, queue, a.aiClient, nil)
+	}
+	a.localizeStoredMoviesWithinBudget(ctx, stageCtx, queue)
+	reason := ai.BudgetReason(stageCtx)
+	if ctx.Err() == nil && errors.Is(stageCtx.Err(), context.DeadlineExceeded) {
+		utils.CountRequest(ctx, "localization.timeout")
+		a.logFront("Вичерпано час на локалізацію. Решта записів доступна для повторної спроби.")
+	}
+	utils.LoggerWithTrace(ctx).Info("scan_stage_completed", "stage", "localization",
+		"duration_ms", time.Since(started).Milliseconds(), "reason_code", reason)
+}
+
 func (a *App) localizeStoredMovies(ctx context.Context, attempted []string) {
-	if a.aiClient == nil || ctx.Err() != nil {
+	stageCtx, cancel := ai.WithStageBudget(ctx, ai.LocalizationTimeout)
+	defer cancel()
+	a.localizeStoredMoviesWithinBudget(ctx, stageCtx, attempted)
+}
+
+// localizeStoredMoviesWithinBudget retries localization for recognized records from earlier scans.
+// Entries already attempted in this scan are excluded to avoid duplicate AI calls.
+func (a *App) localizeStoredMoviesWithinBudget(ctx, stageCtx context.Context, attempted []string) {
+	if a.aiClient == nil || stageCtx.Err() != nil {
 		return
 	}
 	excluded := make(map[string]struct{}, len(attempted))
@@ -1793,20 +1813,20 @@ func (a *App) localizeStoredMovies(ctx context.Context, attempted []string) {
 		excluded[filename] = struct{}{}
 	}
 	var queue []string
-	err := a.db.ForEachRecognizedLocalization(ctx, func(filename, titleUA, plot string) error {
+	err := a.db.ForEachRecognizedLocalization(stageCtx, func(filename, titleUA, plot string) error {
 		if _, skip := excluded[filename]; !skip && needsStoredLocalization(titleUA, plot) {
 			queue = append(queue, filename)
 		}
 		return nil
 	})
 	if err != nil {
-		if ctx.Err() == nil {
+		if stageCtx.Err() == nil {
 			utils.LoggerWithTrace(ctx).Warn("localization_backfill_read_failed", slog.Any("error", err))
 		}
 		return
 	}
 	if len(queue) > 0 {
-		a.processTranslationQueue(ctx, queue, a.aiClient, nil)
+		a.processTranslationQueueWithinBudget(ctx, stageCtx, queue, a.aiClient, nil)
 	}
 }
 
@@ -1821,6 +1841,15 @@ func needsTranslation(s string) bool {
 }
 
 func (a *App) processTranslationQueue(ctx context.Context, filenames []string, aiClient *ai.Client, expectedTMDBIDs map[string]int) {
+	stageCtx, cancel := ai.WithStageBudget(ctx, ai.LocalizationTimeout)
+	defer cancel()
+	a.processTranslationQueueWithinBudget(ctx, stageCtx, filenames, aiClient, expectedTMDBIDs)
+}
+
+func (a *App) processTranslationQueueWithinBudget(ctx, stageCtx context.Context, filenames []string, aiClient *ai.Client, expectedTMDBIDs map[string]int) {
+	if stageCtx.Err() != nil {
+		return
+	}
 	logger := utils.LoggerWithTrace(ctx)
 	logger.Debug("localization_started", slog.Int("requested", len(filenames)))
 	a.logFront(fmt.Sprintf("🌍 Аналіз локалізації для %d файлів...", len(filenames)))
@@ -1830,7 +1859,7 @@ func (a *App) processTranslationQueue(ctx context.Context, filenames []string, a
 
 	// 1. Фільтруємо чергу: збираємо ТІЛЬКИ те, що дійсно треба перекладати
 	// 🟢 ОПТИМІЗАЦІЯ: Один масований запит замість N окремих
-	movies, err := a.db.GetMoviesByFilenames(ctx, filenames)
+	movies, err := a.db.GetMoviesByFilenames(stageCtx, filenames)
 	if err != nil {
 		slog.Error("failed_to_fetch_movies_for_translation", slog.Any("error", err))
 		return
@@ -1905,8 +1934,7 @@ func (a *App) processTranslationQueue(ctx context.Context, filenames []string, a
 	updatedCount := 0
 
 	for i := 0; i < totalItems; i += batchSize {
-		if ctx.Err() != nil {
-			a.logFront("🛑 Переклад перервано.")
+		if stageCtx.Err() != nil {
 			return
 		}
 
@@ -1919,8 +1947,11 @@ func (a *App) processTranslationQueue(ctx context.Context, filenames []string, a
 
 		a.logFront(fmt.Sprintf("📦 Переклад: пачка %d/%d (%d файлів)...", currentBatchIdx, totalBatches, len(batch)))
 
-		results, err := aiClient.TranslateBulk(ctx, batch)
+		results, err := aiClient.TranslateBulk(stageCtx, batch)
 		if err != nil {
+			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && stageCtx.Err() == nil {
+				utils.CountRequest(ctx, "localization.timeout")
+			}
 			logger.Debug("localization_batch_failed", slog.Int("batch", currentBatchIdx), slog.Bool("cancelled", ctx.Err() != nil))
 			a.logFront(fmt.Sprintf("⚠️ Помилка перекладу пачки %d: %v", currentBatchIdx, err))
 			continue
@@ -2009,7 +2040,7 @@ func (a *App) processTranslationQueue(ctx context.Context, filenames []string, a
 		}
 	}
 
-	if ctx.Err() == nil {
+	if stageCtx.Err() == nil {
 		logger.Debug("localization_completed", slog.Int("updated_records", updatedCount))
 		a.logFront(fmt.Sprintf("✅ Фаза перекладу завершена! Оновлено записів: %d", updatedCount))
 	}

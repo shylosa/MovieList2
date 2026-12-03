@@ -39,7 +39,10 @@ func IsGroqTextModel(name string) bool {
 	return false
 }
 
-func (c *Client) callGroq(ctx context.Context, prompt, model string) (_ string, requestErr error) {
+func (c *Client) callGroq(ctx context.Context, prompt, model string) (resultText string, requestErr error) {
+	ctx, cancel := c.withModelBudget(ctx)
+	defer cancel()
+	defer finishModelAttempt(ctx, &resultText, &requestErr)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -63,7 +66,7 @@ func (c *Client) callGroq(ctx context.Context, prompt, model string) (_ string, 
 	if strings.HasPrefix(model, "openai/gpt-oss-") {
 		payload.ReasoningEffort = "low"
 	}
-	if strings.HasPrefix(model, "qwen/") || strings.HasPrefix(model, "qwen-") {
+	if strings.HasPrefix(model, "qwen/qwen3") {
 		payload.ReasoningEffort = "none"
 	}
 	data, err := json.Marshal(payload)
@@ -83,7 +86,11 @@ func (c *Client) callGroq(ctx context.Context, prompt, model string) (_ string, 
 	}
 	c.groqCalls.Add(1)
 	observation := startAIRequest(ctx, "groq", model)
-	defer func() { observation.finish(requestErr) }()
+	observation.thinking = payload.ReasoningEffort
+	defer func() {
+		finishModelAttempt(ctx, &resultText, &requestErr)
+		observation.finish(requestErr)
+	}()
 	resp, err := client.Do(req)
 	if resp != nil {
 		observation.status = resp.StatusCode
@@ -118,8 +125,12 @@ func (c *Client) groqRecognizeFallback(ctx context.Context, prompt string) ([]Re
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		logModelFallback(ctx, "groq", model, lastErr)
 		raw, err := c.callGroq(ctx, prompt, model)
 		var result []RecognizedTitle
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil {
 			result, err = parseGroqRecognizeResponse(raw)
 		}
@@ -175,6 +186,7 @@ func (c *Client) groqTranslateFallback(ctx context.Context, prompt string) ([]Bu
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		logModelFallback(ctx, "groq", model, lastErr)
 		raw, err := c.callGroq(ctx, prompt, model)
 		var result []BulkTranslateItem
 		if err == nil {

@@ -55,7 +55,7 @@ func assertSearchFixture(t *testing.T, got, want []string, result any, err error
 	}
 }
 
-const fixtureMovieDetails = `{"id":42,"title":"Фільм","original_title":"Signal","release_date":"2024-01-01","overview":"Опис фільму"}`
+const fixtureMovieDetails = `{"id":42,"title":"Фільм","original_title":"Signal","release_date":"2024-01-01","overview":"Опис фільму","credits":{"cast":[]}}`
 const fixtureTVDetails = `{"id":42,"name":"Серіал","original_name":"Signal","first_air_date":"2024-01-01","overview":"Опис серіалу"}`
 const fixtureMovieDetailsCall = "/movie/42?api_key=REDACTED&append_to_response=credits&language=uk-UA"
 const fixtureTVDetailsCall = "/tv/42?api_key=REDACTED&append_to_response=credits&language=uk-UA"

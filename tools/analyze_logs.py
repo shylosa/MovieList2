@@ -46,6 +46,8 @@ TIMELINE_FIELDS = (
     "title_evidence", "title_class", "year_role", "movie_year_class", "runtime", "flpr",
     "production_countries", "country_priority", "strict_type", "append_to_response",
     "limit", "used", "reserved", "next_class", "alias_state", "translation_state",
+    "model_timeout_ms", "batch_remaining_ms", "stage_remaining_ms", "thinking_or_reasoning",
+    "undelivered_count", "search_year", "winner_tmdb_id",
 )
 HASH = re.compile(r"[a-f0-9]{64}")
 
@@ -154,6 +156,7 @@ class Scan:
     ai: dict = field(default_factory=dict)
     batches: dict = field(default_factory=dict)
     fallback: Counter = field(default_factory=Counter)
+    ai_request_reasons: Counter = field(default_factory=Counter)
     anomalies: Counter = field(default_factory=Counter)
 
     def batch(self, batch_id):
@@ -210,6 +213,7 @@ class Scan:
                     self.anomalies["duplicate_ai_batch_" + phase] += 1
                 state[phase] = {name: event.get(name) for name in (
                     "ai_operation", "input_count", "received_count", "valid_count", "api_calls", "outcome",
+                    "reason_code", "undelivered_count",
                 )}
         elif message == "filter_unprocessed_get_movies_failed":
             self.anomalies["storage_filter_errors"] += 1
@@ -242,6 +246,9 @@ class Scan:
             if not batch:
                 self.unit_http[unit][name] += 1
         if provider in ("gemini", "groq", "grok") and category == "generation":
+            reason = key(event, "reason_code")
+            if reason:
+                self.ai_request_reasons[reason] += 1
             group = (key(event, "ai_operation"), provider, key(event, "model"))
             metrics = self.ai.setdefault(group, {"requests": 0, "sum": Counter(), "known": Counter()})
             metrics["requests"] += 1
@@ -386,6 +393,18 @@ class Scan:
                                  "unknown": values["requests"] - known[name]}
                           for name in sorted(set(TOKENS) | known.keys())},
             })
+        batch_reasons = Counter()
+        undelivered = defaultdict(lambda: {"known_batches": 0, "slots": 0})
+        for batch in self.batches.values():
+            completed = batch.get("completed", {})
+            reason = key(completed, "reason_code")
+            if reason:
+                batch_reasons[reason] += 1
+            slots = completed.get("undelivered_count")
+            if number(slots):
+                group = undelivered[key(completed, "ai_operation") or "unknown"]
+                group["known_batches"] += 1
+                group["slots"] += slots
         return {
             "scan_id": self.scan_id, "session_id": self.session_id or None, "build": self.build,
             "schema": self.schema, "start": self.start.get("time"), "end": self.end.get("time"),
@@ -408,6 +427,8 @@ class Scan:
             "tmdb_appended_resources": dict(self.tmdb_appended) or None,
             "http_retries": dict(self.retries), "ai_requests": ai, "ai_batches": dict(batch_groups),
             "ai_provider_fallbacks": dict(self.fallback),
+            "ai_request_reasons": dict(self.ai_request_reasons),
+            "ai_batch_reasons": dict(batch_reasons), "ai_undelivered": dict(undelivered),
             "legacy_counters": {name: self.end.get(name) for name in LEGACY_HTTP} if legacy else {},
             "most_expensive_units": costly, "counter_differences": differences, "anomalies": dict(issues),
         }

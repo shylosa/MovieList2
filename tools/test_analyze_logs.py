@@ -54,6 +54,21 @@ def legacy_scan(scan="legacy", snapshots=(), **summary):
 
 
 class AnalyzeLogsTest(unittest.TestCase):
+    def test_ai_attempt_timeout_and_batch_deadline_stay_separate(self):
+        events = schema2()
+        events[8].update(outcome="timeout", reason_code="provider_timeout", usage=None,
+                         model_timeout_ms=30_000, stage_remaining_ms=140_000)
+        events[9].update(outcome="timeout", reason_code="batch_deadline", undelivered_count=1)
+        report, _ = analyze(self.write(events), selected_file="source:one/Example.mkv")
+        scan = report["scan"]
+        self.assertEqual(scan["ai_request_reasons"], {"provider_timeout": 1})
+        self.assertEqual(scan["ai_batch_reasons"], {"batch_deadline": 1})
+        self.assertEqual(scan["ai_undelivered"], {"recognition": {"known_batches": 1, "slots": 1}})
+        self.assertEqual(scan["ai_requests"][0]["usage"]["total_tokens"],
+                         {"sum": None, "known": 0, "unknown": 1})
+        attempt = next(e for e in report["file"]["timeline"] if e.get("reason_code") == "provider_timeout")
+        self.assertEqual(attempt["model_timeout_ms"], 30_000)
+
     def test_combined_details_counts_one_physical_request(self):
         events = schema2()
         details = {**events[4], "category": "details", "api_request_id": "combined",

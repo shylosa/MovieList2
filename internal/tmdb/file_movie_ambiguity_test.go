@@ -138,7 +138,7 @@ func TestFileMovieAmbiguityDoesNotFlagTVWinner(t *testing.T) {
 			return r2Response(http.StatusOK, r2Empty)
 
 		case "/3/tv/201":
-			return r2Response(http.StatusOK, `{"id":201,"name":"Маяк","original_name":"Beacon","first_air_date":"2001-01-01","overview":"Український опис."}`)
+			return r2Response(http.StatusOK, `{"id":201,"name":"Маяк","original_name":"Beacon","first_air_date":"2001-01-01","overview":"Український опис.","credits":{"cast":[]}}`)
 		default:
 			t.Fatalf("unexpected request %s", req.URL.Path)
 			return nil, nil

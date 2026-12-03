@@ -17,6 +17,7 @@ import (
 // S07 (без епізоду), Season 3, сезон
 var (
 	reSeason           = regexp.MustCompile(`(?i)(?:s\d{1,3}e\d{1,4}|s\d{1,3}|e\d{1,4}|(?:season|episode|сезон|серія|серия)[ ._-]+\d{1,4}|\d{1,3}[ ._-]+(?:сезон|серія|серия))`)
+	reReleaseGroupTV   = regexp.MustCompile(`(?i)[ ._\[(-]+r[ ._-]*g[ ._-]+[\pL\pN_-]+.*$`)
 	rePunctFallback    = regexp.MustCompile(`[._]`)
 	reSpaceFallback    = regexp.MustCompile(`\s{2,}`)
 	yearZeroReplacer   = strings.NewReplacer("O", "0", "О", "0", "o", "0", "о", "0")
@@ -55,9 +56,17 @@ func ParseFilename(fullPath string) ParsedFile {
 	nameForPTN := reLangTag.ReplaceAllString(name, "")
 	nameForPTN = reNakedLang.ReplaceAllString(nameForPTN, "")
 	nameForPTN = stripMetadataTokens(nameForPTN, reIMDB)
-	nameForPTN = trimTechnicalReleaseTail(nameForPTN)
-	result.StrictTV = len(metadataTokenIndices(nameForPTN, reSeason)) > 0 || isSeasonFolder(result.ParentDir)
+	seasonMarkers := metadataTokenIndices(nameForPTN, reSeason)
+	result.StrictTV = len(seasonMarkers) > 0 || isSeasonFolder(result.ParentDir)
+	if len(seasonMarkers) > 0 {
+		markerEnd := seasonMarkers[0][1]
+		nameForPTN = nameForPTN[:markerEnd] + reReleaseGroupTV.ReplaceAllString(nameForPTN[markerEnd:], "")
+	}
 	nameForPTN = strings.TrimSpace(stripMetadataTokens(nameForPTN, reSeason))
+	nameForPTN = trimTechnicalReleaseTail(nameForPTN)
+	if len(seasonMarkers) > 0 {
+		nameForPTN = cleanString(nameForPTN)
+	}
 	if reOnlyDigits.MatchString(nameForPTN) {
 		result.CleanTitle, result.TitleLang = nameForPTN, TitleLangLatin
 		result.MediaType = MediaTypeMovie

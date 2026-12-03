@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -98,6 +99,7 @@ type RecognizedTitle struct {
 
 type Client struct {
 	cfg                   *config.Config
+	modelTimeout          time.Duration
 	limiter               *rate.Limiter
 	grokLimiter           *rate.Limiter
 	quotaLocked           atomic.Bool
@@ -155,8 +157,8 @@ func NewClient(cfg *config.Config) *Client {
 		limiter: rate.NewLimiter(rate.Every(4*time.Second), 1),
 		// Grok: rate.Every(2 * time.Second) = 30s per minute, burst=1 (conservative)
 		grokLimiter:    rate.NewLimiter(rate.Every(2*time.Second), 1),
-		grokHTTPClient: &http.Client{Timeout: 60 * time.Second},
-		groqHTTPClient: &http.Client{Timeout: 60 * time.Second},
+		grokHTTPClient: &http.Client{},
+		groqHTTPClient: &http.Client{},
 	}
 }
 
@@ -274,6 +276,8 @@ func (c *Client) ResetQuotaLock() {
 // RecognizeBulk повертає по одній позиції на вхідний контекст у тому самому
 // порядку. nil у позиції означає відсутню або неоднозначну відповідь.
 func (c *Client) RecognizeBulk(ctx context.Context, contexts []FileRecognitionContext) (_ []*RecognizedTitle, batchErr error) {
+	ctx, cancel := WithBatchBudget(ctx)
+	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -303,6 +307,7 @@ func (c *Client) RecognizeBulk(ctx context.Context, contexts []FileRecognitionCo
 		usedKeys[key] = true
 	}
 	batch := startRecognitionBatch(ctx, "recognition", prepared)
+	batch.undelivered = len(prepared)
 	defer func() { batch.finish(batchErr) }()
 	prompt, err := buildPrompt(prepared)
 	if err != nil {
@@ -321,10 +326,13 @@ func (c *Client) RecognizeBulk(ctx context.Context, contexts []FileRecognitionCo
 // RetryRecognition makes one model call for the unresolved subset. The caller
 // supplies unique request IDs and receives correlated slots without singleton retries.
 func (c *Client) RetryRecognition(ctx context.Context, inputs []FileRecognitionContext) (_ []*RecognizedTitle, batchErr error) {
+	ctx, cancel := WithBatchBudget(ctx)
+	defer cancel()
 	if err := ctx.Err(); err != nil || len(inputs) == 0 {
 		return nil, err
 	}
 	batch := startRecognitionBatch(ctx, "semantic_retry", inputs)
+	batch.undelivered = len(inputs)
 	ctx = batch.ctx
 	defer func() { batch.finish(batchErr) }()
 	prompt, err := buildPrompt(inputs)
@@ -398,7 +406,11 @@ func (c *Client) RetryRecognition(ctx context.Context, inputs []FileRecognitionC
 	}
 	ordered := make([]*RecognizedTitle, len(inputs))
 	for i, input := range inputs {
-		ordered[i], _ = matchRecognition(input, results, true)
+		var seen bool
+		ordered[i], seen = matchRecognition(input, results, true)
+		if seen {
+			batch.undelivered--
+		}
 	}
 	batch.valid = validRecognitions(ordered)
 	return ordered, nil
@@ -410,24 +422,25 @@ func (c *Client) retryMissingRecognitions(ctx context.Context, contexts []FileRe
 	for _, input := range contexts {
 		idCounts[input.ID]++
 	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, ctx.Err()
+	}
 	ordered := make([]*RecognizedTitle, len(contexts))
+	var missing []int
 	for i, input := range contexts {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		result, seen := matchRecognition(input, results, idCounts[input.ID] == 1)
 		ordered[i] = result
-		if batch != nil && result != nil && result.ENTitle != "" {
-			batch.valid++
+		if !seen {
+			missing = append(missing, i)
 		}
-		if seen {
-			continue
+	}
+	var retryErr error
+	for _, i := range missing {
+		if ctx.Err() != nil {
+			break
 		}
-
-		utils.LoggerWithTrace(ctx).Warn("gemini_recognition_retry_missing",
-			slog.String("request_id", input.RequestID),
-			slog.String("file", input.OriginalFile),
-		)
+		input := contexts[i]
+		utils.LoggerWithTrace(ctx).Warn("gemini_recognition_retry_missing", "request_id", input.RequestID)
 		c.recognitionRetryCalls.Add(1)
 		prompt, err := buildPrompt([]FileRecognitionContext{input})
 		if err != nil {
@@ -438,30 +451,41 @@ func (c *Client) retryMissingRecognitions(ctx context.Context, contexts []FileRe
 			parent = utils.LogScope(batch.parent, nil, "parent_batch_id", batch.id)
 		}
 		retryBatch := startRecognitionBatch(parent, "missing_response_retry", []FileRecognitionContext{input})
+		retryBatch.undelivered = 1
 		retry, err := c.requestWithRetry(retryBatch.ctx, prompt)
-		if err == nil && ctx.Err() == nil {
-			ordered[i], _ = matchRecognition(input, retry, true)
-			if ordered[i] != nil && ordered[i].ENTitle != "" {
-				retryBatch.valid = 1
+		if err == nil {
+			var seen bool
+			ordered[i], seen = matchRecognition(input, retry, true)
+			if seen {
+				retryBatch.undelivered = 0
 			}
+			retryBatch.valid = validRecognitions(ordered[i : i+1])
 		}
 		retryBatch.finish(err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			retryErr = err
+			break
+		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			utils.LoggerWithTrace(ctx).Warn("gemini_recognition_retry_failed", "request_id", input.RequestID, "reason_code", aiFailureReason(err, 0))
+		}
+	}
+	if batch != nil {
+		batch.valid = validRecognitions(ordered)
+		batch.undelivered = 0
+		for _, i := range missing {
+			if ordered[i] == nil {
+				batch.undelivered++
 			}
-			utils.LoggerWithTrace(ctx).Warn("gemini_recognition_retry_failed",
-				slog.String("request_id", input.RequestID), slog.Any("error", err))
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, ctx.Err()
 	}
-	return ordered, nil
+	if ctx.Err() != nil {
+		retryErr = ctx.Err()
+	}
+	return ordered, retryErr
 }
 
 // A conflicting response occupies its slot but yields no hypothesis. This
@@ -568,11 +592,14 @@ func (c *Client) requestWithRetry(ctx context.Context, prompt string) ([]Recogni
 	// Grok fallback after all Gemini models failed.
 	logAIFallback(ctx, "gemini", c.reserveProvider(), aiFailureReason(lastErr, 0))
 	result, grokErr := c.grokRecognizeFallback(ctx, prompt)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if grokErr == nil {
 		return result, nil
 	}
 	utils.LoggerWithTrace(ctx).Warn("grok_recognize_fallback_failed", slog.Any("error", grokErr))
-	return nil, fmt.Errorf("all AI models unavailable (incl. Grok): gemini=%w; grok=%s", lastErr, grokErr)
+	return nil, fmt.Errorf("all AI models unavailable (incl. Grok): gemini=%w; grok=%w", lastErr, grokErr)
 }
 
 func isModelUnavailableError(err error) bool {
@@ -584,7 +611,10 @@ func isModelUnavailableError(err error) bool {
 		strings.Contains(message, "no longer available")
 }
 
-func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) (_ []RecognizedTitle, requestErr error) {
+func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) (result []RecognizedTitle, requestErr error) {
+	ctx, cancel := c.withModelBudget(ctx)
+	defer cancel()
+	defer finishModelAttempt(ctx, &result, &requestErr)
 	if err := c.waitForRateLimit(ctx); err != nil {
 		return nil, err
 	}
@@ -598,11 +628,16 @@ func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) (_ [
 		Temperature:      genai.Ptr[float32](0.05),
 		ResponseMIMEType: "application/json",
 		ResponseSchema:   buildGenAISchema(),
+		ThinkingConfig:   geminiThinking(modelName),
 	}
 
 	c.geminiGenerateCalls.Add(1)
 	observation := startAIRequest(ctx, "gemini", modelName)
-	defer func() { observation.finish(requestErr) }()
+	observation.thinking = thinkingSetting(config.ThinkingConfig)
+	defer func() {
+		finishModelAttempt(ctx, &result, &requestErr)
+		observation.finish(requestErr)
+	}()
 	resp, err := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), config)
 	observation.geminiResponse(resp, err)
 	if err != nil {
@@ -822,18 +857,26 @@ func (c *Client) TranslateMetadata(ctx context.Context, items []BulkTranslateIte
 }
 
 func (c *Client) translateObserved(ctx context.Context, operation string, items []BulkTranslateItem, prompt string) ([]BulkTranslateItem, error) {
+	ctx, cancel := WithBatchBudget(ctx)
+	defer cancel()
 	batch := startLocalizationBatch(ctx, operation, items)
 	results, err := c.translateBulkPrompt(batch.ctx, prompt)
+	if ctx.Err() != nil {
+		results, err = nil, ctx.Err()
+	}
 	inputs := make(map[string]bool, len(items))
 	for _, item := range items {
 		inputs[item.Filename] = true
 	}
 	for _, item := range results {
-		if inputs[item.Filename] && (item.Title != "" || item.Plot != "") {
-			batch.valid++
+		if inputs[item.Filename] {
+			if item.Title != "" || item.Plot != "" {
+				batch.valid++
+			}
 			delete(inputs, item.Filename)
 		}
 	}
+	batch.undelivered = len(inputs)
 	batch.finish(err)
 	return results, err
 }
@@ -851,13 +894,6 @@ func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]Bulk
 	}
 
 	var lastErr error
-	client, err := c.getGenaiClient(ctx)
-	if err != nil {
-		utils.LoggerWithTrace(ctx).Warn("translate_genai_client_failed", slog.Any("error", err))
-		lastErr = err
-		goto grokFallback
-	}
-
 	for _, modelName := range c.modelsForContext(ctx) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -865,73 +901,76 @@ func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]Bulk
 		if _, unavailable := c.unavailableModels.Load(modelName); unavailable {
 			continue
 		}
-
-		if err := c.waitForRateLimit(ctx); err != nil {
-			return nil, err
+		logModelFallback(ctx, "gemini", modelName, lastErr)
+		result, err := c.translateWithModel(ctx, prompt, modelName)
+		if err == nil {
+			return result, nil
 		}
-
-		config := &genai.GenerateContentConfig{
-			Temperature:      genai.Ptr[float32](0.1),
-			ResponseMIMEType: "application/json",
-			ResponseSchema:   buildBulkTranslateSchema(),
+		lastErr = err
+		if isQuotaExhaustedError(err) && c.quotaLocked.CompareAndSwap(false, true) {
+			utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_enabled", "reason_code", "quota_exhausted")
 		}
-
-		c.geminiGenerateCalls.Add(1)
-		observation := startAIRequest(ctx, "gemini", modelName)
-		resp, err := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), config)
-		observation.geminiResponse(resp, err)
-		if err != nil {
-			observation.finish(err)
-			if isQuotaExhaustedError(err) {
-				if c.quotaLocked.CompareAndSwap(false, true) {
-					utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_enabled", slog.Any("error", err))
-				}
-			}
-			lastErr = err
-			if isModelUnavailableError(err) {
-				c.unavailableModels.Store(modelName, true)
-				utils.LoggerWithTrace(ctx).Warn("gemini_model_disabled", slog.String("model", modelName))
-			}
-			utils.LoggerWithTrace(ctx).Warn("bulk_translate_failed", slog.String("model", modelName), slog.Any("error", err))
-			continue
+		if isModelUnavailableError(err) {
+			c.unavailableModels.Store(modelName, true)
 		}
-
-		if len(resp.Candidates) > 0 {
-			var results []BulkTranslateItem
-			cleaned := cleanJSON(resp.Text())
-			unmarshalErr := json.Unmarshal([]byte(cleaned), &results)
-			if unmarshalErr == nil {
-				count := len(results)
-				observation.results = &count
-				observation.finish(nil)
-				utils.LoggerWithTrace(ctx).Debug("bulk_translate_success", slog.String("provider", "gemini"), slog.String("model", modelName), slog.Int("results_count", len(results)))
-				return results, nil
-			}
-			utils.LoggerWithTrace(ctx).Debug("bulk_translate_parse_failed", slog.String("provider", "gemini"), slog.String("model", modelName))
-			lastErr = fmt.Errorf("parse error on %s: %w", modelName, unmarshalErr)
-			observation.finish(lastErr)
-			continue
-		}
-		// Порожні Candidates — можливий safety block або content filter
-		lastErr = fmt.Errorf("model %s: empty candidates (possible safety block)", modelName)
-		observation.finish(lastErr)
-		utils.LoggerWithTrace(ctx).Warn("bulk_translate_empty_candidates",
-			slog.String("model", modelName))
+		utils.LoggerWithTrace(ctx).Warn("bulk_translate_failed", "model", modelName, "reason_code", aiFailureReason(err, 0))
 	}
 
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 
-grokFallback:
 	// Grok fallback after all Gemini models failed.
 	logAIFallback(ctx, "gemini", c.reserveProvider(), aiFailureReason(lastErr, 0))
 	result, grokErr := c.grokTranslateFallback(ctx, prompt)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if grokErr == nil {
 		return result, nil
 	}
 	utils.LoggerWithTrace(ctx).Warn("grok_translate_fallback_failed", slog.Any("error", grokErr))
-	return nil, fmt.Errorf("all AI models unavailable for translation (incl. Grok): gemini=%w; grok=%s", lastErr, grokErr)
+	return nil, fmt.Errorf("all AI models unavailable for translation (incl. Grok): gemini=%w; grok=%w", lastErr, grokErr)
+}
+
+func (c *Client) translateWithModel(ctx context.Context, prompt, model string) (result []BulkTranslateItem, requestErr error) {
+	ctx, cancel := c.withModelBudget(ctx)
+	defer cancel()
+	defer finishModelAttempt(ctx, &result, &requestErr)
+	if err := c.waitForRateLimit(ctx); err != nil {
+		return nil, err
+	}
+	client, err := c.getGenaiClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	config := &genai.GenerateContentConfig{
+		Temperature:      genai.Ptr[float32](0.1),
+		ResponseMIMEType: "application/json",
+		ResponseSchema:   buildBulkTranslateSchema(),
+		ThinkingConfig:   geminiThinking(model),
+	}
+	c.geminiGenerateCalls.Add(1)
+	observation := startAIRequest(ctx, "gemini", model)
+	observation.thinking = thinkingSetting(config.ThinkingConfig)
+	defer func() {
+		finishModelAttempt(ctx, &result, &requestErr)
+		observation.finish(requestErr)
+	}()
+	resp, err := client.Models.GenerateContent(ctx, model, genai.Text(prompt), config)
+	observation.geminiResponse(resp, err)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || len(resp.Candidates) == 0 {
+		return nil, fmt.Errorf("model %s: empty candidates", model)
+	}
+	if err := json.Unmarshal([]byte(cleanJSON(resp.Text())), &result); err != nil {
+		return nil, fmt.Errorf("parse error on %s: %w", model, err)
+	}
+	count := len(result)
+	observation.results = &count
+	return result, nil
 }
 
 // grokRecognizeFallback calls Grok as a fallback for bulk file recognition.
@@ -958,8 +997,12 @@ func (c *Client) grokRecognizeFallback(ctx context.Context, prompt string) ([]Re
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		logModelFallback(ctx, "grok", model, lastErr)
 		c.grokCalls.Add(1)
 		raw, err := c.callGrokModel(ctx, prompt, model)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		var result []RecognizedTitle
 		if err == nil {
 			result, err = parseRecognizeResponse(raw)
@@ -992,8 +1035,12 @@ func (c *Client) grokTranslateFallback(ctx context.Context, prompt string) ([]Bu
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		logModelFallback(ctx, "grok", model, lastErr)
 		c.grokCalls.Add(1)
 		raw, err := c.callGrokModel(ctx, prompt, model)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		var results []BulkTranslateItem
 		if err == nil {
 			err = json.Unmarshal([]byte(cleanJSON(raw)), &results)

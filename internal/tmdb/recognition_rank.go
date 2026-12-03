@@ -70,6 +70,10 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 }
 
 func (r *fileRecognition) candidateProof(p *recognitionCandidate) titleEvidence {
+	return r.prove(p, r.candidateTitles(p), true)
+}
+
+func (r *fileRecognition) candidateTitles(p *recognitionCandidate) []observedTitle {
 	titles := append([]observedTitle(nil), p.observed...)
 	switch {
 	case p.movie != nil:
@@ -85,7 +89,7 @@ func (r *fileRecognition) candidateProof(p *recognitionCandidate) titleEvidence 
 	for _, title := range p.translations.titles {
 		titles = append(titles, observedTitle{title, "translation"})
 	}
-	return r.prove(p, titles, true)
+	return titles
 }
 
 func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) error {
@@ -115,6 +119,10 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 		}
 	}
 	for _, p := range pool {
+		if p.key.kind == MediaTypeMovie && r.yearClass(p.key.kind, p.searchYear) == yearIncompatible &&
+			slices.ContainsFunc(r.order, func(best *recognitionCandidate) bool { return r.hasIndependentMovieEvidence(best) }) {
+			continue
+		}
 		if r.slots >= limit {
 			utils.LoggerWithTrace(p.ctx).Debug("recognition_candidate_budget", "limit", recognitionCandidateLimit,
 				"used", r.slots, "reserved", recognitionCandidateLimit-limit, "next_class", titleClasses[p.direct.class])
@@ -126,7 +134,7 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 			continue
 		}
 		appendResources := "alternative_titles,translations"
-		if exact == 1 && p.direct.class == titleExact && !p.direct.transformed {
+		if exact == 1 && !r.dualTitle && p.direct.class == titleExact && !p.direct.transformed {
 			appendResources = "credits"
 		}
 		if err := r.verify(p, appendResources); err != nil {
@@ -315,13 +323,27 @@ func (r *fileRecognition) choose() recognitionDecision {
 			return recognitionDecision{unresolved: AutomaticCountryRejection}
 		}
 	}
+	reviewCompetitor := false
 	for _, other := range r.order {
 		if !other.verified() && other.eligible && (other.direct.class == titleExact ||
 			(r.slots >= recognitionCandidateLimit && (best.proof.class == titleStrong && other.direct.class >= titleStrong ||
 				best.direct.class < titleExact && other.direct.class >= best.direct.class))) {
-			utils.LoggerWithTrace(other.ctx).Debug("recognition_candidate_unverified", "reason_code", "unverified_competitor",
-				"tmdb_id", other.key.id, "media_type", other.key.kind, "used", r.slots)
-			return recognitionDecision{}
+			reason := "unverified_competitor"
+			searchYear := r.yearClass(other.key.kind, other.searchYear)
+			if other.key.kind == best.key.kind && r.hasIndependentMovieEvidence(best) {
+				switch {
+				case searchYear == yearIncompatible:
+					reason = "unverified_search_year_incompatible"
+				case searchYear == yearReview && r.movieYear(best) == yearExact:
+					reason, reviewCompetitor = "unverified_search_year_weaker", true
+				}
+			}
+			utils.LoggerWithTrace(other.ctx).Debug("recognition_candidate_unverified", "reason_code", reason,
+				"tmdb_id", other.key.id, "media_type", other.key.kind, "used", r.slots, "search_year", other.searchYear,
+				"winner_tmdb_id", best.key.id)
+			if reason == "unverified_competitor" {
+				return recognitionDecision{}
+			}
 		}
 	}
 	if best.proof.class == titleStrong {
@@ -346,7 +368,19 @@ func (r *fileRecognition) choose() recognitionDecision {
 			return recognitionDecision{}
 		}
 	}
-	return recognitionDecision{winner: best, review: recognitionReview(best, r.targetYear, ambiguous)}
+	review := recognitionReview(best, r.targetYear, ambiguous)
+	if review == "" && reviewCompetitor {
+		review = "unverified_competitor_weaker"
+	}
+	return recognitionDecision{winner: best, review: review}
+}
+
+// Search dates only discount a distant competitor when typed Details
+// already corroborate a movie with strong independent filename evidence.
+func (r *fileRecognition) hasIndependentMovieEvidence(p *recognitionCandidate) bool {
+	return p.movie != nil && p.country != countryBlocked && p.proof.class == titleExact &&
+		!p.proof.transformed && p.runtime >= 60 && r.movieYear(p) <= yearAdjacent &&
+		r.prove(p, r.candidateTitles(p)[len(p.observed):], true).class == titleExact
 }
 
 func (r *fileRecognition) compare(a, b *recognitionCandidate, includeCountryAndRuntime bool) int {
@@ -414,24 +448,24 @@ func (r *fileRecognition) catalog(decision recognitionDecision) (*MovieInfo, err
 	if err := r.ctx.Err(); err != nil {
 		return nil, err
 	}
-	if p.appendResources != "credits" {
+	credits := &tmdbCredits{}
+	if p.movie != nil {
+		credits = &p.movie.Credits
+	} else {
+		credits = &p.tv.Credits
+	}
+	if !credits.validFor(p.key.id) {
 		u := fmt.Sprintf("%s/%s/%d/credits?api_key=%s&language=uk-UA", baseURL, p.key.kind, p.key.id, r.client.apiKey)
-		var credits struct {
-			ID int `json:"id"`
-			tmdbCredits
-		}
-		err := r.client.doRequestWithRetry(p.ctx, u, &credits)
+		var standalone tmdbCredits
+		err := r.client.doRequestAttempt(p.ctx, u, &standalone, 1)
 		if canceled := searchCancellation(r.ctx, err); canceled != nil {
 			return nil, canceled
 		}
-		if err == nil && credits.ID == p.key.id {
-			if p.movie != nil {
-				p.movie.Credits = credits.tmdbCredits
-			} else {
-				p.tv.Credits = credits.tmdbCredits
-			}
+		if err == nil && standalone.validFor(p.key.id) {
+			*credits = standalone
 		} else {
-			utils.LoggerWithTrace(p.ctx).Warn("recognition_credits_unavailable", "tmdb_id", p.key.id, "media_type", p.key.kind, "error", err)
+			utils.LoggerWithTrace(p.ctx).Warn("recognition_credits_unavailable", "tmdb_id", p.key.id, "media_type", p.key.kind)
+			*credits = tmdbCredits{}
 		}
 	}
 
