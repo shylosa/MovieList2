@@ -20,6 +20,7 @@ import http.client
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "manifest.json"
 HOST = "https://api.themoviedb.org"
+TRANSPORT_STOP = "three_consecutive_transport_failures"
 
 
 def now():
@@ -183,9 +184,9 @@ def successful(row):
     return row.get("status") == 200 and row.get("error") is None and "response" in row
 
 
-def batch(manifest, rows):
+def batch(manifest, rows, minimum_generation=1):
     """Select a temporally coherent round, or start a new one after expiry."""
-    generation = max((row["generation"] for row in rows), default=1)
+    generation = max(minimum_generation, max((row["generation"] for row in rows), default=1))
     active = [row for row in rows if row["generation"] == generation]
     recorded = [row for row in active if successful(row)]
     successes = {row["locale"] for row in recorded}
@@ -200,10 +201,38 @@ def batch(manifest, rows):
     return generation, successes
 
 
-def collect(manifest, journal, pilot):
-    if journal["stop"]:
+def pilot_rows(manifest, journal):
+    case_number = manifest["cases"][0]["case"]
+    return [row for row in journal["attempts"]
+            if row["case"] == case_number and row["kind"] == "primary"]
+
+
+def pilot_progress(manifest, journal):
+    last_resume = (journal.get("transport_resumes") or [{}])[-1]
+    return batch(manifest, pilot_rows(manifest, journal), last_resume.get("pilot_generation", 1))
+
+
+def collect(manifest, journal, pilot, resume_transport=False):
+    if resume_transport and (not pilot or journal["stop"] != TRANSPORT_STOP):
+        raise SystemExit(f'--resume-transport requires --pilot and stop={TRANSPORT_STOP}. '
+                         f'Current stop: {journal["stop"]}')
+    if journal["stop"] and not resume_transport:
         raise SystemExit(f'Collection closed: {journal["stop"]}')
+    if not pilot and pilot_progress(manifest, journal)[1] != set(manifest["locales"]):
+        raise SystemExit("Run and verify the pilot first.")
     secret = key_from_config()
+    if resume_transport:
+        previous = pilot_rows(manifest, journal)
+        generation = max((row["generation"] for row in previous), default=0) + 1
+        journal.setdefault("transport_resumes", []).append({
+            "at": now(), "previous_stop": journal["stop"],
+            "after_attempt": len(journal["attempts"]), "pilot_generation": generation,
+        })
+        journal["stop"] = None
+    save(manifest, journal)
+    last_resume = (journal.get("transport_resumes") or [{}])[-1]
+    resumed_after = last_resume.get("after_attempt", 0)
+    pilot_generation = last_resume.get("pilot_generation", 1)
     opener = build_opener(NoRedirect)
     orders = list(permutations(manifest["locales"]))
     journal_rows = journal["attempts"]
@@ -216,7 +245,8 @@ def collect(manifest, journal, pilot):
             original = [row for row in journal_rows if row["case"] == case["case"] and row["kind"] == "primary"]
             if len(batch(manifest, original)[1]) < 3:
                 continue
-        generation, successes = batch(manifest, rows)
+        minimum_generation = pilot_generation if case == manifest["cases"][0] and kind == "primary" else 1
+        generation, successes = batch(manifest, rows, minimum_generation)
         active = [row for row in rows if row["generation"] == generation]
         first = datetime.fromisoformat(active[0]["started"]) if active else None
         order = orders[(case["case"] - 1 + (3 if kind == "repeat" else 0)) % len(orders)]
@@ -229,8 +259,9 @@ def collect(manifest, journal, pilot):
             while True:
                 if first and (datetime.now(timezone.utc) - first).total_seconds() > manifest["max_triplet_seconds"] - 15:
                     break
-                if not budget(manifest, journal)[lane]["remaining"]:
-                    if lane == "main" or not budget(manifest, journal)["main"]["remaining"]:
+                remaining = budget(manifest, journal)
+                if remaining[lane]["remaining"] <= 0:
+                    if lane == "main" or remaining["main"]["remaining"] <= 0:
                         journal["stop"] = "request_budget_exhausted"
                     break
                 time.sleep(1)
@@ -247,8 +278,10 @@ def collect(manifest, journal, pilot):
                 trailing = journal_rows[-3:]
                 if row["status"] in (401, 403):
                     journal["stop"] = "authorization_failure"
-                elif len(trailing) == 3 and all(item["error"] == "transport" for item in trailing):
-                    journal["stop"] = "three_consecutive_transport_failures"
+                elif len(journal_rows) - resumed_after >= 3 and all(
+                    item["error"] == "transport" for item in trailing
+                ):
+                    journal["stop"] = TRANSPORT_STOP
                 elif row["status"] == 429 and (wait > 30 or (len(trailing) >= 2
                         and trailing[-2]["status"] == 429)):
                     journal["stop"] = "persistent_429_or_retry_after_exceeds_window"
@@ -268,29 +301,42 @@ def collect(manifest, journal, pilot):
             if journal["stop"]:
                 save(manifest, journal)
                 return
-        if pilot and len(batch(manifest, rows)[1]) < 3:
+        if pilot and pilot_progress(manifest, journal)[1] != set(manifest["locales"]):
             journal["stop"] = "pilot_incomplete"
             save(manifest, journal)
             return
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pilot", action="store_true", help="explicit live opt-in, case 01 only")
     mode.add_argument("--collect", action="store_true", help="explicit live opt-in, rest of manifest")
-    args = parser.parse_args()
+    mode.add_argument("--check-pilot", action="store_true", help="offline pilot and budget check")
+    parser.add_argument("--resume-transport", action="store_true",
+                        help="allow a new pilot after three consecutive transport failures")
+    args = parser.parse_args(argv)
+    if args.resume_transport and not args.pilot:
+        parser.error("--resume-transport requires --pilot")
+    if args.check_pilot:
+        manifest, journal = load()
+        generation, successes = pilot_progress(manifest, journal)
+        ready = not journal["stop"] and successes == set(manifest["locales"])
+        lanes = budget(manifest, journal)
+        total = {field: sum(lane[field] for lane in lanes.values())
+                 for field in ("used", "remaining", "limit")}
+        print(json.dumps({
+            "pilot_ready": ready, "generation": generation,
+            "successful_locales": [locale for locale in manifest["locales"] if locale in successes],
+            "stop": journal["stop"], "budget": dict(lanes, total=total),
+        }, indent=2))
+        return 0 if ready else 1
     with collector_lock():
         manifest, journal = load()
-        save(manifest, journal)
+        collect(manifest, journal, args.pilot, args.resume_transport)
         if journal["stop"]:
             raise SystemExit(f'Collection closed: {journal["stop"]}')
-        if args.collect:
-            pilot = [row for row in journal["attempts"] if row["case"] == 1 and row["kind"] == "primary"]
-            if batch(manifest, pilot)[1] != set(manifest["locales"]):
-                raise SystemExit("Run and verify the pilot first.")
-        collect(manifest, journal, args.pilot)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

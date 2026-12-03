@@ -9,7 +9,7 @@
    - **Stage 2.2 — Recognition Algorithm AS-IS — ACCEPT.** Власник прийняв опис фактичної поведінки 3.0.5. Матриці охоплюють пошук, верифікацію й деталі, scoring, AI, редактор та стани запису. Межі архівів і журналів зафіксовано в документі. [Recognition Algorithm AS-IS](docs/architecture/RECOGNITION_ALGORITHM.md)
    - **Stage 2.3 — Recognition Algorithm TO-BE — ACCEPT** за рішенням власника. [Recognition Algorithm TO-BE](docs/architecture/RECOGNITION_ALGORITHM_TO_BE.md)
    - **Stage 2.4** перевіряє архітектурні гіпотези.
-     - **2.4.1 — H1, TMDB Language Impact Research — PARTIAL.** H1 невизначена. Live-збір зупинено після трьох транспортних помилок у пілоті, повних триплетів 0/50. Архівний UA/RU replay підтвердив різний результат scoring за однакових typed ID і порядку. [Звіт H1](docs/reports/TMDB_LANGUAGE_IMPACT_RESEARCH.md)
+     - **2.4.1 — H1, TMDB Language Impact Research — PARTIAL.** H1 невизначена. Live-збір зупинено після трьох транспортних помилок у пілоті, повних триплетів 0/50. У 2.4.1a підготовлено й офлайн перевірено ручне поновлення для власника. Архівний UA/RU replay підтвердив різний результат scoring за однакових typed ID і порядку. [Звіт H1](docs/reports/TMDB_LANGUAGE_IMPACT_RESEARCH.md)
      - **2.4.2 — H3 → H2.** Unicode JW та alternative titles.
      - **2.4.3 — H4, H5, H10.** Мінімально необхідні метадані.
      - **2.4.4 — H6.** TV recognition.
