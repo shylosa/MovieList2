@@ -1,0 +1,262 @@
+package tmdb
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/xrash/smetrics"
+	"golang.org/x/time/rate"
+)
+
+type stage242Pair struct {
+	Label, Kind, Left, Right string
+	Expected                 *bool
+}
+
+type stage242PairResult struct {
+	stage242Pair
+	NormalizedLeft, NormalizedRight                  string
+	ByteRaw, RuneRaw, ByteRawReverse, RuneRawReverse float64
+	JW, ReverseJW                                    float64
+	TitleScore, FuzzyScore                           int
+}
+
+type stage242Trial struct {
+	localeTrial
+	Oracle, SearchKey string
+	TargetYear        int
+	Exact             bool
+	Responses         map[string]localeFixture
+}
+
+type stage242Lookup struct {
+	ID, Direct, Final int
+	Alias             string
+	Requests, Missing []string
+	Error             bool
+	WithoutAlias      *stage242Decision `json:",omitempty"`
+}
+
+type stage242TrialResult struct {
+	Group, Source, Locale, Oracle, Mode, Query, Type string
+	TargetYear                                       int
+	Lookups                                          []stage242Lookup
+	OracleOnPage                                     *bool
+	stage242Decision
+}
+
+type stage242Decision struct {
+	RankComplete, AttemptCovered         bool
+	Winner, WinnerScore                  int
+	Decision, ReviewReason, AttemptError string
+	NeedsReview                          *bool
+	RankingRequests, RankingMissing      []string
+	AttemptRequests, AttemptMissing      []string
+}
+
+func TestStage242Research(t *testing.T) {
+	var input struct {
+		Trials   []stage242Trial
+		Pairs    []stage242Pair
+		Archives map[string]map[string]localeFixture
+	}
+	raw, err := os.ReadFile(os.Getenv("STAGE242_INPUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &input); err != nil {
+		t.Fatal(err)
+	}
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	output := struct {
+		Pairs  []stage242PairResult
+		Trials []stage242TrialResult
+	}{}
+	rawJW := func(a, b string) float64 { return smetrics.JaroWinkler(a, b, 0.7, 4) }
+	runeJW := func(a, b string) float64 { return stage242RuneJW(a, b, 0.7, 4) }
+	assertMetric := func(a, b string) {
+		t.Helper()
+		for _, score := range []float64{rawJW(a, b), runeJW(a, b), rawJW(b, a), runeJW(b, a)} {
+			if math.IsNaN(score) || score < 0 || score > 1 {
+				t.Fatalf("JW out of bounds for %q / %q: %v", a, b, score)
+			}
+		}
+		if len(a) == utf8.RuneCountInString(a) && len(b) == utf8.RuneCountInString(b) &&
+			(rawJW(a, b) != runeJW(a, b) || rawJW(b, a) != runeJW(b, a)) {
+			t.Fatalf("ASCII JW mismatch for %q / %q", a, b)
+		}
+	}
+	for _, left := range []string{"", "a", "aa", "abcd", "aabaaba", "bbabaaa", "MARTHA", "ааб🙂", "б🙂аа", "日本語"} {
+		for _, right := range []string{"", "a", "aa", "abcd", "aabaaba", "bbabaaa", "MARHTA", "аб🙂а", "日本人"} {
+			assertMetric(left, right)
+		}
+	}
+	if rawJW("", "") != 1 || runeJW("", "") != 1 || rawJW("a", "") != 0 ||
+		runeJW("а", "") != 0 || TitleSimilarity("", "") != 0 {
+		t.Fatal("unexpected empty-input semantics")
+	}
+	for _, pair := range input.Pairs {
+		a, b := normalizeForCompare(pair.Left), normalizeForCompare(pair.Right)
+		assertMetric(pair.Left, pair.Right)
+		assertMetric(a, b)
+		output.Pairs = append(output.Pairs, stage242PairResult{
+			pair, a, b, rawJW(pair.Left, pair.Right), runeJW(pair.Left, pair.Right),
+			rawJW(pair.Right, pair.Left), runeJW(pair.Right, pair.Left),
+			TitleSimilarity(pair.Left, pair.Right), TitleSimilarity(pair.Right, pair.Left),
+			matchScore(a, b, b), fuzzyMatchScoreJW(a, b),
+		})
+	}
+	for _, trial := range input.Trials {
+		var page tmdbSearchResponse
+		if err := json.Unmarshal(trial.Body, &page); err != nil {
+			t.Fatal(err)
+		}
+		params := url.Values{"language": {trial.Locale}, "query": {trial.Query}}
+		yearParam := "year"
+		if trial.Type == MediaTypeTV {
+			yearParam = "first_air_date_year"
+		}
+		if trial.Year > 0 {
+			params.Set(yearParam, strconv.Itoa(trial.Year))
+		}
+		searchKey := fmt.Sprintf("/3/search/%s?%s", trial.Type, params.Encode())
+		newClient := func(withhold string) (*Client, *localeTransport) {
+			responses := input.Archives[trial.Source]
+			if trial.Responses != nil {
+				responses = trial.Responses
+			}
+			if withhold != "" {
+				entry, present := responses[withhold]
+				if !present || entry.Status != http.StatusOK {
+					t.Fatalf("cannot withhold evidence for unrecorded or failed alias key %s", withhold)
+				}
+				// Deliberately withhold the contents of one known successful lookup.
+				// This is a counterfactual, never a default for missing fixtures.
+				responses = maps.Clone(responses)
+				responses[withhold] = localeFixture{200, json.RawMessage(`{"titles":[],"results":[]}`)}
+			}
+			tr := &localeTransport{responses: responses, searchKey: trial.SearchKey,
+				search: localeFixture{200, trial.Body}}
+			// H1 explicitly pins the client defaults page=1 and include_adult=false.
+			if trial.Source == "h1" || trial.Source == "synthetic" {
+				tr.searchKey = searchKey
+			}
+			transport := stage242PosterTransport{tr}
+			return &Client{client: &http.Client{Transport: transport}, rateLimiter: rate.NewLimiter(rate.Inf, 1)}, tr
+		}
+		result := stage242TrialResult{Group: trial.Group, Source: trial.Source, Locale: trial.Locale,
+			Oracle: trial.Oracle, Mode: "fuzzy", Query: trial.Query, Type: string(trial.Type), TargetYear: trial.TargetYear}
+		if trial.Exact {
+			result.Mode = "automatic_exact"
+		}
+		for i := range page.Results {
+			res := &page.Results[i]
+			if res.MediaType == "" {
+				res.MediaType = string(trial.Type)
+			}
+		}
+		if trial.Exact {
+			kept := page.Results[:0]
+			for _, res := range page.Results {
+				if res.MediaType == string(trial.Type) {
+					kept = append(kept, res)
+				}
+			}
+			page.Results = kept
+		}
+		foundOracle := false
+		for i, res := range page.Results {
+			foundOracle = foundOracle || (fmt.Sprintf("%s:%d", res.MediaType, res.ID) == trial.Oracle)
+			if i >= 3 || res.MediaType == "person" {
+				continue
+			}
+			client, tr := newClient("")
+			q := normalizeForCompare(trial.Query)
+			direct := localeDirectTitle(trial.Query, res).TitleScore
+			if trial.Exact && direct != ScoreExactMatch {
+				direct = 0
+			}
+			scored, err := client.scoreResult(t.Context(), res, i, q, trial.TargetYear, trial.Type, trial.Exact)
+			final := direct
+			if scored.matchedAlias != "" {
+				final = ScoreExactMatch
+				if !trial.Exact {
+					final = fuzzyMatchScoreJW(q, normalizeForCompare(scored.matchedAlias))
+				}
+			}
+			if len(tr.requests) > 0 {
+				result.Lookups = append(result.Lookups, stage242Lookup{ID: res.ID, Direct: direct, Final: final,
+					Alias: scored.matchedAlias, Requests: tr.requests, Missing: tr.missing, Error: err != nil})
+			}
+		}
+		if trial.Oracle != "" {
+			result.OracleOnPage = &foundOracle
+		}
+		evaluate := func(withhold string) stage242Decision {
+			var observation stage242Decision
+			client, tr := newClient(withhold)
+			winner, err := client.rankResults(t.Context(), page.Results, trial.Query, trial.TargetYear, trial.Type, trial.Exact)
+			observation.RankingRequests, observation.RankingMissing = tr.requests, tr.missing
+			observation.RankComplete = len(tr.missing) == 0 && !(err != nil && t.Context().Err() != nil)
+			if observation.RankComplete && winner != nil {
+				observation.Winner, observation.WinnerScore = winner.result.ID, winner.score
+			}
+			client, tr = newClient(withhold)
+			parsed := ParsedFile{CleanTitle: trial.Query, Year: trial.TargetYear, MediaType: trial.Type}
+			ctx := context.WithValue(t.Context(), fileMovieMatchesKey{}, &fileMovieMatches{
+				title: normalizeForCompare(trial.Query), year: trial.TargetYear,
+			})
+			attempt := searchAttempt{query: trial.Query, queryYear: trial.Year, targetYear: trial.TargetYear, mediaType: trial.Type}
+			info, err := client.searchAndFetchInLocales(ctx, attempt, "", parsed, []string{trial.Locale}, trial.Exact)
+			observation.AttemptRequests, observation.AttemptMissing = tr.requests, tr.missing
+			observation.AttemptCovered = len(tr.missing) == 0
+			if observation.AttemptCovered && err != nil {
+				observation.AttemptError = err.Error()
+			}
+			if observation.AttemptCovered && info != nil {
+				observation.Decision = fmt.Sprintf("%s:%d", info.MediaType, info.TMDBID)
+				observation.NeedsReview, observation.ReviewReason = &info.NeedsReview, info.ReviewReason
+			}
+			return observation
+		}
+		result.stage242Decision = evaluate("")
+		for i := range result.Lookups {
+			lookup := &result.Lookups[i]
+			if lookup.Final > lookup.Direct && len(lookup.Requests) == 1 &&
+				strings.HasSuffix(lookup.Requests[0], "/alternative_titles") && !lookup.Error {
+				without := evaluate(lookup.Requests[0])
+				lookup.WithoutAlias = &without
+			}
+		}
+		output.Trials = append(output.Trials, result)
+	}
+	encoded, err := json.Marshal(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("STAGE242_OUTPUT"), encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Poster behavior matches the existing automatic recorder. Posters are outside
+// the recognition HTTP totals and no image data is served.
+type stage242PosterTransport struct{ *localeTransport }
+
+func (tr stage242PosterTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet && req.URL.Scheme == "https" && req.URL.Host == "image.tmdb.org" {
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+	}
+	return tr.localeTransport.RoundTrip(req)
+}

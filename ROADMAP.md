@@ -9,8 +9,8 @@
    - **Stage 2.2 — Recognition Algorithm AS-IS — ACCEPT.** Власник прийняв опис фактичної поведінки 3.0.5. Матриці охоплюють пошук, верифікацію й деталі, scoring, AI, редактор та стани запису. Межі архівів і журналів зафіксовано в документі. [Recognition Algorithm AS-IS](docs/architecture/RECOGNITION_ALGORITHM.md)
    - **Stage 2.3 — Recognition Algorithm TO-BE — ACCEPT** за рішенням власника. [Recognition Algorithm TO-BE](docs/architecture/RECOGNITION_ALGORITHM_TO_BE.md)
    - **Stage 2.4** перевіряє архітектурні гіпотези.
-     - **2.4.1 — H1, TMDB Language Impact Research — PARTIAL.** H1 невизначена. Live-збір зупинено після трьох транспортних помилок у пілоті, повних триплетів 0/50. У 2.4.1a підготовлено й офлайн перевірено ручне поновлення для власника. Архівний UA/RU replay підтвердив різний результат scoring за однакових typed ID і порядку. [Звіт H1](docs/reports/TMDB_LANGUAGE_IMPACT_RESEARCH.md)
-     - **2.4.2 — H3 → H2.** Unicode JW та alternative titles.
+     - **2.4.1 — H1, TMDB Language Impact Research — ACCEPT.** H1 частково підтверджена. Власник завершив 50 основних і 6 контрольних триплетів. Перша сторінка дала 38/48 еталонів у кожній локалі та їх об’єднанні. Локалізована назва може змінити прийняття того самого ID. [Звіт H1](docs/reports/TMDB_LANGUAGE_IMPACT_RESEARCH.md)
+     - **2.4.2 — H3 → H2, Unicode JW та alternative titles — PARTIAL.** H3 і H2 частково підтверджені. Rune змінює Unicode scoring. Аліаси мають доведений внесок у прийняття, а безпечне скорочення HTTP потребує повніших сценаріїв. [Звіт H3/H2](docs/reports/UNICODE_AND_ALTERNATIVE_TITLES_RESEARCH.md)
      - **2.4.3 — H4, H5, H10.** Мінімально необхідні метадані.
      - **2.4.4 — H6.** TV recognition.
      - **2.4.5 — H7.** Ієрархічне ранжування.
