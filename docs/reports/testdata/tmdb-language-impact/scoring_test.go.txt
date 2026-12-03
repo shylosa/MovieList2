@@ -1,0 +1,179 @@
+package tmdb
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"testing"
+
+	"golang.org/x/time/rate"
+)
+
+type localeFixture struct {
+	Status int
+	Body   json.RawMessage
+}
+
+type localeTrial struct {
+	Group, Source, Locale, Query string
+	Type                         MediaType
+	Year                         int
+	Body                         json.RawMessage
+}
+
+type localeTransport struct {
+	responses map[string]localeFixture
+	search    localeFixture
+	searchKey string
+	requests  []string
+	missing   []string
+}
+
+func (tr *localeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	params := req.URL.Query()
+	params.Del("api_key")
+	key := req.URL.Path
+	if len(params) > 0 {
+		key += "?" + params.Encode()
+	}
+	tr.requests = append(tr.requests, key)
+	entry, found := tr.responses[key]
+	if key == tr.searchKey {
+		entry, found = tr.search, true
+	}
+	if !found || req.Method != "GET" || req.URL.Host != "api.themoviedb.org" || req.URL.Scheme != "https" {
+		tr.missing = append(tr.missing, key)
+		return nil, context.Canceled
+	}
+	return &http.Response{StatusCode: entry.Status, Body: io.NopCloser(bytes.NewReader(entry.Body))}, nil
+}
+
+type localeTitle struct {
+	ID                          int
+	Display, Original           string
+	ExactDisplay, ExactOriginal bool
+	Class                       string
+	TitleScore                  int
+	DisplayJW, OriginalJW       float64
+}
+
+type localeResult struct {
+	Group, Source, Locale            string
+	Titles                           []localeTitle
+	RankComplete, AttemptComplete    bool
+	Winner, Decision                 int
+	WinnerScore                      *int
+	ThresholdPassed, NeedsReview     *bool
+	ReviewReason                     string
+	RankingRequests, AttemptRequests []string
+	Missing                          []string
+}
+
+func localeDirectTitle(query string, res tmdbSearchResult) localeTitle {
+	display := coalesce(res.Title, res.Name)
+	original := coalesce(res.OriginalTitle, res.OriginalName)
+	q, d, o := normalizeForCompare(query), normalizeForCompare(display), normalizeForCompare(original)
+	score := matchScore(q, d, o)
+	var class string
+	switch {
+	case q == d || q == o:
+		class = "exact"
+	case score == 0:
+		class = "none"
+	case score == ScoreContainsMatch || score == ScoreContainsMatch/2:
+		class = "contains"
+	default:
+		class = "fuzzy"
+	}
+	return localeTitle{res.ID, display, original, q == d, q == o, class, score,
+		TitleSimilarity(query, display), TitleSimilarity(query, original)}
+}
+
+func TestStage241LocaleReplay(t *testing.T) {
+	var input struct {
+		Trials  []localeTrial
+		Archive map[string]localeFixture
+	}
+	raw, err := os.ReadFile(os.Getenv("MOVIELIST_STAGE241_INPUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &input); err != nil {
+		t.Fatal(err)
+	}
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	output := make([]localeResult, 0, len(input.Trials))
+	for _, trial := range input.Trials {
+		var page tmdbSearchResponse
+		if err := json.Unmarshal(trial.Body, &page); err != nil {
+			t.Fatal(err)
+		}
+		result := localeResult{Group: trial.Group, Source: trial.Source, Locale: trial.Locale,
+			Titles: make([]localeTitle, 0, len(page.Results))}
+		for i := range page.Results {
+			if page.Results[i].MediaType == "" {
+				page.Results[i].MediaType = string(trial.Type)
+			}
+			result.Titles = append(result.Titles, localeDirectTitle(trial.Query, page.Results[i]))
+		}
+		archive := map[string]localeFixture{}
+		if trial.Source == "historical" {
+			archive = input.Archive
+		}
+		tr := &localeTransport{responses: archive, search: localeFixture{200, trial.Body}}
+		client := &Client{client: &http.Client{Transport: tr}, rateLimiter: rate.NewLimiter(rate.Inf, 1)}
+		ctx := t.Context()
+		winner, err := client.rankResults(ctx, page.Results, trial.Query, trial.Year, trial.Type, false)
+		result.RankingRequests = tr.requests
+		result.RankComplete = err == nil && len(tr.missing) == 0
+		if !result.RankComplete {
+			result.Missing = tr.missing
+			output = append(output, result)
+			continue
+		}
+		passed := winner != nil
+		result.ThresholdPassed = &passed
+		if passed {
+			result.Winner, result.WinnerScore = winner.result.ID, &winner.score
+		}
+
+		// Bind the actual search request to this trial's sole recorded search page.
+		// The collector pins page=1 and include_adult=false, the client uses those defaults.
+		tr.requests = nil
+		yearParam := "year"
+		if trial.Type == MediaTypeTV {
+			yearParam = "first_air_date_year"
+		}
+		params := url.Values{"language": {trial.Locale}, "query": {trial.Query}}
+		if trial.Year > 0 {
+			params.Set(yearParam, strconv.Itoa(trial.Year))
+		}
+		tr.searchKey = fmt.Sprintf("/3/search/%s?%s", trial.Type, params.Encode())
+		parsed := ParsedFile{CleanTitle: trial.Query, Year: trial.Year, MediaType: trial.Type}
+		ctx = context.WithValue(ctx, fileMovieMatchesKey{}, &fileMovieMatches{
+			title: normalizeForCompare(trial.Query), year: trial.Year,
+		})
+		attempt := searchAttempt{query: trial.Query, queryYear: trial.Year, targetYear: trial.Year, mediaType: trial.Type}
+		info, err := client.searchAndFetchInLocales(ctx, attempt, "", parsed, []string{trial.Locale}, false)
+		result.AttemptRequests, result.Missing = tr.requests, tr.missing
+		result.AttemptComplete = len(tr.missing) == 0 && err == nil
+		if result.AttemptComplete && info != nil {
+			result.Decision, result.NeedsReview, result.ReviewReason = info.TMDBID, &info.NeedsReview, info.ReviewReason
+		}
+		output = append(output, result)
+	}
+	encoded, err := json.MarshalIndent(output, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("MOVIELIST_STAGE241_OUTPUT"), append(encoded, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+}

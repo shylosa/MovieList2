@@ -7,8 +7,15 @@
    - **Stage 2.1 B1 — ACCEPT.** Офлайн підтверджено збереження підказки Taking Chance між запусками. Журнал production 3.0.5 фіксує збереження, показ, ручне підтвердження та очищення підказки для The Banshees of Inisherin в одній сесії. [Звіт Stage 2.1](docs/reports/MANUAL_CANDIDATE_RECOVERY.md#stage-21) · [Production-доказ](docs/architecture/RECOGNITION_ALGORITHM.md#9-випадки-і-межі-доказів)
    - **Stage 2.1 B2/B3** призупинено з вердиктом **PARTIAL** через стійкий транспортний збій і неповне покриття реальними відповідями. Використано 9 із 500 спроб TMDB, нових відповідей 0, залишок бюджету 491. Фікстури, стенд і журнал спроб збережено для відтворення. [Артефакти експерименту](docs/reports/testdata/manual-candidate-recovery)
    - **Stage 2.2 — Recognition Algorithm AS-IS — ACCEPT.** Власник прийняв опис фактичної поведінки 3.0.5. Матриці охоплюють пошук, верифікацію й деталі, scoring, AI, редактор та стани запису. Межі архівів і журналів зафіксовано в документі. [Recognition Algorithm AS-IS](docs/architecture/RECOGNITION_ALGORITHM.md)
-   - **Stage 2.3 — Recognition Algorithm TO-BE.** Документацію підготовлено, очікує приймання власником. [Recognition Algorithm TO-BE](docs/architecture/RECOGNITION_ALGORITHM_TO_BE.md)
-   - Запропоновані етапи ще не розпочато. **Stage 2.4** перевіряє архітектурні гіпотези. **Stage 2.5** проєктує конкретний спрощений алгоритм. **Stage 2.6** передбачає контрольовану поетапну реалізацію з A/B.
+   - **Stage 2.3 — Recognition Algorithm TO-BE — ACCEPT** за рішенням власника. [Recognition Algorithm TO-BE](docs/architecture/RECOGNITION_ALGORITHM_TO_BE.md)
+   - **Stage 2.4** перевіряє архітектурні гіпотези.
+     - **2.4.1 — H1, TMDB Language Impact Research — PARTIAL.** H1 невизначена. Live-збір зупинено після трьох транспортних помилок у пілоті, повних триплетів 0/50. Архівний UA/RU replay підтвердив різний результат scoring за однакових typed ID і порядку. [Звіт H1](docs/reports/TMDB_LANGUAGE_IMPACT_RESEARCH.md)
+     - **2.4.2 — H3 → H2.** Unicode JW та alternative titles.
+     - **2.4.3 — H4, H5, H10.** Мінімально необхідні метадані.
+     - **2.4.4 — H6.** TV recognition.
+     - **2.4.5 — H7.** Ієрархічне ранжування.
+     - **2.4.6 — H8, H9.** Спрощення AI fallback.
+   - **Stage 2.5** проєктує конкретний спрощений алгоритм. **Stage 2.6** передбачає контрольовану поетапну реалізацію з A/B. Обидва етапи відкриті.
 3. Виправлення розпізнавання TV.
 4. Захист від TMDB request storm.
 5. Захист від частково порожнього сканування. F1 покриває нульовий загальний результат за наявних записів, а частково порожній обхід є окремим сценарієм. [Звіт F1](docs/reports/F1_EMPTY_SCAN_FIX.md)

@@ -1,0 +1,12 @@
+{
+  "main": {
+    "limit": 150,
+    "used": 3,
+    "remaining": 147
+  },
+  "reserve": {
+    "limit": 30,
+    "used": 0,
+    "remaining": 30
+  }
+}
