@@ -1,8 +1,8 @@
 # Stage 2.4.3 · Minimal Metadata Retrieval
 
-**PARTIAL.** Один typed Details GET із `append_to_response=alternative_titles,translations` є документованим способом запросити основні метадані й обидва підресурси. Архів підтверджує окремі джерела доказів, але не містить комбінованої відповіді для жодного із дев’яти контролів. Для Stage 2.5 рекомендовано проєктувати гібрид C. Його вплив на typed ID, `NeedsReview`, повноту каталогу й сумарні HTTP-витрати залишається **UNRESOLVED**. Окрему дослідницьку фазу завершено за скороченим roadmap, а можливий ручний збір лишається в межах Stage 2.4.3. [Append To Response](https://developer.themoviedb.org/docs/append-to-response) · [Roadmap](../../ROADMAP.md)
+**ACCEPT за критеріями збору й контракту Stage 2.4.3.** Ручний збір власника дав 21/21 успішну відповідь за 21/30 фізичних спроб без retry. Дев’ять combined Details містили запитані aliases і translations за відповідним typed ID. Для двох пар підтверджено повний паритет root-полів та вмісту підресурсів, включно з credits. Вплив гібриду C на кінцевий вибір identity, review і витрати повного скану перевіряється у Stage 2.6. [Журнал власника](testdata/minimal-metadata-retrieval/attempts.json) · [Stage 2.5](../architecture/RECOGNITION_ALGORITHM_DESIGN.md)
 
-База `e3f08edc94af795498cc6eb798b54ac252095a09`, MovieList 3.0.5. Методика зіставляє контракт TMDB, чинний Go-клієнт, записані TMDB-відповіді та невелику фіксовану вибірку. Stage 2.4.1 використано для покриття Search, історичну касету для Details та підресурсів. Відповіді різних дат збережено як незалежні джерела. Live TMDB API й AI викликів 0. Скоринг, production-код, SQLite, frontend і версію не змінено. [AS-IS](../architecture/RECOGNITION_ALGORITHM.md) · [TO-BE](../architecture/RECOGNITION_ALGORITHM_TO_BE.md) · [H1](TMDB_LANGUAGE_IMPACT_RESEARCH.md) · [H2/H3](UNICODE_AND_ALTERNATIVE_TITLES_RESEARCH.md)
+База `e3f08edc94af795498cc6eb798b54ac252095a09`, MovieList 3.0.5. Методика зіставляє контракт TMDB, чинний Go-клієнт, історичні касети та зафіксовану ручну вибірку власника. Stage 2.4.1 використано для покриття Search, історичну касету для попередніх Details та підресурсів. Відповіді різних дат збережено як незалежні джерела. Live TMDB API й AI викликів агента 0. Скоринг, production-код, SQLite, frontend і версію не змінено. [AS-IS](../architecture/RECOGNITION_ALGORITHM.md) · [TO-BE](../architecture/RECOGNITION_ALGORITHM_TO_BE.md) · [H1](TMDB_LANGUAGE_IMPACT_RESEARCH.md) · [H2/H3](UNICODE_AND_ALTERNATIVE_TITLES_RESEARCH.md)
 
 ## Контракт і межі доказів
 
@@ -25,35 +25,44 @@ GET /3/movie/{id}?language=uk-UA&append_to_response=alternative_titles,translati
 GET /3/tv/{id}?language=uk-UA&append_to_response=alternative_titles,translations
 ```
 
-Це один клієнтський GET і до трьох наборів доказів. Внутрішня робота TMDB та фактична наявність кожного підоб’єкта з контракту не випливають. Потрібно перевірити root ID і typed shape, а вкладені секції перевіряти окремо. Порожній список, відсутній ключ, некоректний підоб’єкт і транспортний збій мають різну доказову вагу. Якщо потрібна секція недоступна в append, окремий typed endpoint лишається резервом. `credits` можна спробувати додати третім підресурсом. Без credits у першому GET вони потребуватимуть окремого запиту, якщо каталог їх потребує. Poster path надходить у JSON, а файл постера має окремий CDN GET. Пропущені або непридатні українські поля можуть потребувати чинного locale fallback. [Чинний loader](../../internal/tmdb/details.go)
+Це один клієнтський GET і кілька наборів доказів. Внутрішня робота TMDB залишається невідомою. Потрібно перевірити root ID і typed shape та окремо валідувати вкладені секції. Вкладені об’єкти в ручному зборі не повторювали поле `id`. Порожній список, відсутній ключ, некоректний підоб’єкт і транспортний збій мають різну доказову вагу. За потреби окремий typed endpoint є резервом. Poster path надходить у JSON, а файл постера має окремий CDN GET. Пропущені або непридатні українські поля допускають чинний locale fallback. [Чинний loader](../../internal/tmdb/details.go)
 
 ## Дев’ять контролів
 
-`H1 / історичні Search` показує кількість успішних записаних сторінок із цим typed ID, без оцінки повторного пошуку. Джерело Details — історична касета, `uk-UA + credits`. Пропуск означає відсутність відповідного архівного доказу. [H1 журнал](testdata/tmdb-language-impact/attempts.json) · [Історична касета](testdata/reverse-transliteration-live-ab/responses.json.gz) · [Маніфест](testdata/minimal-metadata-retrieval/manifest.json)
+`H1 / історичні Search` показує кількість записаних сторінок із цим typed ID. Runtime, країни й докази назв нижче взято з ручних combined `uk-UA` власника від 3 грудня 2026. Архівні Search не відтворюють повний маршрут із новими Details. [H1 журнал](testdata/tmdb-language-impact/attempts.json) · [Історична касета](testdata/reverse-transliteration-live-ab/responses.json.gz) · [Маніфест](testdata/minimal-metadata-retrieval/manifest.json)
 
 | Typed ID | H1 / історичні Search | Runtime, production / origin | Доказ назви або контроль |
 | --- | ---: | --- | --- |
-| Oculus `movie:157547` | 6 / 1 | — | Search знаходить повний метр. Typed runtime відсутній у касеті. |
-| Oculus `movie:385938` | 6 / 1 | 14 хв, BE / NL | `Oculus` відображається в усіх трьох записаних Details. |
-| Taking Chance `movie:25405` | 6 / 0 | — | Відомий typed ID. Details у B1 є mock, ручний архів B2/B3 порожній. [Stage 2.1](MANUAL_CANDIDATE_RECOVERY.md) |
+| Oculus `movie:157547` | 6 / 1 | 105 хв, US / US | UK «Окулус», original `Oculus`, дата 2014-04-03. |
+| Oculus `movie:385938` | 6 / 1 | 14 хв, BE / NL | `Oculus`, дата 2013-01-18. |
+| Taking Chance `movie:25405` | 6 / 0 | 77 хв, US / US | UK «Останній шлях», original `Taking Chance`, точний alias «Забирая Чэнса». |
 | Guarding Stars `movie:1551025` | 12 / 1 | 109 хв, US / US | UK Details «Охоронниця», оригінал `Guarding Stars`. Серед 7 аліасів є «Охрана звёзд». |
 | Masterplan `movie:1561726` | 6 / 1 | 110 хв, FR + US / FR + US | УК/EN Details `Masterplan`, RU Details «Гениальный план». Окремий translations містить цю назву в `ru-RU`, аліаси її не містять. |
-| Rick and Morty `tv:60625` | 12 / 0 | — | TV Search містить `origin_country`, масив runtime та production потребують Details. |
-| Leviathan (2014) `movie:265180` | 0 / 0 | — | Суто російське виробництво за фестивальним каталогом. [Посилання на ID](https://letterboxd.com/film/leviathan-2014/) · [Cannes](https://www.festival-cannes.com/en/f/leviathan/) |
-| Dovlatov (2018) `movie:493655` | 0 / 0 | — | Росія, Польща, Сербія за Berlinale. [Посилання на ID](https://letterboxd.com/film/dovlatov/details/) · [Berlinale](https://www.berlinale.de/en/2018/programme/201816008.html) |
-| Solaris (1972) `movie:593` | 0 / 0 | — | Радянський фільм. Кодування країни в TMDB очікує перевірки. [Архів каталогу з ID](https://pages.cs.wisc.edu/~wcai/784files/tmd_Repository/593.html) · [Архів виробника](https://www.mosfilm.ru/about/news/sozdanie-filma-solyaris-andreya-tarkovskogo-arkhivnye-materialy-chast-1/) |
+| Rick and Morty `tv:60625` | 12 / 0 | `episode_run_time: []`, US / US | TV Details містять незалежні поля `production_countries: [{iso_3166_1: "US", name: "United States"}]` та `origin_country: ["US"]`. Один збіг масивів нічого не доводить про їхню взаємозамінність. |
+| Leviathan (2014) `movie:265180` | 0 / 0 | 141 хв, RU / RU | Суто російське виробництво. [Cannes](https://www.festival-cannes.com/en/f/leviathan/) |
+| Dovlatov (2018) `movie:493655` | 0 / 0 | 126 хв, PL + RU + RS / RU | Копродукція. Origin із єдиним RU пропустив би дві країни виробництва. [Berlinale](https://www.berlinale.de/en/2018/programme/201816008.html) |
+| Solaris (1972) `movie:593` | 0 / 0 | 167 хв, SU / SU | TMDB окремо кодує СРСР як `SU`. [Архів виробника](https://www.mosfilm.ru/about/news/sozdanie-filma-solyaris-andreya-tarkovskogo-arkhivnye-materialy-chast-1/) |
 
-Для відомого Masterplan translations дає прямий доказ «Гениальный план» без ще одного Search. Серед 49 записів 27 мають непорожню назву. Рядок `en-US` має опис і порожню назву, рядка `uk-UA` немає. Наявна оригінальна назва лишається окремим доказом. Guarding Stars демонструє внесок аліаса, а достатність його translations лишається невідомою. Збіг із назвою з Details або підресурсу доводить відповідність тексту конкретному ID. Пошук конкурентів, результат за відсутнього в першій видачі ID та можливість безпечно прибрати повторний locale Search потребують перевірки окремих маршрутів. [H1](TMDB_LANGUAGE_IMPACT_RESEARCH.md) · [H2/H3](UNICODE_AND_ALTERNATIVE_TITLES_RESEARCH.md)
+Точний текст «Забирая Чэнса» для Taking Chance та «Охрана звёзд» для Guarding Stars знайдено лише серед записаних aliases. «Гениальный план» для Masterplan знайдено лише серед записаних translations, у `ru-RU`. Для Masterplan серед 49 записів 27 мають непорожню назву. Рядок `en-US` має опис і порожню назву, рядка `uk-UA` немає. За вже відомого ID для кожного з трьох текстів достатньо одного combined GET без повторного locale Search. Доступність ID у конкретній першій видачі, якість транслітерації filename і повний паритет Search залишаються окремими питаннями. [H1](TMDB_LANGUAGE_IMPACT_RESEARCH.md) · [H2/H3](UNICODE_AND_ALTERNATIVE_TITLES_RESEARCH.md)
 
 ## FLPR, країни й доступність
 
-- **H4 · PARTIAL.** Архів підтвердив runtime 14, 109 і 110 хв. За погодженим FLPR для movie менше 40 хв є сильним негативним сигналом, 40–59 хв позначає підозру, від 60 хв тривалість нормальна, невідома тривалість нейтральна. Для Oculus short це був би сильний негативний сигнал. Вибір повного метра, гілку 40–59, невідомий runtime і ручний вибір short ще потрібно перевірити під час реалізації. Поточний preview має окреме правило `0 < Runtime <= 40`. TV `episode_run_time` є масивом тривалостей епізодів, а preview бере перший елемент. FLPR для movie до цього масиву не застосовується. [Preview](../../internal/tmdb/details.go#L382)
-- **H5 · PARTIAL.** Обидва типи мають `production_countries` в Details, а `origin_country` окремо описує походження. Для short Oculus TMDB повернув BE у першому полі та NL у другому. `original_language` описує мову. Для політики країн потрібен увесь задокументований склад `production_countries`. Суто RU до 2000 означає негативний пріоритет, 2000–2009 сильний негативний, від 2010 заборону автоматичного прийняття. За міжнародної копродукції спеціального штрафу немає. СРСР розглядається окремо із загальною перевагою сучасності. Порожні, відсутні чи невідомі дані нейтральні. Перевірка кодів і повноти за трьома виробничими контролями лишається відкритою. [OpenAPI](https://developer.themoviedb.org/openapi/tmdb-api.json)
-- **H10 · PARTIAL.** Підтверджено контракт HTTP-об’єднання та наявність `credits` у записаних movie Details. Уже одержані root-поля того самого перевіреного `type:id` придатні для повторного використання в одній операції за умови відповідності каталожному контракту. Комбінований декодер, економія передачі даних, паритет каталогу й локалізації та виграш на маршрутах **UNRESOLVED**. Якщо root-поля вже прийняті, для відсутнього cast можна отримати тільки credits. Решта локалізованих полів підлягає чинним вимогам до якості, а повторне використання обмежено поточною операцією. [Контракт Details](../architecture/RECOGNITION_ALGORITHM.md#4-мовні-каскади-tmdb-і-локалізація)
+- **H4.** Доступність runtime підтверджено для обох Oculus, 105 і 14 хв. FLPR може розрізнити цю пару. Коректність кінцевого вибору та межі 40/60 перевіряються в реалізації. TV-контроль повернув порожній масив тривалостей епізодів. [Поточний preview](../../internal/tmdb/details.go#L382)
+- **H5.** Підтверджено отримання `production_countries` разом із Details для контрольних movie та TV. Ручні відповіді розрізнили `RU`, `PL + RU + RS` та `SU`. Політика спирається на цей склад, а неповнота каталогу TMDB за межами вибірки лишається можливою. [OpenAPI](https://developer.themoviedb.org/openapi/tmdb-api.json)
+- **H10.** Підтверджено паритет записаних комбінованих відповідей і скорочення клієнтських GET на однаковий набір даних. Економія повного маршруту, паритет локалізації та виграш за часом лишаються відкритими до Stage 2.6. [Контракт Details](../architecture/RECOGNITION_ALGORITHM.md#4-мовні-каскади-tmdb-і-локалізація)
 
 ## Вартість і вибір для Stage 2.5
 
-Є 10 записаних відповідей за дев’ятьма контролями. Розміри нижче є байтами тіл із касети після base64-декодування, без HTTP-заголовків і без оцінки стиснення чи latency. `uk-UA + credits` має 953 B для Oculus short, 22 552 B для Guarding Stars і 40 820 B для Masterplan. Окремі aliases і translations Masterplan мають 225 і 33 270 B. Сума трьох його записаних тіл становить 74 315 B. Для порівняння з combined потрібні тіла plain, combined, combined + credits і відповідні окремі відповіді з одного ручного збору. Вже видимий ризик полягає в тому, що translations пересилає описи багатьма мовами навіть за потреби лише в назві. [Касета](testdata/reverse-transliteration-live-ab/responses.json.gz)
+### Виміряні байти ручного збору
+
+| Typed ID | Plain | Aliases | Translations | Credits | Plain + aliases + translations | Combined | Details + credits | Combined + credits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Masterplan `movie:1561726` | 1 179 | 225 | 33 270 | 39 632 | 34 674 | 34 686 | 40 809 | 74 316 |
+| Rick and Morty `tv:60625` | 6 033 | 903 | 26 172 | 7 378 | 33 108 | 33 124 | 13 411 | 40 502 |
+
+Combined замінив 3 клієнтські GET одним і додав 12 та 16 B відповідно. Combined + credits замінив 4 GET одним і додав 10 та 16 B проти суми чотирьох тіл. Це розміри тіл із журналу, без HTTP-заголовків і оцінки продуктивності. Основні об’єкти combined, Details + credits і combined + credits після вилучення вкладених секцій повністю збігаються з plain. Усі поля та порядок елементів aliases, translations, cast і crew збігаються зі standalone після вилучення його верхнього `id`. Це включає імена, ролі та інші записані властивості, а також локалізовані описи в translations. Credits дорівнюють 24 cast / 122 crew для Masterplan і 5 / 22 для Rick and Morty. Паритет стосується двох пар у `uk-UA`. [Журнал власника](testdata/minimal-metadata-retrieval/attempts.json)
+
+### Розрахункова модель з початкової оцінки
 
 Модель нижче рахує клієнтські TMDB GET для одного вже обраного typed endpoint, першої сторінки, без retry, AI, постера чи нової пошукової гілки. Для A `D=1–3` означає чинний водоспад Details на одного кандидата з credits. Для B/C `k` означає число кандидатів з одним lookup кожному. `F` додає фактичні резервні search/details, якщо вони потрібні. `E` додає окремі запити для досі відсутніх полів після прийняття, наприклад credits або locale Details. Це розрахунок маршрутів, без виміряної швидкодії.
 
@@ -63,11 +72,11 @@ GET /3/tv/{id}?language=uk-UA&append_to_response=alternative_titles,translations
 | B · один Search, вибірковий combined | `1 + 1 = 2` з одним combined для вибраного ID, плюс `E` | `1 + k + E + F`, з двома кандидатами 3 перед доповненням | `2` для одного кандидата або `1 + k` для кількох, плюс `F` за потреби | Root можна використати після прийняття. Дає всі види доказів одразу, але translations збільшує тіло кожного такого lookup. Вимагає typed decoder і правил обробки неповних секцій. |
 | C · гібрид | `1 + D = 2–4` з чинним маршрутом Details і прямим доказом назви | `1 + k + E + F` з combined за неоднозначності. Для двох кандидатів 3 перед доповненням | `2` з одним combined, `1 + k` для кількох, плюс `F` лише коли потрібен резерв | Менше нагод завантажити зайві translations на простій гілці. Повтор root-полів можна уникнути за придатної відповіді. Складніший за B через умови ескалації та резерв. |
 
-Для Stage 2.5 пріоритет **C**. Початковий typed Search дає кандидатів. За сильного прямого доказу звичайний Details дає підтвердження ID, runtime та країни. За неоднозначності combined дає докази за обмеженим набором ID. Рішення щодо credits після відбору залежить від ціни додаткового GET і байтів зайвого cast у відхилених кандидатів. Повторний locale Search має сенс, якщо він додає потрібний ID або доказ, недоступний через typed ID. Один Search на кожен дозволений тип у сумнівному випадку вже означає два GET. Під час реалізації потрібні порівняння typed ID, review/unresolved, ручного вибору, джерел локалізації, повних HTTP-витрат і request storm. Склад фінального алгоритму й пороги Stage 2.4.3 не визначає.
+Stage 2.5 обрав **C**. За сильного прямого доказу використовується plain Details, за неоднозначності combined до трьох typed ID. Credits отримуються після прийняття, а повторний locale Search лишається резервом за відсутнього ID або доказу назви. Для Stage 2.6 вимірюються кінцеві identity, review/unresolved, ручний вибір, локалізація й повні HTTP-витрати. [Проєкт Stage 2.5](../architecture/RECOGNITION_ALGORITHM_DESIGN.md)
 
 ## Відтворення
 
-З кореня репозиторію PowerShell-команди виводять фіксований план і офлайн-звіт. Другий запуск `analyze` автоматично врахує локальний журнал ручного збору, якщо він з’явиться.
+З кореня репозиторію PowerShell-команди виводять фіксований план і офлайн-звіт. `analyze` автоматично враховує локальний журнал власника.
 
 ```powershell
 $probe = 'docs/reports/testdata/minimal-metadata-retrieval/probe.py'
@@ -75,15 +84,9 @@ python -B $probe plan
 python -B $probe analyze
 ```
 
-Після окремого погодження нового бюджету власник може запустити поза Codex наступну команду з тим самим `$probe`. Використовується штатне джерело `TMDB_API_KEY` із Stage 2.4.1.
+Журнал завершився з `plan_finished`. Усі 21 ключі збіглися з фіксованим планом у тому самому порядку, відповіді мають статус 200 та ID запитаного типізованого маршруту. Залишок бюджету 9 спроб. Бюджети H1 (9) і B2/B3 (491) не використовувалися. У Stage 2.5 повторно виконано `analyze` і офлайн-порівняно повні JSON-поля з журналу, зокрема повні cast/crew. Live TMDB та AI виклики агента відсутні. SHA-256 журналу `86287ac26304c237887b914b252d0c3e1d316207b9a504b9c05da779debfb9bb`.
 
-```powershell
-python -B $probe collect --approve-new-budget
-```
-
-Фіксований план має 21 GET. Для Masterplan і Rick and Morty порівнюються plain, combined, combined + credits, чинний Details + credits і три окремі підресурси. Для решти семи контролів є combined. Ліміт 30 включає повтори, перервані зарезервовані спроби та помилки. Журнал записується до кожного GET, зберігає відповіді, статус і розмір тіла. Збір послідовний із паузою щонайменше секунду, обмеженим retry та зупинкою за 401/403, стійкого 429 або трьох послідовних транспортних збоїв. Секрет не входить у ключі журналу, а тіло, яке його повертає, відкидається. Бюджети H1 (9) і B2/B3 (491) залишаються окремими.
-
-### Виконані перевірки
+### Перевірки початкової офлайн-ітерації
 
 - `plan` видав 21 унікальний GET для дев’яти typed ID. `analyze` прочитав 10 історичних відповідей за цими ID. Ручний журнал відсутній. Запуск `collect` без прапорця завершився кодом 2 і журналу не створив.
 - `python -B -m unittest discover -s docs/reports/testdata/minimal-metadata-retrieval -p test_probe.py -v` пройшов 5 офлайн-тестів. Перевірено ліміт із retry, зупинки, захист ключа, typed секції та облік відсутніх пар.
