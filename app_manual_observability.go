@@ -21,7 +21,14 @@ type manualCorrection struct {
 
 func (m *manualCorrection) save(db *storage.DB, movie storage.Movie) error {
 	m.selected = &movie
-	err := db.SaveMoviesBatch(m.ctx, []storage.Movie{movie})
+	var err error
+	if movie.TmdbID == 0 {
+		// Only a completed verification that writes an unresolved row reaches here.
+		_, err = db.SaveRecognitionRetries(m.ctx, []storage.Movie{movie}, nil,
+			map[string]storage.ReviewCandidate{movie.Filename: {}})
+	} else {
+		err = db.SaveMoviesBatch(m.ctx, []storage.Movie{movie})
+	}
 	if err != nil {
 		m.persistence = "failed"
 		return err

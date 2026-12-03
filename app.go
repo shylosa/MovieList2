@@ -939,21 +939,22 @@ func (a *App) SearchTMDBCandidates(request CandidateSearchRequest) ([]tmdb.TMDBC
 		return nil, fmt.Errorf("filename required")
 	}
 	parsed := tmdb.ParseFilename(request.Filename)
-	current, getErr := a.db.GetMovieByFilename(ctx, request.Filename)
+	current, reviewCandidate, getErr := a.db.GetMovieAndReviewCandidate(ctx, request.Filename)
 	if getErr != nil {
 		return nil, fmt.Errorf("candidate lookup current movie: %w", getErr)
 	}
 	queries := candidateSearchQueries(request.Title, request.Filename, current)
-	if len(queries) == 0 {
-		return []tmdb.TMDBCandidate{}, nil
-	}
 	logger := utils.LoggerWithTrace(ctx).With(slog.String("file", request.Filename))
-	candidates := currentReviewCandidate(current)
+	candidates := make([]tmdb.TMDBCandidate, 0, 5)
+	var used candidateQuery
+	if len(queries) > 0 {
+		candidates = currentReviewCandidate(current)
+		used = queries[0]
+	}
 	seen := make(map[string]bool)
 	for _, candidate := range candidates {
 		seen[fmt.Sprintf("%s:%d", candidate.MediaType, candidate.TMDBID)] = true
 	}
-	used := queries[0]
 	for _, query := range queries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -979,6 +980,20 @@ func (a *App) SearchTMDBCandidates(request CandidateSearchRequest) ([]tmdb.TMDBC
 			used = query
 			break
 		}
+	}
+	filter := strings.ToLower(strings.TrimSpace(request.MediaType))
+	if strings.TrimSpace(request.Title) == "" && len(candidates) < 5 && reviewCandidate.Valid() &&
+		(filter == "" || filter == "auto" || filter == reviewCandidate.MediaType) &&
+		!seen[fmt.Sprintf("%s:%d", reviewCandidate.MediaType, reviewCandidate.TMDBID)] {
+		candidates = append(candidates, tmdb.TMDBCandidate{
+			TMDBID: reviewCandidate.TMDBID, MediaType: tmdb.MediaType(reviewCandidate.MediaType),
+			Title: reviewCandidate.Title, Year: reviewCandidate.Year,
+		})
+		// The search operation already carries file_key.
+		utils.LoggerWithTrace(ctx).Info("review_candidate_displayed", "tmdb_id", reviewCandidate.TMDBID, "media_type", reviewCandidate.MediaType)
+	}
+	if len(queries) == 0 {
+		return candidates, nil
 	}
 	movieCount, tvCount := 0, 0
 	for _, candidate := range candidates {

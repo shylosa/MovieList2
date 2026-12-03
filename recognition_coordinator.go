@@ -492,6 +492,8 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 		}
 
 		verified := make([]storage.Movie, len(batch))
+		completed := make([]bool, len(batch))
+		reviewCandidates := make(map[string]storage.ReviewCandidate)
 		var retryInputs []ai.FileRecognitionContext
 		var retrySlots []int
 		for j, path := range batch {
@@ -508,19 +510,21 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 				a.emitProgress(processed, total, "🤖 Gemini: "+rec.ENTitle)
 			}
 			verifyCtx := utils.LogScope(recognitionContext(ctx, fname), nil, "recognition_phase", "ai_verification")
-			movie, rejection, err := a.verifyQueueHypothesis(verifyCtx, path, rec, false)
+			movie, rejection, err := a.verifyQueueHypothesis(verifyCtx, path, rec, nil)
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				unit := recognitionUnitFor(ctx, fname)
 				unit.outcome, unit.finished = "cancelled", time.Now()
 				return recognizedFiles
 			}
 			verified[j] = movie
+			completed[j] = err == nil
 			noteAIRecognition(ctx, fname, movie, rejection, err)
 			if !semanticRetry || lookupErr != nil || err != nil || movie.TmdbID > 0 || existingMovies[fname].TmdbID > 0 {
 				continue
 			}
 
 			input := contexts[j]
+			completed[j] = false // The cycle is incomplete until semantic retry finishes.
 			input.PreviousRejection = rejection
 			// Keep the basename and parsed file evidence, without sending directory names.
 			input.ParentDir = ""
@@ -553,6 +557,10 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 				}
 				if err != nil {
 					utils.LoggerWithTrace(ctx).Warn("ai_semantic_retry_failed")
+				} else {
+					for _, slot := range retrySlots {
+						completed[slot] = true
+					}
 				}
 				for i, rec := range retries {
 					if ctx.Err() != nil {
@@ -564,13 +572,18 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 					slot := retrySlots[i]
 					fname := batchFnames[slot]
 					verifyCtx := utils.LogScope(recognitionContext(ctx, fname), nil, "recognition_phase", "semantic_verification")
-					movie, rejection, err := a.verifyQueueHypothesis(verifyCtx, batch[slot], rec, true)
+					var candidate storage.ReviewCandidate
+					movie, rejection, err := a.verifyQueueHypothesis(verifyCtx, batch[slot], rec, &candidate)
 					if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 						unit := recognitionUnitFor(ctx, fname)
 						unit.outcome, unit.finished = "cancelled", time.Now()
 						return recognizedFiles
 					}
 					noteAIRecognition(ctx, fname, movie, rejection, err)
+					completed[slot] = completed[slot] && err == nil
+					if completed[slot] && candidate.Valid() {
+						reviewCandidates[fname] = candidate
+					}
 					if err == nil && movie.TmdbID > 0 {
 						if retried == nil {
 							retried = make(map[string]bool)
@@ -590,11 +603,15 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 			if verified[j].TmdbID > 0 {
 				moviesToSave = append(moviesToSave, verified[j])
 			} else {
+				fname := batchFnames[j]
+				if completed[j] && lookupErr == nil {
+					reviewCandidates[fname] = reviewCandidates[fname] // A zero value clears a prior hint.
+				}
 				a.appendUnresolvedFromMap(ctx, &moviesToSave, path, existingMovies)
 			}
 		}
 
-		saved, err := a.commitRecognitionBatch(ctx, moviesToSave, "gemini_queue", retried)
+		saved, err := a.commitRecognitionBatch(ctx, moviesToSave, "gemini_queue", retried, reviewCandidates)
 		if err != nil {
 			utils.LoggerWithTrace(ctx).Error("batch_save_failed", slog.Any("error", err))
 			continue
@@ -612,7 +629,7 @@ func (a *App) processGeminiQueueWithRetry(ctx context.Context, paths []string, a
 	return recognizedFiles
 }
 
-func (a *App) verifyQueueHypothesis(ctx context.Context, path string, rec *ai.RecognizedTitle, semanticRetry bool) (storage.Movie, string, error) {
+func (a *App) verifyQueueHypothesis(ctx context.Context, path string, rec *ai.RecognizedTitle, reviewCandidate *storage.ReviewCandidate) (storage.Movie, string, error) {
 	fname := a.getFileIdentifier(path)
 	logger := utils.LoggerWithTrace(ctx).With(slog.String("file", fname))
 	if rec == nil {
@@ -630,7 +647,7 @@ func (a *App) verifyQueueHypothesis(ctx context.Context, path string, rec *ai.Re
 		slog.String("provider", rec.Provider), slog.String("model", rec.Model))
 	logger.Debug("ai_recognition_context",
 		slog.String("original_title", rec.OriginalTitle), slog.String("status", rec.Status))
-	if !semanticRetry && rec.ENTitle == "" {
+	if reviewCandidate == nil && rec.ENTitle == "" {
 		logger.Warn("gemini_recognition_empty_title",
 			slog.String("media_type", rec.MediaType), slog.Int("year", year), slog.Float64("confidence", rec.Confidence))
 		movie, err := a.rescueEmptyGeminiWithFolder(ctx, path)
@@ -640,7 +657,7 @@ func (a *App) verifyQueueHypothesis(ctx context.Context, path string, rec *ai.Re
 		}
 		return movie, "missing_english_title", err
 	}
-	movie, rejection, err := a.verifyAIHypothesis(ctx, path, *rec, false, semanticRetry)
+	movie, rejection, err := a.verifyAIHypothesis(ctx, path, *rec, false, reviewCandidate)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 		logger.Warn("gemini_queue_merge_tmdb_error", slog.String("en_title", rec.ENTitle), slog.Any("error", err))
 		a.logFront(fmt.Sprintf("⚠️ TMDB помилка для '%s': %v", fname, err))
@@ -666,11 +683,11 @@ func (a *App) mergeGeminiWithTMDB(ctx context.Context, filePath string, rec ai.R
 //
 // Підтверджений збіг має пріоритет над помилками раніше дозволених спроб.
 func (a *App) mergeGeminiWithTMDBForType(ctx context.Context, filePath string, rec ai.RecognizedTitle, strictMediaType bool) (storage.Movie, error) {
-	movie, _, err := a.verifyAIHypothesis(ctx, filePath, rec, strictMediaType, false)
+	movie, _, err := a.verifyAIHypothesis(ctx, filePath, rec, strictMediaType, nil)
 	return movie, err
 }
 
-func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.RecognizedTitle, strictMediaType, semanticRetry bool) (storage.Movie, string, error) {
+func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.RecognizedTitle, strictMediaType bool, reviewCandidate *storage.ReviewCandidate) (storage.Movie, string, error) {
 	fname := a.getFileIdentifier(filePath)
 	logger := utils.LoggerWithTrace(ctx).With(
 		slog.String("file", fname),
@@ -829,7 +846,7 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 		return storage.Movie{Filename: fname}, strings.Join(reasons, ", "), nil
 	}
 
-	if semanticRetry {
+	if reviewCandidate != nil {
 		// An exact lookup of a plausible AI title proves that the work exists.
 		// Require TMDB title evidence that also links the work to this file.
 		fileSimilarity := max(
@@ -840,6 +857,13 @@ func (a *App) verifyAIHypothesis(ctx context.Context, filePath string, rec ai.Re
 		if fileSimilarity < geminiTMDBVerifyMinJW {
 			logger.Info("ai_semantic_retry_filename_unverified", "tmdb_id", tmdbInfo.TMDBID, "media_type", tmdbInfo.MediaType,
 				"reason_code", "filename_title_unverified", "threshold", geminiTMDBVerifyMinJW, "similarity", fileSimilarity)
+			year, _ := strconv.Atoi(tmdbInfo.Year)
+			candidate := storage.ReviewCandidate{TMDBID: tmdbInfo.TMDBID, MediaType: string(tmdbInfo.MediaType),
+				Title: cmp.Or(tmdbInfo.TitleUA, tmdbInfo.TitleEN), Year: year}
+			if tmdbInfo.MediaType == mt && candidate.Valid() {
+				*reviewCandidate = candidate
+				candidate.Log(ctx, fname, "formed")
+			}
 			return storage.Movie{Filename: fname}, "filename_title_unverified", nil
 		}
 	}

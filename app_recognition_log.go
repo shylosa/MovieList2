@@ -12,18 +12,18 @@ import (
 // saveRecognitionBatch logs committed catalog state rather than submitted values:
 // the merge upsert may preserve an already verified identity over a placeholder.
 func (a *App) saveRecognitionBatch(ctx context.Context, movies []storage.Movie, stage string) error {
-	_, err := a.commitRecognitionBatch(ctx, movies, stage, nil)
+	_, err := a.commitRecognitionBatch(ctx, movies, stage, nil, nil)
 	return err
 }
 
-func (a *App) commitRecognitionBatch(ctx context.Context, movies []storage.Movie, stage string, retried map[string]bool) ([]storage.Movie, error) {
+func (a *App) commitRecognitionBatch(ctx context.Context, movies []storage.Movie, stage string, retried map[string]bool, candidates map[string]storage.ReviewCandidate) ([]storage.Movie, error) {
 	if len(movies) == 0 {
 		return nil, nil
 	}
-	if len(retried) > 0 {
+	if len(retried) > 0 || len(candidates) > 0 {
 		var err error
 		submitted := movies
-		movies, err = a.db.SaveRecognitionRetries(ctx, movies, retried)
+		movies, err = a.db.SaveRecognitionRetries(ctx, movies, retried, candidates)
 		if err != nil {
 			noteRecognitionPersistence(ctx, submitted, err)
 			return nil, err

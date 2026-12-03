@@ -95,7 +95,8 @@ const movieUpsertTemplate = `
 		needs_review = CASE WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.needs_review ELSE excluded.needs_review END,
 		review_reason = CASE WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.review_reason ELSE excluded.review_reason END,
 		vote_average = CASE WHEN {{identity_change}} THEN excluded.vote_average WHEN excluded.vote_average > 0 THEN excluded.vote_average ELSE movies.vote_average END,
-		vote_count = CASE WHEN {{identity_change}} THEN excluded.vote_count WHEN excluded.vote_count > 0 THEN excluded.vote_count ELSE movies.vote_count END
+		vote_count = CASE WHEN {{identity_change}} THEN excluded.vote_count WHEN excluded.vote_count > 0 THEN excluded.vote_count ELSE movies.vote_count END,
+		review_candidate = CASE WHEN excluded.tmdb_id > 0 OR movies.tmdb_id > 0 THEN NULL ELSE movies.review_candidate END
 `
 
 const identityChangeSQL = `excluded.tmdb_id > 0 AND (excluded.tmdb_id != movies.tmdb_id OR (movies.media_type != '' AND excluded.media_type != '' AND excluded.media_type != movies.media_type))`
@@ -233,6 +234,13 @@ func (db *DB) InitSchema(ctx context.Context) error {
 	_, _ = db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN vote_average REAL NOT NULL DEFAULT 0;`)
 	_, _ = db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN vote_count INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN localization_fingerprint TEXT NOT NULL DEFAULT '';`)
+	if _, err := db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN review_candidate TEXT DEFAULT NULL;`); err != nil {
+		rows, checkErr := db.db.QueryContext(ctx, `SELECT review_candidate FROM movies LIMIT 0`)
+		if checkErr != nil {
+			return fmt.Errorf("add review_candidate: %w", err)
+		}
+		rows.Close()
+	}
 	_, _ = db.db.ExecContext(ctx, `ALTER TABLE ai_resolutions ADD COLUMN pipeline_version INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = db.db.ExecContext(ctx, `ALTER TABLE ai_resolutions ADD COLUMN provider TEXT NOT NULL DEFAULT '';`)
 	_, _ = db.db.ExecContext(ctx, `ALTER TABLE ai_resolutions ADD COLUMN model TEXT NOT NULL DEFAULT '';`)
@@ -303,13 +311,7 @@ func (db *DB) ForEachRecognizedLocalization(ctx context.Context, visit func(file
 }
 
 func (db *DB) SaveMovie(ctx context.Context, m Movie) error {
-	_, err := db.db.ExecContext(ctx, movieUpsertQuery,
-		m.Filename, m.TmdbID, m.TitleUA, m.TitleEN, m.Year,
-		m.Genres, m.Cast, m.Plot, m.PosterURL, m.LocalPosterPath, m.MediaType,
-		m.RecognitionSource, m.RecognitionConfidence, m.VerificationScore, normalizedNeedsReview(m), m.ReviewReason,
-		m.VoteAverage, m.VoteCount,
-	)
-	return err
+	return db.SaveMoviesBatch(ctx, []Movie{m})
 }
 
 // PatchMovie updates only non-zero / non-empty fields on an existing row.
@@ -389,14 +391,15 @@ func normalizedNeedsReview(m Movie) bool { return m.TmdbID == 0 || m.NeedsReview
 
 // SaveMoviesBatch — масовий запис через єдину транзакцію
 func (db *DB) SaveMoviesBatch(ctx context.Context, movies []Movie) error {
-	_, err := db.saveMoviesBatch(ctx, movies, nil, nil)
+	_, err := db.saveMoviesBatch(ctx, movies, nil, nil, nil)
 	return err
 }
 
 // SaveRecognitionRetries commits a mixed batch, applying semantic retry results
 // only if their file still has no confirmed identity. It returns the rows written.
-func (db *DB) SaveRecognitionRetries(ctx context.Context, movies []Movie, retried map[string]bool) ([]Movie, error) {
-	return db.saveMoviesBatch(ctx, movies, nil, retried)
+// The candidates map records completed unresolved attempts (zero clears a hint).
+func (db *DB) SaveRecognitionRetries(ctx context.Context, movies []Movie, retried map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
+	return db.saveMoviesBatch(ctx, movies, nil, retried, candidates)
 }
 
 // SaveRepairedMovie uses the batch transaction and rejects concurrent changes.
@@ -419,14 +422,14 @@ func (db *DB) SaveRepairedMovie(ctx context.Context, before, after Movie) error 
 			return fmt.Errorf("запис змінився під час оновлення; повторіть дію")
 		}
 		return nil
-	}, nil)
+	}, nil, nil)
 	return err
 }
 
 // ConfirmMovieReview atomically clears the review flag of a recognized record.
 // The UPDATE is guarded by the expected identity, so a stale UI snapshot can
 // never confirm a record whose TMDB id or media type changed after rendering.
-// Only needs_review/review_reason are touched; metadata stays as stored.
+// It also clears any hint left by an older writer; metadata stays as stored.
 // Re-confirming an already confirmed record is an idempotent success.
 func (db *DB) ConfirmMovieReview(ctx context.Context, filename string, expectedTmdbID int, expectedMediaType string) (*Movie, error) {
 	movie, _, err := db.ConfirmMovieReviewWithChange(ctx, filename, expectedTmdbID, expectedMediaType)
@@ -438,38 +441,49 @@ func (db *DB) ConfirmMovieReviewWithChange(ctx context.Context, filename string,
 	if filename == "" || expectedTmdbID <= 0 {
 		return nil, false, fmt.Errorf("ConfirmMovieReview: filename and positive tmdb_id required")
 	}
-	res, err := db.db.ExecContext(ctx, `
-		UPDATE movies SET needs_review = 0, review_reason = ''
-		WHERE filename = ? AND tmdb_id = ? AND COALESCE(media_type, '') = ? AND needs_review = 1`,
-		filename, expectedTmdbID, expectedMediaType)
+	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, false, fmt.Errorf("confirm review %q: %w", filename, err)
 	}
-	affected, err := res.RowsAffected()
+	defer tx.Rollback()
+	current, raw, err := getMovieAndReviewCandidate(ctx, tx, filename, true)
 	if err != nil {
-		return nil, false, fmt.Errorf("confirm review %q: %w", filename, err)
+		return nil, false, err
 	}
-	if affected == 0 {
-		current, err := db.GetMovieByFilename(ctx, filename)
-		if err != nil {
-			return nil, false, err
-		}
-		if current == nil {
-			return nil, false, fmt.Errorf("запис не знайдено: %s", filename)
-		}
-		if current.TmdbID <= 0 {
-			return nil, false, fmt.Errorf("запис не має валідної TMDB identity")
-		}
-		if current.TmdbID != expectedTmdbID || current.MediaType != expectedMediaType {
-			return nil, false, fmt.Errorf("identity запису змінилась після відображення; оновіть список і підтвердіть поточний запис")
-		}
+	if current == nil {
+		return nil, false, fmt.Errorf("запис не знайдено: %s", filename)
+	}
+	if current.TmdbID <= 0 {
+		return nil, false, fmt.Errorf("запис не має валідної TMDB identity")
+	}
+	if current.TmdbID != expectedTmdbID || current.MediaType != expectedMediaType {
+		return nil, false, fmt.Errorf("identity запису змінилась після відображення; оновіть список і підтвердіть поточний запис")
+	}
+	changed := current.NeedsReview
+	if !changed && !raw.Valid {
 		return current, false, nil
 	}
-	movie, err := db.GetMovieByFilename(ctx, filename)
-	return movie, true, err
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE movies SET needs_review = 0,
+			review_reason = CASE WHEN needs_review = 1 THEN '' ELSE review_reason END,
+			review_candidate = NULL
+		WHERE filename = ? AND tmdb_id = ? AND COALESCE(media_type, '') = ?`,
+		filename, expectedTmdbID, expectedMediaType); err != nil {
+		return nil, false, fmt.Errorf("confirm review %q: %w", filename, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, fmt.Errorf("commit review confirmation: %w", err)
+	}
+	if raw.Valid {
+		parseReviewCandidate(raw).Log(ctx, filename, "cleared")
+	}
+	if changed {
+		current.NeedsReview, current.ReviewReason = false, ""
+	}
+	return current, changed, nil
 }
 
-func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*sql.Tx) error, retried map[string]bool) ([]Movie, error) {
+func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*sql.Tx) error, retried map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
 	if len(movies) == 0 {
 		return nil, nil
 	}
@@ -497,6 +511,7 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*s
 	if len(retried) > 0 {
 		written = make([]Movie, 0, len(movies))
 	}
+	var candidateEvents []reviewCandidateEvent
 	for _, m := range movies {
 		if err := ctx.Err(); err != nil {
 			utils.LoggerWithTrace(ctx).Debug("batch_insert_cancelled", slog.Any("error", err))
@@ -513,6 +528,14 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*s
 				continue
 			}
 		}
+		candidate, updateCandidate := candidates[m.Filename]
+		var prior sql.NullString
+		if updateCandidate || m.TmdbID > 0 {
+			err := tx.QueryRowContext(ctx, `SELECT review_candidate FROM movies WHERE filename = ? AND review_candidate IS NOT NULL`, m.Filename).Scan(&prior)
+			if err != nil && err != sql.ErrNoRows {
+				return nil, fmt.Errorf("read review candidate: %w", err)
+			}
+		}
 		_, err := stmt.ExecContext(ctx,
 			m.Filename, m.TmdbID, m.TitleUA, m.TitleEN, m.Year,
 			m.Genres, m.Cast, m.Plot, m.PosterURL, m.LocalPosterPath, m.MediaType,
@@ -522,6 +545,17 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*s
 		if err != nil {
 			return nil, fmt.Errorf("batch insert %q: %w", m.Filename, err)
 		}
+		if updateCandidate && m.TmdbID == 0 {
+			event, err := updateReviewCandidate(ctx, tx, m.Filename, prior, candidate)
+			if err != nil {
+				return nil, err
+			}
+			if event.action != "" {
+				candidateEvents = append(candidateEvents, event)
+			}
+		} else if prior.Valid {
+			candidateEvents = append(candidateEvents, reviewCandidateEvent{m.Filename, "cleared", parseReviewCandidate(prior)})
+		}
 		if len(retried) > 0 {
 			written = append(written, m)
 		}
@@ -529,6 +563,9 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*s
 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("batch commit failed: %w", err)
+	}
+	for _, event := range candidateEvents {
+		event.candidate.Log(ctx, event.filename, event.action)
 	}
 	return written, nil
 }
@@ -542,23 +579,44 @@ type movieQueryer interface {
 }
 
 func getMovieByFilename(ctx context.Context, queryer movieQueryer, filename string) (*Movie, error) {
-	query := `SELECT rowid, filename, COALESCE(tmdb_id, 0), title_ua, title_en, year, genres, "cast", plot, poster_url, local_poster_path, COALESCE(media_type, ''), COALESCE(recognition_source, ''), COALESCE(recognition_confidence, 0), COALESCE(verification_score, 0), COALESCE(needs_review, 0), COALESCE(review_reason, ''), COALESCE(vote_average, 0), COALESCE(vote_count, 0)
-			  FROM movies WHERE filename = ?`
+	movie, _, err := getMovieAndReviewCandidate(ctx, queryer, filename, false)
+	return movie, err
+}
+
+func (db *DB) GetMovieAndReviewCandidate(ctx context.Context, filename string) (*Movie, ReviewCandidate, error) {
+	movie, raw, err := getMovieAndReviewCandidate(ctx, db.db, filename, true)
+	if err != nil || movie == nil || movie.TmdbID != 0 {
+		return movie, ReviewCandidate{}, err
+	}
+	return movie, parseReviewCandidate(raw), nil
+}
+
+func getMovieAndReviewCandidate(ctx context.Context, queryer movieQueryer, filename string, includeCandidate bool) (*Movie, sql.NullString, error) {
+	query := `SELECT rowid, filename, COALESCE(tmdb_id, 0), title_ua, title_en, year, genres, "cast", plot, poster_url, local_poster_path, COALESCE(media_type, ''), COALESCE(recognition_source, ''), COALESCE(recognition_confidence, 0), COALESCE(verification_score, 0), COALESCE(needs_review, 0), COALESCE(review_reason, ''), COALESCE(vote_average, 0), COALESCE(vote_count, 0)`
+	if includeCandidate {
+		query += `, review_candidate`
+	}
+	query += ` FROM movies WHERE filename = ?`
 	row := queryer.QueryRowContext(ctx, query, filename)
 	var m Movie
-	err := row.Scan(
+	var raw sql.NullString
+	dest := []any{
 		&m.ID, &m.Filename, &m.TmdbID, &m.TitleUA, &m.TitleEN, &m.Year,
 		&m.Genres, &m.Cast, &m.Plot, &m.PosterURL, &m.LocalPosterPath, &m.MediaType,
 		&m.RecognitionSource, &m.RecognitionConfidence, &m.VerificationScore, &m.NeedsReview, &m.ReviewReason,
 		&m.VoteAverage, &m.VoteCount,
-	)
+	}
+	if includeCandidate {
+		dest = append(dest, &raw)
+	}
+	err := row.Scan(dest...)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil, nil
+			return nil, sql.NullString{}, nil
 		}
-		return nil, err
+		return nil, sql.NullString{}, err
 	}
-	return &m, nil
+	return &m, raw, nil
 }
 
 // CleanMissingMovies та CleanOrphanPosters — нижче.

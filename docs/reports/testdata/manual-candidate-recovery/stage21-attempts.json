@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-02",
+  "budget": 500,
+  "runs": [
+    {"environment": "default sandbox", "transport_attempts": 3, "new_responses": 0, "stop": "transport failure"},
+    {"environment": "approved network execution", "transport_attempts": 3, "new_responses": 0, "stop": "transport failure"},
+    {"date": "2026-12-03", "environment": "approved continuation after DNS/TCP/TLS preflight", "transport_attempts": 3, "new_responses": 0, "stop": "transport failure"}
+  ],
+  "remaining": 491,
+  "transport_diagnostics": {
+    "date": "2026-12-03",
+    "python_dns_tcp_tls": "passed",
+    "go_tcp_tls_http1_1": "passed",
+    "http_attempts": 0
+  },
+  "first_unrecorded_request": {
+    "endpoint": "/3/search/tv",
+    "language": "en-US",
+    "query": "Забирая Чйенса"
+  },
+  "coverage": {
+    "real_cases": 26,
+    "complete_by_variant": {"A": 14, "B1": 14, "B2": 8, "B3": 8},
+    "complete_for_all_variants": 8,
+    "synthetic_cases": 7,
+    "synthetic_complete_for_all_variants": 7
+  }
+}

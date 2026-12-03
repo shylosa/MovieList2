@@ -1,0 +1,334 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/joho/godotenv"
+	"movielist-app/internal/storage"
+	"movielist-app/internal/tmdb"
+)
+
+type stage21Recorder struct {
+	fixture             *manualFixture
+	added               map[string]manualResponse
+	live                *http.Transport
+	key                 string
+	stop                string
+	external            int
+	budget              int
+	consecutiveFailures int
+}
+
+func (r *stage21Recorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet || req.URL.Scheme != "https" || req.URL.Host != "api.themoviedb.org" ||
+		(req.URL.Path != "/3/search/movie" && req.URL.Path != "/3/search/tv") {
+		return nil, errors.New("unexpected research endpoint")
+	}
+	query := req.URL.Query()
+	query.Del("api_key")
+	title, language := query.Get("query"), query.Get("language")
+	if len(query) != 2 || len(query["query"]) != 1 || len(query["language"]) != 1 ||
+		len(title) == 0 || len(title) > 240 || strings.ContainsAny(title, "/\\:\r\n") ||
+		(language != "en-US" && language != "uk-UA" && language != "ru-RU") {
+		return nil, errors.New("unexpected research search parameters")
+	}
+	key := req.URL.Path + "?" + query.Encode()
+	r.fixture.row.HTTP = append(r.fixture.row.HTTP, key)
+	entry, found := r.fixture.recorded[key]
+	if !found {
+		entry, found = r.added[key]
+	}
+	if !found {
+		if r.live == nil || r.stop != "" {
+			return nil, context.Canceled
+		}
+		if r.external >= r.budget {
+			r.stop = "budget exhausted"
+			return nil, context.Canceled
+		}
+		r.external++
+		resp, err := r.live.RoundTrip(req)
+		if err != nil {
+			return nil, r.failed("transport failure")
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == 401 || resp.StatusCode == 403 {
+			r.stop = "TMDB authorization failure"
+			return nil, context.Canceled
+		}
+		if resp.StatusCode != 200 {
+			return nil, r.failed(http.StatusText(resp.StatusCode))
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		if err != nil || len(body) >= 8<<20 || !json.Valid(body) || bytes.Contains(body, []byte(r.key)) {
+			return nil, r.failed("invalid or sensitive response")
+		}
+		entry = manualResponse{Status: resp.StatusCode, Body: body}
+		r.consecutiveFailures = 0
+		r.added[key] = entry
+	}
+	r.fixture.row.Recorded++
+	return &http.Response{StatusCode: entry.Status, Body: io.NopCloser(bytes.NewReader(entry.Body))}, nil
+}
+
+func (r *stage21Recorder) failed(reason string) error {
+	r.consecutiveFailures++
+	if r.consecutiveFailures >= 3 {
+		r.stop = reason
+		return context.Canceled
+	}
+	return errors.New(reason)
+}
+
+type stage21Row struct {
+	manualRow
+	Complete      bool
+	Deterministic bool
+}
+
+type stage21Results struct {
+	Real, Synthetic map[string][]stage21Row
+	External        int
+	Stop            string
+}
+
+func TestStage21ManualAB(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Minute)
+	defer cancel()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	fixture, cases := loadManualFixture(t)
+	if len(cases) != 33 {
+		t.Fatalf("expected 33 cases, got %d", len(cases))
+	}
+	var supplement struct{ Cases []manualCase }
+	readManualJSON(t, openManualFixture(t, filepath.Join(os.Getenv("MOVIELIST_RECOVERY_FIXTURES"), "fixtures.json")), &supplement)
+	synthetic := map[string]bool{}
+	for _, entry := range supplement.Cases {
+		synthetic[entry.Path] = true
+	}
+	cassette := os.Getenv("MOVIELIST_RECOVERY_CASSETTE")
+	r := stage21Recorder{fixture: fixture, added: map[string]manualResponse{}}
+	if _, err := os.Stat(cassette); err == nil {
+		reader, err := gzip.NewReader(openManualFixture(t, cassette))
+		if err != nil {
+			t.Fatal(err)
+		}
+		readManualJSON(t, reader, &r.added)
+		reader.Close()
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if os.Getenv("MOVIELIST_RECOVERY_MODE") == "record" {
+		budget, err := strconv.Atoi(os.Getenv("MOVIELIST_RECOVERY_BUDGET"))
+		if err != nil || budget < 0 || budget > 500 {
+			t.Fatal("invalid research request budget")
+		}
+		r.budget = budget
+		r.key = os.Getenv("TMDB_API_KEY")
+		if r.key == "" {
+			values, _ := godotenv.Read(".env")
+			r.key = values["TMDB_API_KEY"]
+		}
+		if r.key == "" {
+			r.stop = "TMDB key unavailable"
+		} else {
+			r.live = http.DefaultTransport.(*http.Transport).Clone()
+			r.live.Proxy = nil
+			// Using a fresh connection prevents net/http's reused-connection retries.
+			r.live.DisableKeepAlives = true
+			r.live.Protocols = new(http.Protocols)
+			r.live.Protocols.SetHTTP1(true)
+			defer r.live.CloseIdleConnections()
+		}
+	}
+	results := stage21Results{Real: map[string][]stage21Row{}, Synthetic: map[string][]stage21Row{}}
+	t.Cleanup(func() {
+		results.External, results.Stop = r.external, r.stop
+		data, err := json.MarshalIndent(results, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Getenv("MOVIELIST_RECOVERY_RESULTS"), append(data, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if r.external > 0 {
+			var data bytes.Buffer
+			writer := gzip.NewWriter(&data)
+			if err := json.NewEncoder(writer).Encode(r.added); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cassette, data.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Logf("external=%d new-response-keys=%d stop=%s", r.external, len(r.added), r.stop)
+	})
+	for _, c := range cases {
+		a, dir := setupManualApp(t, fixture)
+		a.ctx = ctx
+		group := results.Synthetic
+		if !synthetic[c.Path] {
+			if !filepath.IsLocal(c.Path) {
+				t.Fatal("expected a relative fixture name")
+			}
+			group = results.Real
+			if r.key != "" {
+				a.tmdbClient.Close()
+				a.cfg.TMDBAPIKey = r.key
+				a.tmdbClient = tmdb.NewClient(a.cfg)
+				t.Cleanup(a.tmdbClient.Close)
+			}
+			a.tmdbClient.SetTransport(&r)
+		}
+		key := filepath.FromSlash(c.Path)
+		movie := storage.Movie{Filename: key, TmdbID: c.CurrentID, MediaType: c.CurrentType,
+			TitleEN: tmdb.ParseFilename(key).CleanTitle, NeedsReview: c.Review}
+		if err := a.db.SaveMovie(ctx, movie); err != nil {
+			t.Fatal(err)
+		}
+		req := CandidateSearchRequest{Filename: key, Title: c.Hint, MediaType: c.Mode}
+		if req.MediaType == "" {
+			req.MediaType = "auto"
+		}
+		var aRow stage21Row
+		for _, variant := range []string{"A", "B2", "B1", "B3"} {
+			if os.Getenv("MOVIELIST_RECOVERY_BASELINE") == "1" && (variant == "B1" || variant == "B3") {
+				break
+			}
+			if variant == "B1" {
+				// B1 values were established by the R10-A fixtures. This comparison
+				// measures manual search only, without scan, AI, or detail requests.
+				hint := ""
+				switch c.Oracle {
+				case "movie:25405":
+					hint = `{"tmdb_id":25405,"media_type":"movie","title":"Taking Chance","year":2009}`
+				case "movie:9202":
+					hint = `{"tmdb_id":9115,"media_type":"movie","title":"Plausible Harbour","year":2024}`
+				}
+				if hint != "" {
+					raw, err := sql.Open("sqlite", filepath.Join(dir, "movies.db"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = raw.ExecContext(ctx, "UPDATE movies SET review_candidate=? WHERE filename=?", hint, key)
+					raw.Close()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			row := stage21Run(t, a, fixture, c, req, variant)
+			if row.Complete {
+				rerun := stage21Run(t, a, fixture, c, req, variant)
+				row.Deterministic = rerun.Complete && slices.Equal(row.IDs, rerun.IDs) && slices.Equal(row.HTTP, rerun.HTTP)
+				if !row.Deterministic {
+					t.Fatalf("non-deterministic %s %s", variant, c.Path)
+				}
+			}
+			if variant == "A" {
+				aRow = row
+			}
+			if aRow.Complete && row.Complete && (len(row.IDs) < len(aRow.IDs) || !slices.Equal(aRow.IDs, row.IDs[:len(aRow.IDs)])) {
+				t.Fatalf("%s displaced A for %s", variant, c.Path)
+			}
+			group[variant] = append(group[variant], row)
+		}
+	}
+}
+
+func stage21Run(t *testing.T, a *App, f *manualFixture, c manualCase, req CandidateSearchRequest, variant string) stage21Row {
+	t.Helper()
+	f.row = manualRow{Path: c.Path, Oracle: c.Oracle}
+	list, err := recoveredVariants(a, req, tmdb.TMDBCandidate{}, map[string]string{"A": "A", "B1": "A", "B2": "B2", "B3": "B2"}[variant])
+	if err != nil {
+		return stage21Row{manualRow: f.row}
+	}
+	if len(list) > 5 {
+		t.Fatal("candidate limit exceeded")
+	}
+	for i, item := range list {
+		id := manualCandidateID(item)
+		if item.TMDBID <= 0 || slices.Contains(f.row.IDs, id) || strings.TrimSpace(item.Title) == "" {
+			t.Fatalf("invalid candidate for %s: %+v", c.Path, item)
+		}
+		f.row.IDs = append(f.row.IDs, id)
+		if id == c.Oracle {
+			f.row.Rank = i + 1
+		}
+	}
+	return stage21Row{manualRow: f.row, Complete: true}
+}
+
+func TestStage21LegacyWrite(t *testing.T) {
+	if os.Getenv("MOVIELIST_RECOVERY_BASELINE") != "1" {
+		t.Skip("requires the pre-Stage 2.1 storage implementation")
+	}
+	ctx := t.Context()
+	const key = "Taking.Chance.2009.mkv"
+	const hint = `{"tmdb_id":25405,"media_type":"movie","title":"Taking Chance","year":2009}`
+	a, dir := newTestAppDB(t, []storage.Movie{{Filename: key, TitleEN: "Existing unresolved"}})
+	path := filepath.Join(dir, "movies.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN review_candidate TEXT DEFAULT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, `UPDATE movies SET review_candidate = ? WHERE filename = ?`, hint, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := storage.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if err := legacy.InitSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, err := legacy.GetAllMovies(ctx)
+	if err != nil || len(before) != 1 || before[0].Filename != key || before[0].TmdbID != 0 {
+		t.Fatal(before, err)
+	}
+	if err := legacy.SaveMoviesBatch(ctx, []storage.Movie{
+		{Filename: key, TmdbID: 25405, MediaType: "movie", TitleEN: "Taking Chance", RecognitionSource: "manual_id"},
+		{Filename: "Another.mkv", TitleEN: "Another title"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var id int
+	var stored string
+	var absent bool
+	if err := raw.QueryRowContext(ctx, "SELECT tmdb_id, review_candidate FROM movies WHERE filename=?", key).
+		Scan(&id, &stored); err != nil || id != 25405 || stored != hint {
+		t.Fatalf("legacy writer did not preserve the new column: %d %v", id, err)
+	}
+	if err := raw.QueryRowContext(ctx, "SELECT review_candidate IS NULL FROM movies WHERE filename='Another.mkv'").
+		Scan(&absent); err != nil || !absent {
+		t.Fatalf("legacy insert did not use the default: %v %v", absent, err)
+	}
+}
