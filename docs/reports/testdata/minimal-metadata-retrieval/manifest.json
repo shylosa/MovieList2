@@ -1,0 +1,16 @@
+{
+  "stage": "2.4.3",
+  "physical_attempt_limit": 30,
+  "locale": "uk-UA",
+  "cases": [
+    {"type": "movie", "id": 1561726, "label": "Masterplan", "paired": true},
+    {"type": "tv", "id": 60625, "label": "Rick and Morty", "paired": true},
+    {"type": "movie", "id": 157547, "label": "Oculus (feature)"},
+    {"type": "movie", "id": 385938, "label": "Oculus (short)"},
+    {"type": "movie", "id": 25405, "label": "Taking Chance"},
+    {"type": "movie", "id": 1551025, "label": "Guarding Stars"},
+    {"type": "movie", "id": 265180, "label": "Leviathan (2014)", "control": "Russia only"},
+    {"type": "movie", "id": 493655, "label": "Dovlatov (2018)", "control": "Russian coproduction"},
+    {"type": "movie", "id": 593, "label": "Solaris (1972)", "control": "Soviet Union"}
+  ]
+}
