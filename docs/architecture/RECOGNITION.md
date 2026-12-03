@@ -1,5 +1,7 @@
 # Розпізнавання й локалізація
 
+Детальний опис алгоритму 3.0.5 з матрицями пошуку, scoring і розбором випадків наведено в [Recognition Algorithm AS-IS](RECOGNITION_ALGORITHM.md).
+
 `filename` ідентифікує локальний файл, а пара `media_type` + `tmdb_id` визначає твір. `TmdbID > 0` позначає розпізнаний запис, який усе ще може мати `NeedsReview`. AI дає назву, рік і тип як гіпотезу. ID для збереження надходить від TMDB. [storage.go](../../internal/storage/storage.go#L19), [app.go](../../recognition_coordinator.go)
 
 ## Автоматичне сканування
