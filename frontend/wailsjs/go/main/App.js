@@ -14,6 +14,10 @@ export function DeleteMovie(arg1) {
   return window['go']['main']['App']['DeleteMovie'](arg1);
 }
 
+export function FixIndividual(arg1) {
+  return window['go']['main']['App']['FixIndividual'](arg1);
+}
+
 export function FixSelected(arg1) {
   return window['go']['main']['App']['FixSelected'](arg1);
 }
@@ -104,6 +108,10 @@ export function SaveEnvConfig(arg1, arg2) {
 
 export function SearchTMDBCandidates(arg1) {
   return window['go']['main']['App']['SearchTMDBCandidates'](arg1);
+}
+
+export function SearchTMDBVariants(arg1) {
+  return window['go']['main']['App']['SearchTMDBVariants'](arg1);
 }
 
 export function SelectExcludedFolder() {

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"movielist-app/internal/ai"
 	"movielist-app/internal/config"
 	"movielist-app/internal/storage"
 	"movielist-app/internal/tmdb"
@@ -165,42 +164,6 @@ func TestUpdateMovieAuthoritativeManualTitleNeverCallsGemini(t *testing.T) {
 	}
 }
 
-func TestMergeGeminiWithTMDBStrictTypeUsesOnlyRequestedEndpoint(t *testing.T) {
-	ctx := context.Background()
-	movieCalled := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/search/movie"):
-			movieCalled = true
-			io.WriteString(w, `{"results":[{"id":802663,"title":"The Bureau","original_title":"The Bureau","release_date":"2020-01-01"}]}`)
-		case strings.HasSuffix(r.URL.Path, "/search/tv"):
-			io.WriteString(w, `{"results":[{"id":62476,"name":"The Bureau","original_name":"Le Bureau des légendes","first_air_date":"2015-04-27","popularity":35}]}`)
-		case strings.HasSuffix(r.URL.Path, "/tv/62476"):
-			io.WriteString(w, `{"id":62476,"name":"The Bureau","original_name":"Le Bureau des légendes","first_air_date":"2015-04-27"}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	u, _ := url.Parse(server.URL)
-	cfg := &config.Config{TMDBAPIKey: "fake", PostersDir: t.TempDir(), MediaFolderPath: t.TempDir()}
-	client := tmdb.NewClient(cfg)
-	defer client.Close()
-	client.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
-	app := NewApp()
-	app.ctx, app.cfg, app.tmdbClient = ctx, cfg, client
-	app.eventEmitter = func(context.Context, string, ...interface{}) {}
-	year := 2015
-	got, err := app.mergeGeminiWithTMDBForType(ctx, filepath.Join(cfg.MediaFolderPath, "The.Bureau.2015.mkv"), ai.RecognizedTitle{ENTitle: "The Bureau", Year: &year, MediaType: "tv", Status: "resolved", Confidence: 1}, true)
-	if err != nil {
-		t.Fatalf("R9-B: merge must return FOUND without error, got %v", err)
-	}
-	if movieCalled || got.TmdbID != 62476 || got.MediaType != "tv" {
-		t.Fatalf("strict type lookup: movieCalled=%v movie=%+v", movieCalled, got)
-	}
-}
-
 func TestSameMovieIdentityRequiresTypeAndID(t *testing.T) {
 	existing := &storage.Movie{TmdbID: 22, MediaType: "movie"}
 	if !sameMovieIdentity(existing, storage.Movie{TmdbID: 22, MediaType: "movie"}) {
@@ -220,177 +183,6 @@ func TestNeedsStoredLocalizationSkipsMissingPlotWithUkrainianTitle(t *testing.T)
 	}
 	if !needsStoredLocalization("Майстер і Маргарита", "A story about a writer in Moscow.") {
 		t.Fatal("an existing English plot still needs translation")
-	}
-}
-
-func TestMergeGeminiWithTMDBAcceptsTVWhenGeminiSaysMovie(t *testing.T) {
-	ctx := context.Background()
-	year := 2025
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch {
-		case strings.Contains(r.URL.Path, "/search/movie"):
-			io.WriteString(w, `{"results":[]}`)
-		case strings.Contains(r.URL.Path, "/search/tv"):
-			io.WriteString(w, `{
-				"results": [{
-					"id": 98765,
-					"name": "Scarpetta",
-					"original_name": "Scarpetta",
-					"first_air_date": "2025-03-05",
-					"media_type": "tv",
-					"original_language": "en",
-					"popularity": 42
-				}]
-			}`)
-		case strings.Contains(r.URL.Path, "/tv/98765"):
-			io.WriteString(w, `{
-				"id": 98765,
-				"name": "Scarpetta",
-				"original_name": "Scarpetta",
-				"first_air_date": "2025-03-05",
-				"overview": "A medical examiner series.",
-				"genres": [{"name": "Drama"}],
-				"credits": {"cast": [{"name": "Nicole Kidman"}]}
-			}`)
-		default:
-			t.Fatalf("unexpected TMDB request path: %s", r.URL.Path)
-		}
-	})
-
-	srv := httptest.NewServer(handler)
-	defer srv.Close()
-
-	u, _ := url.Parse(srv.URL)
-	app := NewApp()
-	app.cfg = &config.Config{
-		TMDBAPIKey: "fake-key",
-		PostersDir: t.TempDir(),
-	}
-	app.tmdbClient = tmdb.NewClient(app.cfg)
-	app.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
-
-	movie, err := app.mergeGeminiWithTMDB(ctx, filepath.Join("Скарпетта", "Скарпетта 8.WEB-DLRip.mkv"), ai.RecognizedTitle{
-		ENTitle:    "Scarpetta",
-		Year:       &year,
-		MediaType:  "movie",
-		Confidence: 0.95,
-	})
-	if err != nil {
-		t.Fatalf("R9-B: merge must return FOUND without error, got %v", err)
-	}
-
-	if movie.TmdbID != 98765 {
-		t.Fatalf("expected TV result to be accepted, got tmdb_id=%d", movie.TmdbID)
-	}
-	if movie.MediaType != string(tmdb.MediaTypeTV) {
-		t.Fatalf("expected media_type tv, got %q", movie.MediaType)
-	}
-	if movie.TitleEN != "Scarpetta" {
-		t.Fatalf("expected title Scarpetta, got %q", movie.TitleEN)
-	}
-}
-
-func TestMergeGeminiWithTMDBPrefersPopularExactTVForTheBureau(t *testing.T) {
-	ctx := context.Background()
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/search/movie"):
-			io.WriteString(w, `{"results":[{"id":802663,"title":"The Bureau","original_title":"The Bureau","release_date":"2020-01-01","popularity":999}]}`)
-		case strings.HasSuffix(r.URL.Path, "/search/tv"):
-			io.WriteString(w, `{"results":[{"id":62476,"name":"The Bureau","original_name":"Le Bureau des légendes","first_air_date":"2015-04-27","popularity":1}]}`)
-		case strings.HasSuffix(r.URL.Path, "/tv/62476"):
-			io.WriteString(w, `{"id":62476,"name":"The Bureau","original_name":"Le Bureau des légendes","first_air_date":"2015-04-27"}`)
-		default:
-			http.NotFound(w, r)
-		}
-	})
-	server := httptest.NewServer(handler)
-	defer server.Close()
-	u, _ := url.Parse(server.URL)
-	root := t.TempDir()
-	app := NewApp()
-	app.cfg = &config.Config{MediaFolderPath: root, TMDBAPIKey: "fake", PostersDir: t.TempDir()}
-	app.tmdbClient = tmdb.NewClient(app.cfg)
-	app.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
-	movie, err := app.mergeGeminiWithTMDB(ctx, filepath.Join(root, "Bjuro legend", "episode.08.avi"), ai.RecognizedTitle{
-		ENTitle: "The Bureau", MediaType: "movie", Confidence: 0.9, Status: "resolved",
-	})
-	if err != nil {
-		t.Fatalf("R9-B: merge must return FOUND without error, got %v", err)
-	}
-	if movie.TmdbID != 62476 || movie.MediaType != "tv" {
-		t.Fatalf("automatic exact merge = %+v; want TV 62476", movie)
-	}
-}
-
-func TestMaxTitleSimilarity_CyrillicCandidate(t *testing.T) {
-	info := &tmdb.MovieInfo{
-		TitleEN: "Scarpetta",
-		TitleUA: "Скарпетта",
-	}
-
-	// Кириличний кандидат — через TitleUA (до FIX-20 давав 0, тепер 1)
-	if got := maxTitleSimilarity("Скарпетта", info); got < 0.99 {
-		t.Errorf("maxTitleSimilarity('Скарпетта') = %.4f; want >= 0.99 (TitleUA match)", got)
-	}
-	// Latin кандидат — через TitleEN
-	if got := maxTitleSimilarity("Scarpetta", info); got < 0.99 {
-		t.Errorf("maxTitleSimilarity('Scarpetta') = %.4f; want >= 0.99 (TitleEN match)", got)
-	}
-	// Повна невідповідність
-	if got := maxTitleSimilarity("Dune", info); got > 0.5 {
-		t.Errorf("maxTitleSimilarity('Dune') = %.4f; want < 0.5", got)
-	}
-}
-
-func TestMaxTitleSimilarity_MatchedAlias(t *testing.T) {
-	info := &tmdb.MovieInfo{
-		TitleEN:      "Scarpetta",
-		TitleUA:      "Скарпетта",
-		MatchedAlias: "Kay Scarpetta",
-	}
-	if got := maxTitleSimilarity("Kay Scarpetta", info); got < 0.90 {
-		t.Errorf("maxTitleSimilarity('Kay Scarpetta') = %.4f; want >= 0.90 (MatchedAlias)", got)
-	}
-}
-
-func TestLocalizedTitleCannotReplaceStrongGeminiVerification(t *testing.T) {
-	info := &tmdb.MovieInfo{
-		TitleEN:     "Shatru",
-		TitleUA:     "Ворог",
-		SearchTitle: "Enemy",
-	}
-	strong := tmdb.TitleSimilarity("Enemy", info.TitleEN)
-	localized := maxLocalizedTitleSimilarity("Enemy", info)
-	if strong >= geminiTMDBVerifyMinJW {
-		t.Fatalf("strong similarity = %.3f; want rejection", strong)
-	}
-	if localized < 0.99 {
-		t.Fatalf("fixture must prove localized false positive, got %.3f", localized)
-	}
-}
-
-func TestGeminiTMDBYearCompatible(t *testing.T) {
-	year2023 := 2023
-	if !geminiTMDBYearCompatible(2023, &year2023, "2024") {
-		t.Fatal("year difference of one should be accepted")
-	}
-	if geminiTMDBYearCompatible(2023, &year2023, "2025") {
-		t.Fatal("year difference of two should be rejected")
-	}
-}
-
-func TestPreserveRecognizedContextOverridesWeakGeminiType(t *testing.T) {
-	year := 2020
-	rec := preserveRecognizedContext(ai.RecognizedTitle{ENTitle: "The Bureau", Year: &year, MediaType: "movie"}, &storage.Movie{
-		TmdbID: 62476, Year: "2015", MediaType: "tv",
-	})
-	if rec.Year == nil || *rec.Year != 2015 || rec.MediaType != "tv" {
-		t.Fatalf("recognition context=%+v", rec)
 	}
 }
 
@@ -429,16 +221,6 @@ func TestUpdateMovieSameExplicitTypeClearsReviewWithoutAI(t *testing.T) {
 	}
 	if movie.NeedsReview || movie.ReviewReason != "" || movie.TmdbID != 62476 || movie.MediaType != "tv" || movie.RecognitionSource != "manual_id" {
 		t.Fatalf("confirmed movie=%+v", movie)
-	}
-}
-
-func TestValidatedAliasIsStrongSignal(t *testing.T) {
-	info := &tmdb.MovieInfo{
-		TitleEN:      "Harry Potter and the Philosopher's Stone",
-		MatchedAlias: "Harry Potter and the Sorcerer's Stone",
-	}
-	if got := maxTitleSimilarity("Harry Potter and the Sorcerer's Stone", info); got < 0.99 {
-		t.Fatalf("validated alias similarity = %.3f; want exact match", got)
 	}
 }
 
@@ -585,75 +367,5 @@ func TestFetchByIMDBSupportsTVResult(t *testing.T) {
 	}
 	if info == nil || info.TMDBID != 76543 || info.MediaType != tmdb.MediaTypeTV {
 		t.Fatalf("unexpected TV result: %+v", info)
-	}
-}
-
-func TestRescueEmptyGeminiWithFolderFindsBorrowedTVTitle(t *testing.T) {
-	ctx := context.Background()
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch {
-		case strings.Contains(r.URL.Path, "/search/movie"):
-			io.WriteString(w, `{"results":[]}`)
-		case strings.Contains(r.URL.Path, "/search/tv"):
-			if r.URL.Query().Get("query") != "Scarpetta" {
-				io.WriteString(w, `{"results":[]}`)
-				return
-			}
-			io.WriteString(w, `{
-				"results": [{
-					"id": 98765,
-					"name": "Scarpetta",
-					"original_name": "Scarpetta",
-					"first_air_date": "2025-03-05",
-					"media_type": "tv",
-					"original_language": "en",
-					"popularity": 42
-				}]
-			}`)
-		case strings.Contains(r.URL.Path, "/tv/98765"):
-			io.WriteString(w, `{
-				"id": 98765,
-				"name": "Scarpetta",
-				"original_name": "Scarpetta",
-				"first_air_date": "2025-03-05",
-				"overview": "A medical examiner series.",
-				"genres": [{"name": "Drama"}],
-				"credits": {"cast": [{"name": "Nicole Kidman"}]}
-			}`)
-		default:
-			t.Fatalf("unexpected TMDB request path: %s", r.URL.Path)
-		}
-	})
-
-	srv := httptest.NewServer(handler)
-	defer srv.Close()
-
-	u, _ := url.Parse(srv.URL)
-	mediaRoot := t.TempDir()
-	app := NewApp()
-	app.cfg = &config.Config{
-		MediaFolderPath: mediaRoot,
-		TMDBAPIKey:      "fake-key",
-		PostersDir:      t.TempDir(),
-	}
-	app.tmdbClient = tmdb.NewClient(app.cfg)
-	app.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
-
-	movie, err := app.rescueEmptyGeminiWithFolder(ctx, filepath.Join(mediaRoot, "Скарпетта", "Скарпетта 8.WEB-DLRip.mkv"))
-	if err != nil {
-		t.Fatalf("R9-B: rescue must return FOUND without error, got %v", err)
-	}
-
-	if movie.TmdbID != 98765 {
-		t.Fatalf("expected rescue to find TV result, got tmdb_id=%d", movie.TmdbID)
-	}
-	if movie.MediaType != string(tmdb.MediaTypeTV) {
-		t.Fatalf("expected media_type tv, got %q", movie.MediaType)
-	}
-	if movie.TitleEN != "Scarpetta" {
-		t.Fatalf("expected title Scarpetta, got %q", movie.TitleEN)
 	}
 }

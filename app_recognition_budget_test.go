@@ -30,7 +30,7 @@ func TestStage261StageDeadlinePersistsOnlyVerifiedResults(t *testing.T) {
 	if err := a.db.SaveMoviesBatch(ctx, []storage.Movie{{Filename: confirmed, TmdbID: 43, MediaType: "movie", TitleEN: "Confirmed"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.SaveRecognitionRetries(ctx, []storage.Movie{buildUnresolvedMovie(hinted, hinted)}, nil,
+	if _, err := a.db.SaveUnconfirmedRecognition(ctx, []storage.Movie{buildUnresolvedMovie(hinted, hinted)}, nil,
 		map[string]storage.ReviewCandidate{hinted: prior}); err != nil {
 		t.Fatal(err)
 	}
@@ -43,12 +43,12 @@ func TestStage261StageDeadlinePersistsOnlyVerifiedResults(t *testing.T) {
 		aiCalls.Add(1)
 		results := make([]ai.RecognizedTitle, 10)
 		for i := range results {
-			results[i] = ai.RecognizedTitle{ID: i, RequestID: fmt.Sprintf("recognition-%d", i), Status: "unresolved"}
+			results[i] = ai.RecognizedTitle{RequestID: fmt.Sprintf("recognition-%d", i), Action: "abstain"}
 		}
 		year := 2024
-		for i, title := range []string{"Signal", "Late"} {
-			results[i].ENTitle, results[i].MediaType, results[i].Year, results[i].Confidence = title, "movie", &year, 1
-			results[i].Status = "resolved"
+		for i, title := range []string{"Verified Signal", "Late Proposal"} {
+			results[i].SearchTitle, results[i].MediaType, results[i].Year = title, "movie", &year
+			results[i].Action = "propose"
 		}
 		body, _ := json.Marshal(results)
 		w.Header().Set("Content-Type", "application/json")
@@ -62,30 +62,33 @@ func TestStage261StageDeadlinePersistsOnlyVerifiedResults(t *testing.T) {
 		switch req.URL.Path {
 		case "/3/search/movie":
 			title := req.URL.Query().Get("query")
+			if title != "Verified Signal" && title != "Late Proposal" {
+				break
+			}
 			id := 41
-			if title == "Late" {
+			if title == "Late Proposal" {
 				<-req.Context().Done()
 				id = 42
 			}
 			body = fmt.Sprintf(`{"results":[{"id":%d,"title":%q,"original_title":%q,"release_date":"2024-01-01"}]}`, id, title, title)
 		case "/3/movie/41":
-			body = `{"id":41,"title":"Сигнал","original_title":"Signal","release_date":"2024-01-01","overview":"Український опис подій.","credits":{"cast":[]}}`
+			body = `{"id":41,"title":"Сигнал","original_title":"Verified Signal","alternative_titles":{"titles":[{"title":"Signal"}]},"translations":{"translations":[]},"release_date":"2024-01-01","overview":"Український опис подій.","credits":{"cast":[]}}`
 		case "/3/movie/41/alternative_titles":
 			body = `{"id":41,"titles":[]}`
-		case "/3/search/tv":
+		case "/3/search/tv", "/3/movie/41/credits":
 		default:
 			t.Errorf("unexpected TMDB request %s", req.URL.Path)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}))
-	stage, cancel := ai.WithStageBudget(ctx, 500*time.Millisecond)
+	stage, cancel := ai.WithStageBudget(ctx, 1700*time.Millisecond)
 	defer cancel()
-	accepted := a.processGeminiQueueWithinBudget(ctx, stage, paths, a.aiClient, true)
+	accepted := a.processAIQueue(ctx, stage, paths, a.aiClient)
 	recognition.finish(ctx)
 	if aiCalls.Load() != 1 || len(accepted) != 1 || accepted[0] != good || ai.BudgetReason(stage) != "stage_deadline" {
 		t.Fatalf("accepted=%v calls=%d budget=%s", accepted, aiCalls.Load(), ai.BudgetReason(stage))
 	}
-	for key, expected := range map[string]int{good: 41, late: 0, confirmed: 43, hinted: 0, "Unstarted 10.mkv": 0} {
+	for key, expected := range map[string]int{good: 41, late: 0, confirmed: 43, hinted: 0} {
 		movie, hint, err := a.db.GetMovieAndReviewCandidate(ctx, key)
 		if err != nil || movie == nil || movie.TmdbID != expected || (expected == 0 && !movie.NeedsReview) {
 			t.Fatalf("%s movie=%+v hint=%+v err=%v", key, movie, hint, err)

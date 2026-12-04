@@ -15,7 +15,7 @@ import (
 	"movielist-app/internal/utils"
 )
 
-func TestObservabilityAIUsageAndSingleton(t *testing.T) {
+func TestObservabilityAIUsageAndMissingSubset(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -33,17 +33,18 @@ func TestObservabilityAIUsageAndSingleton(t *testing.T) {
 				t.Fatal("missing-response retry included a matched item")
 			}
 		}
-		content := fmt.Sprintf(`[{"request_id":%q,"en_title":"Example","confidence":0.8}]`, id)
+		content := fmt.Sprintf(`[{"request_id":%q,"action":"abstain"}]`, id)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
 			fmt.Sprintf(`{"choices":[{"message":{"content":%q}}]%s}`, content, usage)))}, nil
 	})}
-	ctx := WithRecognitionMembers(utils.WithOperation(t.Context(), "fixture"), map[string]RecognitionLogMember{
+	ctx := WithRecognitionMembers(WithGroqModelSelection(utils.WithOperation(t.Context(), "fixture"), []string{"openai/gpt-oss-120b", "openai/gpt-oss-20b"}), map[string]RecognitionLogMember{
 		"first":  {Filename: "source:one/first.mkv", RecognitionID: "one"},
 		"second": {Filename: "source:two/second.mkv", RecognitionID: "two"},
 	})
+	first, second := FileRecognitionContextFromPath("first.mkv"), FileRecognitionContextFromPath("second.mkv")
+	first.RequestID, second.RequestID = "first", "second"
 	results, err := c.RecognizeBulk(ctx, []FileRecognitionContext{
-		{ID: 1, RequestID: "first", OriginalFile: "first.mkv"},
-		{ID: 2, RequestID: "second", OriginalFile: "second.mkv"},
+		first, second,
 	})
 	if err != nil || len(results) != 2 || results[0] == nil || results[1] == nil || calls != 2 {
 		t.Fatalf("recognition failed or changed request count: %v %v %d", results, err, calls)
@@ -55,9 +56,9 @@ func TestObservabilityAIUsageAndSingleton(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			t.Fatal(err)
 		}
-		if event["msg"] == "ai_batch_member" && event["ai_operation"] == "missing_response_retry" {
+		if event["msg"] == "ai_missing_slots_fallback" {
 			retryMembers++
-			if event["member_recognition_id"] != "two" || event["member_file_key"] != utils.FileKey("source:two/second.mkv") {
+			if event["undelivered_count"] != float64(1) {
 				t.Fatalf("singleton member: %v", event)
 			}
 		}
@@ -70,8 +71,7 @@ func TestObservabilityAIUsageAndSingleton(t *testing.T) {
 			retry = event
 		}
 	}
-	if initial == nil || retry == nil || retryMembers != 1 || initial["batch_id"] == retry["batch_id"] ||
-		retry["parent_batch_id"] != initial["batch_id"] || initial["api_request_id"] == retry["api_request_id"] {
+	if initial == nil || retry == nil || retryMembers != 1 || initial["batch_id"] != retry["batch_id"] || initial["api_request_id"] == retry["api_request_id"] {
 		t.Fatalf("batch request association: %v %v", initial, retry)
 	}
 	usage, _ := initial["usage"].(map[string]any)

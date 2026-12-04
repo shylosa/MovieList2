@@ -145,13 +145,10 @@ func TestStage26CountryPolicyAutomaticAndManual(t *testing.T) {
 	if err != nil || row == nil || row.TmdbID != 0 || !row.NeedsReview {
 		t.Fatalf("policy placeholder: %+v %v", row, err)
 	}
-	year := 2014
-	rec := ai.RecognizedTitle{ENTitle: "Red Gate", MediaType: "movie", Year: &year, Confidence: .99, Status: "resolved"}
-	for _, candidate := range []*storage.ReviewCandidate{nil, {}} {
-		got, reason, err := a.verifyQueueHypothesis(ctx, path, &rec, candidate)
-		if err != nil || got.TmdbID != 0 || reason != tmdb.AutomaticCountryRejection {
-			t.Fatal(got, reason, err)
-		}
+	lookup := a.tmdbClient.NewFileRecognition(ctx, tmdb.ParseFilename(path), path)
+	_, hint, _, err := lookup.VerifyHypothesis(ctx, "", "Red Gate", tmdb.MediaTypeMovie, 2014)
+	if err != nil || hint.TMDBID != 0 {
+		t.Fatalf("country policy admitted a B1: %+v, %v", hint, err)
 	}
 	if err := a.ConfirmTMDBCandidate(CandidateConfirmRequest{Filename: filename, TMDBID: 265180, MediaType: "movie"}); err != nil {
 		t.Fatal(err)

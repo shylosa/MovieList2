@@ -168,11 +168,7 @@ func TestR2PositiveFileContext(t *testing.T) {
 					wantCalls = append(wantCalls, "/t/p/w500/movie.jpg?")
 				}
 				start := len(*calls)
-				fetch := c.FetchFromParsed
-				if name == "shared_identity" && i == 1 {
-					fetch = c.SearchWithFallbacks
-				}
-				got, err := fetch(context.Background(), parsed, path)
+				got, err := c.FetchFromParsed(context.Background(), parsed, path)
 				r2Check(t, path, got, err, want, (*calls)[start:])
 				r2CheckCalls(t, (*calls)[start:], wantCalls)
 				if got != nil && want.id > 0 {
@@ -267,31 +263,6 @@ func TestR2IndependentSearchAfterMissOrError(t *testing.T) {
 				r2CheckCalls(t, (*calls)[start:], secondCalls)
 			})
 		})
-	}
-}
-
-func TestR2LocalAttemptOrder(t *testing.T) {
-	const query = "&query=%D0%86%D0%B4%D0%B5%D1%8F"
-	const movie = "/search/movie?language="
-	const tv = "/search/tv?language="
-	want := []string{
-		movie + "uk-UA" + query + "&year=2024", movie + "ru-RU" + query + "&year=2024",
-		movie + "uk-UA" + query, movie + "ru-RU" + query,
-		tv + "uk-UA" + query, tv + "ru-RU" + query,
-	}
-	c, calls := r2Fixture(func(*http.Request) (*http.Response, error) { return r2Response(200, r2Empty) })
-	parsed := ParsedFile{CleanTitle: "Ідея", Year: 2024, MediaType: MediaTypeMovie, TitleLang: TitleLangCyrillic}
-	for _, file := range []string{"Ідея.mkv", "Ідея.mp4"} {
-		ctx := withSearchAttempts(context.Background())
-		start := len(*calls)
-		got, err := c.SearchWithFallbacks(ctx, parsed, file)
-		r2Check(t, file, got, err, r2Identity{}, (*calls)[start:])
-		r2CheckCalls(t, (*calls)[start:], want)
-		start = len(*calls)
-		if got, err := c.SearchWithFallbacks(ctx, parsed, file); got != nil || err != nil {
-			t.Errorf("unexpected result after replay within the same cascade: %+v, %v", got, err)
-		}
-		r2CheckCalls(t, (*calls)[start:], nil)
 	}
 }
 

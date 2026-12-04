@@ -131,15 +131,14 @@ func (p *r6AIProvider) handler(t *testing.T) http.HandlerFunc {
 				i := len(submitted)
 				submitted = append(submitted, file)
 				response = append(response, map[string]any{
-					"id": i, "request_id": fmt.Sprintf("recognition-%d", i), "original_file": file,
-					"en_title": title, "year": 2024, "media_type": "movie", "status": "resolved", "confidence": 0.98,
+					"request_id": fmt.Sprintf("recognition-%d", i), "action": "propose", "search_title": title, "year": 2024, "media_type": "movie",
 				})
 			}
 		}
 		// детермінований порядок: за порядком входу byFile не гарантується, тому сортуємо submitted
 		slices.Sort(submitted)
 		slices.SortFunc(response, func(a, b map[string]any) int {
-			return strings.Compare(fmt.Sprint(a["original_file"]), fmt.Sprint(b["original_file"]))
+			return strings.Compare(fmt.Sprint(a["request_id"]), fmt.Sprint(b["request_id"]))
 		})
 		p.mu.Lock()
 		p.inputs = append(p.inputs, submitted)
@@ -187,9 +186,9 @@ func TestR6AutomaticScanWithoutL2(t *testing.T) {
 			wire := newR6Wire()
 			// Базовий filename-пошук завжди чистий промах, крім окремих режимів.
 			wire.search["Alpha Hypothesis"] = `{"results":[{"id":201,"title":"Alpha Hypothesis","original_title":"Alpha Hypothesis","release_date":"2024-01-01"}]}`
-			wire.details["/3/movie/201"] = `{"id":201,"title":"Українська назва","original_title":"Alpha Hypothesis","release_date":"2024-01-01","overview":"Український опис."}`
+			wire.details["/3/movie/201"] = `{"id":201,"title":"Українська назва","original_title":"Alpha Hypothesis","alternative_titles":{"titles":[{"title":"Alpha"}]},"translations":{"translations":[]},"credits":{"cast":[]},"release_date":"2024-01-01","overview":"Український опис."}`
 			wire.search["Cached Film"] = `{"results":[{"id":555,"title":"Cached Film","original_title":"Cached Film","release_date":"2024-01-01"}]}`
-			wire.details["/3/movie/555"] = `{"id":555,"title":"Кешована назва","original_title":"Cached Film","release_date":"2024-01-01","overview":"Кешований опис."}`
+			wire.details["/3/movie/555"] = `{"id":555,"title":"Кешована назва","original_title":"Cached Film","alternative_titles":{"titles":[{"title":"Alpha"}]},"translations":{"translations":[]},"credits":{"cast":[]},"release_date":"2024-01-01","overview":"Кешований опис."}`
 			wire.search["Cached Show"] = `{"results":[{"id":777,"name":"Cached Show","original_name":"Cached Show","first_air_date":"2024-01-01"}]}`
 			wire.details["/3/tv/777"] = `{"id":777,"name":"Серіал","original_name":"Cached Show","first_air_date":"2024-01-01","overview":"Опис серіалу."}`
 
@@ -353,7 +352,7 @@ func TestR6RescanReplaySameDB(t *testing.T) {
 	ctx := context.Background()
 	wire := newR6Wire()
 	wire.search["Alpha Hypothesis"] = `{"results":[{"id":201,"title":"Alpha Hypothesis","original_title":"Alpha Hypothesis","release_date":"2024-01-01"}]}`
-	wire.details["/3/movie/201"] = `{"id":201,"title":"Українська назва","original_title":"Alpha Hypothesis","release_date":"2024-01-01","overview":"Український опис."}`
+	wire.details["/3/movie/201"] = `{"id":201,"title":"Українська назва","original_title":"Alpha Hypothesis","alternative_titles":{"titles":[{"title":"Alpha"}]},"translations":{"translations":[]},"credits":{"cast":[]},"release_date":"2024-01-01","overview":"Український опис."}`
 	aiProv := &r6AIProvider{byFile: map[string]string{"Alpha.2024.mkv": "Alpha Hypothesis"}}
 
 	a, dir, cancel := setupR6App(t, nil, wire, aiProv)

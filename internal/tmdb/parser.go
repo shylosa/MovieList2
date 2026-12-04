@@ -33,6 +33,8 @@ var (
 )
 
 // reIMDB — детектор IMDb ID (tt1234567)
+var reTMDB = regexp.MustCompile(`(?i)\{tmdb-(?:(movie|tv)-)?([1-9][0-9]*)\}`)
+
 var reIMDB = regexp.MustCompile(`(?i)tt\d{7,10}`)
 
 // ParseFilename приймає шлях або назву файла чи папки, а також текстову назву.
@@ -44,16 +46,39 @@ func ParseFilename(fullPath string) ParsedFile {
 		ParentDir:    filepath.Base(filepath.Dir(fullPath)),
 	}
 
-	basenameIDs := imdbIDs(name)
-	if len(basenameIDs) == 1 {
+	parentPath := filepath.Dir(fullPath)
+	if isSeasonFolder(result.ParentDir) {
+		parentPath = filepath.Dir(parentPath)
+	}
+	basenameIDs, parentIDs := imdbIDs(name), imdbIDs(filepath.Dir(fullPath))
+	switch {
+	case len(basenameIDs) == 1:
 		result.IMDBID = basenameIDs[0]
-	} else if len(basenameIDs) == 0 {
-		if parents := imdbIDs(filepath.Dir(fullPath)); len(parents) == 1 {
-			result.IMDBID = parents[0]
+	case len(basenameIDs) == 0 && len(parentIDs) == 1:
+		result.IMDBID = parentIDs[0]
+	}
+	result.ConflictingIDs = len(basenameIDs) > 1 || len(basenameIDs) == 0 && len(parentIDs) > 1
+	if len(basenameIDs) == 1 {
+		for _, id := range imdbIDs(filepath.Base(parentPath)) {
+			if id != result.IMDBID {
+				result.ConflictingIDs = true
+			}
+		}
+	}
+	for _, marker := range reTMDB.FindAllStringSubmatch(name+" "+filepath.Base(parentPath), -1) {
+		id, err := strconv.Atoi(marker[2])
+		kind := MediaType(strings.ToLower(marker[1]))
+		if err != nil || (result.TMDBID > 0 && result.TMDBID != id) ||
+			(result.TMDBType != "" && kind != "" && result.TMDBType != kind) {
+			result.ConflictingIDs = true
+		}
+		result.TMDBID = id
+		if kind != "" {
+			result.TMDBType = kind
 		}
 	}
 
-	nameForPTN := reLangTag.ReplaceAllString(name, "")
+	nameForPTN := reLangTag.ReplaceAllString(reTMDB.ReplaceAllString(name, " "), "")
 	nameForPTN = reNakedLang.ReplaceAllString(nameForPTN, "")
 	nameForPTN = stripMetadataTokens(nameForPTN, reIMDB)
 	seasonMarkers := metadataTokenIndices(nameForPTN, reSeason)

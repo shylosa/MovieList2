@@ -395,11 +395,11 @@ func (db *DB) SaveMoviesBatch(ctx context.Context, movies []Movie) error {
 	return err
 }
 
-// SaveRecognitionRetries commits a mixed batch, applying semantic retry results
+// SaveUnconfirmedRecognition commits a mixed batch, applying guarded results
 // only if their file still has no confirmed identity. It returns the rows written.
 // The candidates map records completed unresolved attempts (zero clears a hint).
-func (db *DB) SaveRecognitionRetries(ctx context.Context, movies []Movie, retried map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
-	return db.saveMoviesBatch(ctx, movies, nil, retried, candidates)
+func (db *DB) SaveUnconfirmedRecognition(ctx context.Context, movies []Movie, unconfirmedOnly map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
+	return db.saveMoviesBatch(ctx, movies, nil, unconfirmedOnly, candidates)
 }
 
 // SaveRepairedMovie uses the batch transaction and rejects concurrent changes.
@@ -483,7 +483,7 @@ func (db *DB) ConfirmMovieReviewWithChange(ctx context.Context, filename string,
 	return current, changed, nil
 }
 
-func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*sql.Tx) error, retried map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
+func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*sql.Tx) error, unconfirmedOnly map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
 	if len(movies) == 0 {
 		return nil, nil
 	}
@@ -508,7 +508,7 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*s
 	defer stmt.Close()
 
 	written := movies
-	if len(retried) > 0 {
+	if len(unconfirmedOnly) > 0 {
 		written = make([]Movie, 0, len(movies))
 	}
 	var candidateEvents []reviewCandidateEvent
@@ -518,7 +518,7 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*s
 			return nil, err
 		}
 
-		if retried[m.Filename] {
+		if unconfirmedOnly[m.Filename] {
 			var confirmed bool
 			err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM movies WHERE filename = ? AND tmdb_id > 0)", m.Filename).Scan(&confirmed)
 			if err != nil {
@@ -556,7 +556,7 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*s
 		} else if prior.Valid {
 			candidateEvents = append(candidateEvents, reviewCandidateEvent{m.Filename, "cleared", parseReviewCandidate(prior)})
 		}
-		if len(retried) > 0 {
+		if len(unconfirmedOnly) > 0 {
 			written = append(written, m)
 		}
 	}

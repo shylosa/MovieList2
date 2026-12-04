@@ -23,14 +23,14 @@ func TestGrokCascadeRetriesInvalidJSONAndReportsSuccessfulModel(t *testing.T) {
 		models = append(models, req.Model)
 		content := "invalid JSON"
 		if req.Model == "second" {
-			content = `[{"en_title":"Enemy","original_file":"Enemy.mkv","confidence":0.9}]`
+			content = `[{"request_id":"recognition-0","action":"propose","search_title":"Enemy","media_type":"movie"}]`
 		}
 		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": content}}}})
 	}))
 	defer server.Close()
 	client := &Client{cfg: &config.Config{GrokAPIKey: "test"}, grokHTTPClient: &http.Client{Transport: &grokTestTransport{serverURL: server.URL}}}
 	client.SetGrokModels([]string{"first", "second"})
-	result, err := client.grokRecognizeFallback(context.Background(), "prompt")
+	result, err := client.RecognizeBulk(context.Background(), []FileRecognitionContext{{}})
 	if err != nil || len(result) != 1 || result[0].Model != "second" || len(models) != 2 {
 		t.Fatalf("result=%+v requests=%v err=%v", result, models, err)
 	}
@@ -68,7 +68,7 @@ func TestCallGrok_HappyPath(t *testing.T) {
 		w.Write([]byte(`{
 			"choices": [{
 				"message": {
-					"content": "[{\"id\":1,\"original_file\":\"Vrag.2013.mkv\",\"en_title\":\"Enemy\",\"media_type\":\"movie\",\"confidence\":0.95}]"
+					"content": "[{\"request_id\":\"recognition-0\",\"action\":\"propose\",\"search_title\":\"Enemy\",\"media_type\":\"movie\"}]"
 				}
 			}]
 		}`))
@@ -93,8 +93,8 @@ func TestCallGrok_HappyPath(t *testing.T) {
 	if len(results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(results))
 	}
-	if results[0].ENTitle != "Enemy" {
-		t.Errorf("expected en_title 'Enemy', got '%s'", results[0].ENTitle)
+	if results[0].SearchTitle != "Enemy" {
+		t.Errorf("expected search_title 'Enemy', got '%s'", results[0].SearchTitle)
 	}
 }
 

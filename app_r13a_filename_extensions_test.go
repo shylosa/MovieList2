@@ -43,7 +43,7 @@ func TestR13AFilenameExtensionsAutomaticScan(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`,
-					`[{"id":0,"request_id":"recognition-0","en_title":"Low Confidence Guess","media_type":"movie","status":"resolved","confidence":0.2}]`)
+					`[{"request_id":"recognition-0","action":"abstain"}]`)
 			}))
 			t.Cleanup(server.Close)
 			t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)

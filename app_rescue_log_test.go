@@ -2,77 +2,75 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"path/filepath"
-	"strings"
+	"sync/atomic"
 	"testing"
 
-	"movielist-app/internal/config"
-	"movielist-app/internal/tmdb"
+	"movielist-app/internal/ai"
+	"movielist-app/internal/storage"
 )
 
-func TestRescueProductionLocalizedTitles(t *testing.T) {
-	for _, tt := range []struct {
-		title, original string
-		id              int
-	}{
-		{"Вы нам не подходите", "Not Suitable for Work", 284725},
-		{"Вместе до конца", "Ride or Die", 241882},
-	} {
-		for _, scenario := range []string{"exact", "wrong", "ambiguous", "identity mismatch"} {
-			t.Run(tt.title+"/"+scenario, func(t *testing.T) {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					switch {
-					case strings.HasSuffix(r.URL.Path, "/search/tv") && r.URL.Query().Get("query") == tt.title:
-						name := tt.title
-						if scenario == "wrong" {
-							name = "Совсем другая история"
-						}
-						fmt.Fprintf(w, `{"results":[{"id":%d,"name":%q,"original_name":%q,"first_air_date":"2025-01-01","original_language":"en"}`, tt.id, name, tt.original)
-						if scenario == "ambiguous" {
-							fmt.Fprintf(w, `,{"id":%d,"name":%q,"original_name":%q,"first_air_date":"2025-01-01","original_language":"en"}`, tt.id+1, name, tt.original)
-						}
-						fmt.Fprint(w, `]}`)
-					case strings.Contains(r.URL.Path, "/search/"):
-						fmt.Fprint(w, `{"results":[]}`)
-					case strings.HasSuffix(r.URL.Path, "/alternative_titles"):
-						fmt.Fprint(w, `{"results":[]}`)
-					default:
-						id := tt.id
-						if scenario == "identity mismatch" {
-							id += 99
-						}
-						fmt.Fprintf(w, `{"id":%d,"name":"Разом назавжди","original_name":%q,"overview":"Це український опис.","first_air_date":"2025-01-01"}`, id, tt.original)
-					}
-				}))
-				defer server.Close()
-				u, _ := url.Parse(server.URL)
-				root := t.TempDir()
-				a := NewApp()
-				a.cfg = &config.Config{MediaFolderPath: root, TMDBAPIKey: "test", PostersDir: t.TempDir()}
-				a.tmdbClient = tmdb.NewClient(a.cfg)
-				a.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
-				got, err := a.rescueEmptyGeminiWithFolder(context.Background(), filepath.Join(root, tt.title, tt.title+" 1.WEB-DLRip.avi"))
-				want := 0
-				if scenario == "exact" {
-					want = tt.id
-				}
-				// R9-B: exact → FOUND (err == nil); wrong/ambiguous → UNVERIFIED
-				// (err == nil, ID 0); identity mismatch у details → TMDB_ERROR.
-				if scenario == "identity mismatch" && err == nil {
-					t.Fatalf("R9-B: identity mismatch must surface TMDB_ERROR, got nil error, rescue=%+v", got)
-				}
-				if scenario != "identity mismatch" && err != nil {
-					t.Fatalf("R9-B: scenario %s must not return an error, got %v", scenario, err)
-				}
-				if got.TmdbID != want || (want > 0 && got.MediaType != "tv") {
-					t.Fatalf("rescue=%+v err=%v want ID=%d", got, err, want)
-				}
-			})
+func TestIndividualRecognitionKeepsConfirmedIdentity(t *testing.T) {
+	const filename = "Signal.2024.mkv"
+	a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		outputs := []ai.RecognizedTitle{{RequestID: "recognition-0", Action: "propose", SearchTitle: "Other Title", MediaType: "movie"}}
+		fakeInference(w, outputs)
+	})
+	a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Path == "/3/search/movie" && r.URL.Query().Get("query") == "Other Title":
+			return fixtureResponse(`{"results":[{"id":8,"title":"Other Title","release_date":"2024-01-01"}]}`)
+		case r.URL.Path == "/3/movie/8":
+			return fixtureResponse(`{"id":8,"title":"Other Title","original_title":"Other Title","overview":"??????????? ????.","release_date":"2024-01-01","runtime":98,"alternative_titles":{"titles":[{"title":"Signal"}]},"translations":{"translations":[]},"credits":{"cast":[]}}`)
+		case r.URL.Path == "/3/movie/8/credits":
+			return fixtureResponse(`{"id":8,"cast":[]}`)
 		}
+		return fixtureResponse(`{"results":[]}`)
+	}))
+	before := storage.Movie{Filename: filename, TmdbID: 9, MediaType: "movie", TitleEN: "Stored", NeedsReview: true}
+	if err := a.db.SaveMoviesBatch(t.Context(), []storage.Movie{before}); err != nil {
+		t.Fatal(err)
+	}
+	result := a.FixIndividual(FixRequest{Filename: filename})
+	if result.Outcome != "confirmation_required" || result.Candidate == nil || result.Candidate.TMDBID != 8 ||
+		result.Movie == nil || result.Movie.TmdbID != 9 || !result.Movie.NeedsReview {
+		t.Fatalf("unexpected result %+v", result)
+	}
+	_, release := a.beginScanOperation("fixture")
+	if release == nil {
+		t.Fatal("fix failed to release lifecycle")
+	}
+	defer release()
+	if got := a.FixIndividual(FixRequest{Filename: filename}); got.Outcome != "busy" {
+		t.Fatalf("busy fix returned %+v", got)
+	}
+}
+
+func TestIndividualRecognitionStopKeepsPriorHint(t *testing.T) {
+	const filename = "Unresolved.2024.mkv"
+	var stop func()
+	var calls atomic.Int32
+	a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, req *http.Request) {
+		calls.Add(1)
+		stop()
+		fakeInference(w, []ai.RecognizedTitle{{RequestID: "recognition-0", Action: "propose", SearchTitle: "Late", MediaType: "movie"}})
+	})
+	stop = a.StopScan
+	a.eventEmitter = func(context.Context, string, ...interface{}) {}
+	a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("query") == "Late" {
+			t.Error("STOP allowed Search for a late AI response")
+		}
+		return fixtureResponse(`{"results":[]}`)
+	}))
+	prior := storage.ReviewCandidate{TMDBID: 15, MediaType: "movie", Title: "Prior hint", Year: 2024}
+	if _, err := a.db.SaveUnconfirmedRecognition(t.Context(), []storage.Movie{buildUnresolvedMovie(filename, filename)},
+		nil, map[string]storage.ReviewCandidate{filename: prior}); err != nil {
+		t.Fatal(err)
+	}
+	got := a.FixIndividual(FixRequest{Filename: filename})
+	movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), filename)
+	if got.Outcome != "cancelled" || calls.Load() != 1 || err != nil || movie == nil || movie.TmdbID != 0 || hint != prior {
+		t.Fatalf("fix=%+v calls=%d movie=%+v hint=%+v err=%v", got, calls.Load(), movie, hint, err)
 	}
 }

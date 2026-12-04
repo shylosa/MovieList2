@@ -46,6 +46,38 @@ export namespace main {
 	        this.media_type = source["media_type"];
 	    }
 	}
+	export class CandidateSearchResult {
+	    candidates: tmdb.TMDBCandidate[];
+	    warning?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CandidateSearchResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.candidates = this.convertValues(source["candidates"], tmdb.TMDBCandidate);
+	        this.warning = source["warning"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class EnvDocument {
 	    path: string;
 	    content: string;
@@ -77,6 +109,40 @@ export namespace main {
 	        this.hint = source["hint"];
 	        this.media_type = source["media_type"];
 	    }
+	}
+	export class IndividualFixResult {
+	    outcome: string;
+	    movie?: storage.Movie;
+	    candidate?: tmdb.TMDBCandidate;
+	
+	    static createFrom(source: any = {}) {
+	        return new IndividualFixResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.outcome = source["outcome"];
+	        this.movie = this.convertValues(source["movie"], storage.Movie);
+	        this.candidate = this.convertValues(source["candidate"], tmdb.TMDBCandidate);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class MetadataRepairResult {
 	    movie: storage.Movie;

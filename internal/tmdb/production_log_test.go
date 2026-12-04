@@ -1,17 +1,10 @@
 package tmdb
 
 import (
-	"bytes"
-	"context"
-	"fmt"
-	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	ptn "github.com/razsteinmetz/go-ptn"
-	"golang.org/x/time/rate"
 )
 
 func TestProductionReleaseParsing(t *testing.T) {
@@ -78,40 +71,5 @@ func TestProviderMetadataCandidates(t *testing.T) {
 	}
 	if got := trimTechnicalReleaseTail("The.AMZN.Story.mkv"); got != "The.AMZN.Story.mkv" {
 		t.Fatalf("title without release evidence changed: %q", got)
-	}
-}
-
-func TestFolderFallbackDoesNotRepeatBetweenCascades(t *testing.T) {
-	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
-	defer slog.SetDefault(previous)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"results":[]}`)
-	}))
-	defer server.Close()
-	c := &Client{client: &http.Client{Transport: &candidateDetailsTransport{server.URL}}, rateLimiter: rate.NewLimiter(rate.Inf, 1)}
-	parsed := ParsedFile{CleanTitle: "Другая история", ParentDir: "Вместе до конца", MediaType: MediaTypeMovie, TitleLang: TitleLangCyrillic}
-	if _, err := c.runPipeline(context.Background(), parsed, "Другая история 8.WEB-DLRip.avi"); err != nil {
-		t.Fatal(err)
-	}
-	if count := strings.Count(output.String(), `"msg":"folder_en_fallback"`); count != 1 {
-		t.Fatalf("expected one folder fallback, got %d: %s", count, output.String())
-	}
-	ctx := withSearchAttempts(context.Background())
-	for _, tt := range []struct {
-		query  string
-		qy, ty int
-		kind   MediaType
-	}{
-		{"Вместе до конца", 0, 0, MediaTypeMovie},
-		{"Вместе до конца", 2020, 2020, MediaTypeMovie},
-		{"Вместе до конца", 0, 2020, MediaTypeMovie},
-		{"Вместе до конца", 0, 0, MediaTypeTV},
-		{"Vmeste do konca", 0, 0, MediaTypeMovie},
-	} {
-		if !claimSearchAttempt(ctx, tt.query, tt.qy, tt.ty, tt.kind) || claimSearchAttempt(ctx, tt.query, tt.qy, tt.ty, tt.kind) {
-			t.Fatalf("attempt identity lost: %+v", tt)
-		}
 	}
 }

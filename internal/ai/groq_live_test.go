@@ -84,7 +84,6 @@ func TestLiveGroqRecognition(t *testing.T) {
 			inputs := make([]FileRecognitionContext, len(cases))
 			for i, item := range cases {
 				inputs[i] = FileRecognitionContextFromPath(item.filename)
-				inputs[i].ID = i + 1
 			}
 			result, err := client.RecognizeBulk(ctx, inputs)
 			if err != nil {
@@ -103,21 +102,18 @@ func TestLiveGroqRecognition(t *testing.T) {
 				if got.Year != nil {
 					year = *got.Year
 				}
-				t.Logf("file=%s title=%q type=%s year=%d status=%s confidence=%.2f provider=%s model=%s", item.filename, got.ENTitle, got.MediaType, year, got.Status, got.Confidence, got.Provider, got.Model)
-				if got.Provider != "groq" || got.Model != model || got.OriginalFile != item.filename || got.RequestID != "recognition-"+strconv.Itoa(i) {
+				t.Logf("file=%s title=%q type=%s year=%d action=%s provider=%s model=%s", item.filename, got.SearchTitle, got.MediaType, year, got.Action, got.Provider, got.Model)
+				if got.Provider != "groq" || got.Model != model || got.RequestID != "recognition-"+strconv.Itoa(i) {
 					t.Errorf("response correlation/provenance mismatch for item %d", i)
 				}
-				if got.ENTitle != item.title {
-					t.Errorf("item %d title=%q, expected %q", i, got.ENTitle, item.title)
+				if got.SearchTitle != item.title {
+					t.Errorf("item %d title=%q, expected %q", i, got.SearchTitle, item.title)
 				}
 				if item.title != "" && (got.Year == nil || *got.Year != item.year || got.MediaType != item.mediaType) {
 					t.Errorf("incorrect year/type for item %d", i)
 				}
-				if item.title != "" && got.Confidence < 0.55 {
-					t.Errorf("item %d lacks confidence required by the application", i)
-				}
-				if item.title == "" && (got.Status != "unresolved" || got.Confidence != 0) {
-					t.Error("unknown input must remain unresolved")
+				if item.title == "" && got.Action != "abstain" && got.Action != "reject_all" {
+					t.Errorf("item %d must abstain or reject the empty candidate set", i)
 				}
 			}
 			t.Logf("Groq requests=%d", client.CallMetrics().Groq)

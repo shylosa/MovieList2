@@ -23,6 +23,10 @@ const (
 
 // ParsedFile — результат парсингу імені файлу
 type ParsedFile struct {
+	TMDBID         int
+	TMDBType       MediaType
+	ConflictingIDs bool
+
 	OriginalName   string
 	ParentDir      string // назва батьківської папки
 	CleanTitle     string

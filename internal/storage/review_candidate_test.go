@@ -68,7 +68,7 @@ func TestReviewCandidateMigrationAndLifecycle(t *testing.T) {
 		}
 	}
 	save := func(ctx context.Context, hint ReviewCandidate) error {
-		_, err := db.SaveRecognitionRetries(ctx, []Movie{movie}, nil, map[string]ReviewCandidate{key: hint})
+		_, err := db.SaveUnconfirmedRecognition(ctx, []Movie{movie}, nil, map[string]ReviewCandidate{key: hint})
 		return err
 	}
 	if err := save(ctx, old); err != nil {

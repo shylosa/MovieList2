@@ -1,7 +1,6 @@
 package tmdb
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -292,157 +291,6 @@ func (c *Client) FetchByIMDB(ctx context.Context, imdbID, originalFilename strin
 	return c.tryFindByIMDB(ctx, imdbID, originalFilename)
 }
 
-// FetchByCleanTitle — точка входу після Gemini.
-// Назва вже чиста (EN), парсинг не потрібен.
-func (c *Client) FetchByCleanTitle(ctx context.Context, title, year string, mediaType MediaType) (*MovieInfo, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(title) == "" {
-		return nil, nil
-	}
-
-	parsed := ParsedFile{
-		OriginalName: title,
-		CleanTitle:   title,
-		MediaType:    mediaType,
-		// 🟠 ВИПРАВЛЕННЯ: Динамічне визначення мови замість хардкоду TitleLangLatin
-		TitleLang: detectLanguage(title),
-	}
-
-	if year != "" {
-		parsed.Year = mustAtoi(year)
-	}
-
-	utils.LoggerWithTrace(ctx).Info("gemini_resolve_search",
-		slog.String("title", title),
-		slog.Int("year", parsed.Year),
-		slog.String("type", string(mediaType)),
-	)
-
-	// 🟠 ВИПРАВЛЕННЯ: Замість searchDirectly використовуємо runPipeline,
-	// щоб відпрацювала транслітерація, якщо Gemini повернув трансліт
-	return c.runPipeline(ctx, parsed, title)
-}
-
-// runPipeline — повний каскад для сирого файлу
-func (c *Client) runPipeline(ctx context.Context, parsed ParsedFile, originalFilename string) (*MovieInfo, error) {
-	ctx = withSearchAttempts(ctx)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	switch parsed.TitleLang {
-	case TitleLangCyrillic:
-		return c.pipelineCyrillic(ctx, parsed, originalFilename)
-	default:
-		return c.pipelineLatin(ctx, parsed, originalFilename)
-	}
-}
-
-// pipelineLatin — стратегія для латинських назв:
-// 1. TMDB напряму (з роком якщо є)
-// 2. TMDB без року
-// 3. Транслітерація → кирилиця → TMDB (для рос транслітів типу "Vrag", "Ella Makkej")
-// 4. Сигнал "потрібен Gemini" (nil, nil)
-func (c *Client) pipelineLatin(ctx context.Context, parsed ParsedFile, originalFilename string) (*MovieInfo, error) {
-	// Спроби 1-2: пряма EN назва
-	info, firstErr := c.SearchWithFallbacks(ctx, parsed, originalFilename)
-	if canceled := searchCancellation(ctx, firstErr); canceled != nil {
-		return nil, canceled
-	}
-	if info != nil {
-		return info, nil
-	}
-
-	// Спроба 3: lat→cyr лише за достатніх фонетичних ознак слов'янського
-	// трансліту. Звичайні англійські назви не витрачають додаткові запити.
-	variants, score, markers := transliterationVariantsForFile(parsed, originalFilename)
-	if score < transliterationMinScore {
-		return nil, cmp.Or(ctx.Err(), firstErr)
-	}
-	utils.LoggerWithTrace(ctx).Info("transliteration_detected", slog.Int("score", score), slog.Any("markers", markers))
-	for variantIndex, cyrillicTitle := range variants {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		cyrParsed := parsed
-		cyrParsed.CleanTitle = cyrillicTitle
-		cyrParsed.TitleLang = TitleLangCyrillic
-		info, err := c.SearchWithFallbacks(ctx, cyrParsed, originalFilename)
-		if canceled := searchCancellation(ctx, err); canceled != nil {
-			return nil, canceled
-		}
-		if info != nil {
-			utils.LoggerWithTrace(ctx).Info("transliteration_resolved", slog.String("original_query", parsed.CleanTitle), slog.String("variant", cyrillicTitle), slog.Int("variant_attempts", variantIndex+1), slog.Int("score", score), slog.Int("tmdb_id", info.TMDBID), slog.String("media_type", string(info.MediaType)), slog.String("year", info.Year))
-			return info, nil
-		}
-		firstErr = cmp.Or(firstErr, err)
-	}
-
-	// Спроби вичерпано — Gemini на рівні вище
-	return nil, cmp.Or(ctx.Err(), firstErr)
-}
-
-// pipelineCyrillic — стратегія для кириличних назв:
-// 1. TMDB напряму (з роком якщо є)
-// 2. TMDB без року
-// 3. Транслітерація кирилиця → латиниця → TMDB (en-US індекс)
-// 4. Сигнал "потрібен Gemini" (nil, nil)
-func (c *Client) pipelineCyrillic(ctx context.Context, parsed ParsedFile, originalFilename string) (*MovieInfo, error) {
-	info, firstErr := c.SearchWithFallbacks(ctx, parsed, originalFilename)
-	if canceled := searchCancellation(ctx, firstErr); canceled != nil {
-		return nil, canceled
-	}
-	if info != nil {
-		return info, nil
-	}
-
-	latinTitle := cyrillicToLatin(parsed.CleanTitle)
-	if latinTitle != parsed.CleanTitle {
-		utils.LoggerWithTrace(ctx).Info("cyrillic_to_latin_translit",
-			slog.String("original", parsed.CleanTitle),
-			slog.String("converted", latinTitle),
-		)
-
-		latinParsed := parsed
-		latinParsed.CleanTitle = latinTitle
-		latinParsed.TitleLang = TitleLangLatin
-
-		info, err := c.SearchWithFallbacks(ctx, latinParsed, originalFilename)
-		if canceled := searchCancellation(ctx, err); canceled != nil {
-			return nil, canceled
-		}
-		if info != nil {
-			return info, nil
-		}
-		firstErr = cmp.Or(firstErr, err)
-	}
-
-	return nil, cmp.Or(ctx.Err(), firstErr)
-}
-
-// searchDirectly was removed — runPipeline is used to ensure transliteration paths are exercised.
-
-func verifySearchYear(ctx context.Context, info *MovieInfo, parsed ParsedFile) bool {
-	if parsed.Year <= 0 {
-		return true
-	}
-	if info.Year == "" {
-		info.Year = strconv.Itoa(parsed.Year)
-	}
-	foundYear := mustAtoi(info.Year)
-	// Для серіалу рік у файлі може належати сезону, випущеному після старту шоу.
-	if foundYear <= 0 || (parsed.MediaType == MediaTypeTV && foundYear <= parsed.Year) || abs(foundYear-parsed.Year) <= 2 {
-		return true
-	}
-	utils.LoggerWithTrace(ctx).Warn("year_mismatch_blocking", "tmdb_id", info.TMDBID, "media_type", info.MediaType, "reason_code", "year_mismatch",
-		slog.String("title", info.TitleEN),
-		slog.Int("found_year", foundYear),
-		slog.Int("expected_year", parsed.Year),
-	)
-	return false
-}
-
 // --- Транслітерація латиниця → кирилиця (рос) ---
 
 // latinToCyrillic конвертує рядок з латинського транслітерату у кирилицю.
@@ -647,14 +495,52 @@ func TransliterationHintFromPath(path string) string {
 	return variants[0]
 }
 
-func isASCIILetter(r rune) bool { return r >= 'a' && r <= 'z' }
+var manualReverseSource = regexp.MustCompile(`(?i)^[a-z][a-z0-9' -]+$`)
+var manualReverseMarker = regexp.MustCompile(`\bvr|nkl|nnic|[bdgklnrstv]ok\b|ovka\b|ivka\b|[a-z]{2,}ec\b|\biz [a-z]|\bv [a-z]|\bs [a-z]`)
+var manualAdjective = regexp.MustCompile(`(?i)n(?:yiy|yi)\b`)
+var manualCEnding = regexp.MustCompile(`(?i)ec\b`)
+var manualInfinitive = regexp.MustCompile(`(?i)([aeiy]t)\b`)
+var manualCHJE = regexp.MustCompile(`(?i)chje`)
 
-// cyrillicToLatin конвертує кириличну назву в латиницю для пошуку TMDB.
-// "Слово Пацана" → "Slovo Patsana", "Скарпетта" → "Skarpetta"
-func cyrillicToLatin(s string) string {
-	converted := utils.CyrillicToLatin(s)
-	return strings.TrimSpace(reSpaceFallback.ReplaceAllString(converted, " "))
+func manualReverseSpellings(title string) []string {
+	source := strings.TrimSpace(title)
+	if !manualReverseSource.MatchString(source) {
+		return nil
+	}
+	lower := strings.ToLower(source)
+	score, _ := isLikelySlavicTransliteration(source)
+	if score == 0 && !manualReverseMarker.MatchString(lower) {
+		return nil
+	}
+	source = manualAdjective.ReplaceAllString(source, "nyj")
+	source = manualCEnding.ReplaceAllString(source, "ets")
+	source = strings.ReplaceAll(source, "iyst", "ijst")
+	primary := latinToCyrillic(manualCHJE.ReplaceAllStringFunc(source, func(match string) string {
+		return match[:1] + "he"
+	}))
+	alternate := softSignTransliteration(source)
+	if alternate == "" {
+		if withSoftSign := manualInfinitive.ReplaceAllString(source, "${1}'"); withSoftSign != source {
+			alternate = latinToCyrillic(withSoftSign)
+		}
+	}
+	switch {
+	case strings.Contains(lower, "chje"):
+		alternate = strings.NewReplacer("\u0447\u0435", "\u0447\u044d", "\u0427\u0435", "\u0427\u044d").Replace(primary)
+	case strings.HasPrefix(source, "e"):
+		alternate = "\u044d" + strings.TrimPrefix(primary, "\u0435")
+	case strings.HasPrefix(source, "E"):
+		alternate = "\u042d" + strings.TrimPrefix(primary, "\u0415")
+	case strings.Contains(lower, "ivka"):
+		alternate = strings.ReplaceAll(primary, "\u0438\u0432\u043a\u0430", "\u0456\u0432\u043a\u0430")
+	}
+	if alternate == "" || alternate == primary {
+		return []string{primary}
+	}
+	return []string{primary, alternate}
 }
+
+func isASCIILetter(r rune) bool { return r >= 'a' && r <= 'z' }
 
 // digraphMap — двосимвольні комбінації (порядок важливий: обробляються першими)
 var transliterationMap = map[string]string{

@@ -65,7 +65,7 @@ func TestObservabilityScanJoinsAIAndPersistence(t *testing.T) {
 			t.Errorf("unexpected AI request")
 		}
 		generated.Add(1)
-		text := `[{"id":0,"request_id":"recognition-0","en_title":"Known Identity","year":2024,"media_type":"movie","status":"resolved","confidence":0.98}]`
+		text := `[{"request_id":"recognition-0","action":"propose","search_title":"Known Identity","year":2024,"media_type":"movie"}]`
 		fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":7,"thoughtsTokenCount":3,"totalTokenCount":21}}`, text)
 	}))
 	defer server.Close()
@@ -76,7 +76,7 @@ func TestObservabilityScanJoinsAIAndPersistence(t *testing.T) {
 		if r.URL.Path == "/3/search/movie" && r.URL.Query().Get("query") == "Known Identity" {
 			body = `{"results":[{"id":83,"title":"Known Identity","original_title":"Known Identity","release_date":"2024-01-01"}]}`
 		} else if r.URL.Path == "/3/movie/83" {
-			body = `{"id":83,"title":"Відома історія","original_title":"Known Identity","release_date":"2024-01-01","overview":"Український опис."}`
+			body = `{"id":83,"title":"Відома історія","original_title":"Known Identity","alternative_titles":{"titles":[{"title":"Unexpected"}]},"translations":{"translations":[]},"credits":{"cast":[]},"release_date":"2024-01-01","overview":"Український опис."}`
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}))
@@ -87,15 +87,15 @@ func TestObservabilityScanJoinsAIAndPersistence(t *testing.T) {
 	a.RunScan()
 	a.wg.Wait()
 	units, batches, saved := events("recognition_completed"), events("ai_batch_member"), events("recognition_saved")
-	if len(units) != 1 || len(batches) != 1 || len(saved) != 1 {
+	if len(units) != 1 || len(batches) != 1 || len(saved) != 2 {
 		t.Fatalf("incomplete event chain: units=%d members=%d saves=%d", len(units), len(batches), len(saved))
 	}
 	unit, member := units[0], batches[0]
 	if unit["outcome"] != "ai_accepted" || unit["persistence"] != "committed" || unit["saved_tmdb_id"] != float64(83) ||
 		unit["saved_media_type"] != "movie" || unit["ai_reason"] != "tmdb_no_match" ||
-		unit["recognition_id"] != member["member_recognition_id"] || unit["recognition_id"] != saved[0]["recognition_id"] ||
-		unit["trace_id"] != saved[0]["trace_id"] || unit["file_key"] != utils.FileKey(name) {
-		t.Fatalf("unpaired or incorrect recognition: %v %v %v", unit, member, saved[0])
+		unit["recognition_id"] != member["member_recognition_id"] || unit["recognition_id"] != saved[len(saved)-1]["recognition_id"] ||
+		unit["trace_id"] != saved[len(saved)-1]["trace_id"] || unit["file_key"] != utils.FileKey(name) {
+		t.Fatalf("unpaired or incorrect recognition: %v %v %v", unit, member, saved[len(saved)-1])
 	}
 	var tmdbEvents, aiEvents int
 	requestIDs := map[any]bool{}

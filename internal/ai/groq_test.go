@@ -32,13 +32,13 @@ func TestGroqFallbackUsesSnapshotAndSupportedRequest(t *testing.T) {
 		if payload.MaxCompletionTokens != 4096 {
 			t.Fatal("output token reservation must be bounded")
 		}
-		if !strings.Contains(payload.Messages[0].Content, "confidence is REQUIRED") {
+		if !strings.Contains(payload.Messages[0].Content, "one exact typed identity") {
 			t.Fatal("recognition output contract missing")
 		}
 		requests = append(requests, payload.Model)
 		content := "invalid JSON"
 		if len(requests) == 2 {
-			content = `[{"en_title":"Enemy","original_file":"Enemy.mkv","confidence":0.9}]`
+			content = `[{"request_id":"recognition-0","action":"propose","search_title":"Enemy","media_type":"movie"}]`
 		}
 		data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": content}}}})
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
@@ -46,7 +46,7 @@ func TestGroqFallbackUsesSnapshotAndSupportedRequest(t *testing.T) {
 	models := []string{"openai/gpt-oss-120b", "openai/gpt-oss-20b"}
 	ctx := WithGroqModelSelection(WithModelSelection(context.Background(), nil, nil), models)
 	models[0] = "changed"
-	result, err := client.grokRecognizeFallback(ctx, "prompt")
+	result, err := client.RecognizeBulk(ctx, []FileRecognitionContext{{}})
 	if err != nil || len(result) != 1 || result[0].Provider != "groq" || result[0].Model != "openai/gpt-oss-20b" || requests[0] != "openai/gpt-oss-120b" {
 		t.Fatalf("result=%v requests=%v err=%v", result, requests, err)
 	}
@@ -57,17 +57,6 @@ func TestGroqFallbackUsesSnapshotAndSupportedRequest(t *testing.T) {
 	cancel()
 	if _, err := client.grokTranslateFallback(cancelled, "prompt"); err != context.Canceled || len(requests) != 2 {
 		t.Fatal("cancelled request reached provider")
-	}
-}
-
-func TestGroqRecognitionRequiresExplicitConfidence(t *testing.T) {
-	for _, raw := range []string{`[{"en_title":"The Matrix"}]`, `[{"confidence":null}]`, `[{"confidence":-1}]`, `[{"confidence":1.1}]`} {
-		if _, err := parseGroqRecognizeResponse(raw); err == nil {
-			t.Fatalf("accepted invalid confidence: %s", raw)
-		}
-	}
-	if items, err := parseGroqRecognizeResponse(`[{"en_title":"","status":"unresolved","confidence":0}]`); err != nil || len(items) != 1 {
-		t.Fatal("explicit uncertainty must remain valid")
 	}
 }
 

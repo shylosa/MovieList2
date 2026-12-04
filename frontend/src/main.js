@@ -5,7 +5,7 @@ import { createFolderTables } from './folder-tables.js';
 import { createConfigEditor } from './config-editor.js';
 import { bindAboutDialog } from './about-dialog.js';
 
-import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, SearchTMDBCandidates, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig } from '../wailsjs/go/main/App.js';
+import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, FixIndividual, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig } from '../wailsjs/go/main/App.js';
 import { Quit, WindowMinimise, WindowToggleMaximise, EventsOn } from '../wailsjs/runtime/runtime.js';
 import logoUrl from './assets/images/appicon.png';
 import noPosterUrl from './assets/images/no-poster.jpg';
@@ -92,6 +92,8 @@ document.querySelector('#app').innerHTML = `
                 </button>
                 <div class="movie-view-actions">
                     <button id="movie-edit" class="primary-button" type="button">Редагувати запис</button>
+                    <button id="movie-ai-fix" class="inspector-secondary" type="button">Виправити ШІ</button>
+                    <div id="movie-ai-fix-status" role="status" aria-live="polite"></div>
                 </div>
             </div>
             <div class="movie-view-body">
@@ -490,12 +492,13 @@ EventsOn('github-sync-finished', (data) => {
     cStatus.innerText = success ? 'Готово' : 'Помилка';
 });
 
-EventsOn('scan-finished', (msg) => {
+EventsOn('scan-finished', (msg, scope) => {
 	isScanning = scanLifecycleTransition(isScanning, 'scan-finished');
     document.getElementById('library-scan-status').hidden = true;
     libraryScan.disabled = false;
     clearInterval(scanTimerInterval);
-    logToConsole(`\n✅ ${msg}`, "log-success");
+    if (scope === 'individual_fix') logToConsole(msg);
+    else logToConsole(`\n✅ ${msg}`, "log-success");
     cStatus.innerText = "Готово";
 
     // 🟢 ЗМІНА 4: Робимо кнопку СТОП знову сірою після завершення (або скасування)
@@ -503,7 +506,7 @@ EventsOn('scan-finished', (msg) => {
     if (btnStop) btnStop.className = "stop-btn disabled";
     setScanState(false);
     loadStats(); // Оновлюємо картки
-    loadMovies();
+    if (scope !== "individual_fix") loadMovies();
 });
 
 EventsOn('movie-updated', (data) => {
@@ -575,6 +578,9 @@ function safePosterURL(value) {
 
 let activeMovieFilename = '';
 let movieReturnTab = 'library';
+let fixingFilename = '';
+const individualFixFeedback = new Map();
+const individualFixCandidates = new Map();
 let repairingFilename = '';
 const metadataRepairFeedback = new Map();
 const inspectorMetadataPopover = createMetadataPopover();
@@ -618,6 +624,21 @@ function renderMovieView(movie) {
         quickConfirm.disabled = confirmingReviewFilenames.has(movie.filename);
         quickConfirm.title = 'Підтвердити поточний запис TMDB без повторного пошуку';
         quickConfirm.onclick = () => confirmMovieIdentity(movie, quickConfirm);
+    }
+    const fix = document.getElementById('movie-ai-fix');
+    fix.disabled = !!fixingFilename;
+    fix.setAttribute('aria-busy', String(fixingFilename === movie.filename));
+    fix.onclick = () => runIndividualFix(movie.filename, {filename: movie.filename, hint: '', media_type: 'auto'});
+    const fixStatus = document.getElementById('movie-ai-fix-status');
+    fixStatus.textContent = individualFixFeedback.get(movie.filename) || '';
+    const proposal = individualFixCandidates.get(movie.filename);
+    fixStatus.replaceChildren(fixStatus.textContent);
+    if (proposal) fixStatus.appendChild(renderEditorCandidate(movie.filename, proposal, true));
+    if (fixingFilename === movie.filename) {
+        const stop = editorElement('button', 'inspector-secondary', 'STOP');
+        stop.type = 'button';
+        stop.onclick = () => StopScan();
+        fixStatus.appendChild(stop);
     }
     const facts = document.getElementById('movie-facts');
     facts.replaceChildren();
@@ -1154,8 +1175,9 @@ function renderEditorInspector() {
     const fixButton = editorElement('button', 'inspector-secondary', '✦ Виправити запис');
     fixButton.type = 'button';
     candidatesButton.disabled = !!repairingFilename;
-    fixButton.disabled = !!repairingFilename;
-    fixButton.onclick = () => runEditorFix([movie.filename]);
+    fixButton.disabled = !!repairingFilename || !!fixingFilename;
+    fixButton.setAttribute('aria-busy', String(fixingFilename === movie.filename));
+    fixButton.onclick = () => runIndividualFix(movie.filename, fixPayload([movie.filename], hintsCache, mediaTypesCache)[0]);
     const remove = editorElement('button', 'inspector-delete', 'Видалити');
     remove.type = 'button';
     remove.title = 'Видалити запис із MovieList';
@@ -1168,6 +1190,11 @@ function renderEditorInspector() {
     repairFeedback.setAttribute('aria-live', 'polite');
     repairFeedback.hidden = !repairFeedback.textContent;
     content.append(repairFeedback);
+    const fixFeedback = editorElement('p', 'inspector-repair-feedback', individualFixFeedback.get(movie.filename) || '');
+    fixFeedback.setAttribute('role', 'status');
+    fixFeedback.setAttribute('aria-live', 'polite');
+    fixFeedback.hidden = !fixFeedback.textContent;
+    content.appendChild(fixFeedback);
     const deletePanel = editorElement('section', 'inspector-delete-confirm');
     deletePanel.id = 'inspector-delete-confirm';
     deletePanel.hidden = true;
@@ -1232,18 +1259,21 @@ function renderEditorInspector() {
     };
     const candidatesPanel = editorElement('div', 'inspector-candidates');
     content.appendChild(candidatesPanel);
+    const proposal = individualFixCandidates.get(movie.filename);
+    if (proposal) candidatesPanel.appendChild(renderEditorCandidate(movie.filename, proposal));
     candidatesButton.onclick = async () => {
         const filename = movie.filename;
         const request = ++editorCandidateRequest;
         candidatesButton.disabled = true;
         candidatesPanel.textContent = 'Пошук варіантів…';
         try {
-            const candidates = await SearchTMDBCandidates(candidateSearchPayload(filename, hintsCache, mediaTypesCache));
+            const {candidates, warning} = await SearchTMDBVariants(candidateSearchPayload(filename, hintsCache, mediaTypesCache));
             if (request !== editorCandidateRequest || editorActiveFilename !== filename) return;
             candidatesPanel.replaceChildren();
             const status = candidateStatus(candidates);
             if (status.kind === 'empty') candidatesPanel.textContent = status.text;
             else for (const candidate of (candidates || []).slice(0, 5)) candidatesPanel.appendChild(renderEditorCandidate(filename, candidate));
+            if (warning) candidatesPanel.appendChild(editorElement('p', '', 'Пошук TMDB завершено частково.'));
         } catch (error) {
             if (request === editorCandidateRequest) candidatesPanel.textContent = candidateStatus(null, error).text;
         } finally {
@@ -1252,7 +1282,7 @@ function renderEditorInspector() {
     };
 }
 
-function renderEditorCandidate(filename, candidate) {
+function renderEditorCandidate(filename, candidate, inMovieView = false) {
     const item = editorElement('div', 'candidate-item');
     const label = editorElement('div', 'candidate-label');
     label.appendChild(editorElement('strong', '', candidate.title || candidate.original_title || 'Без назви'));
@@ -1274,7 +1304,7 @@ function renderEditorCandidate(filename, candidate) {
         detailsButton.disabled = true;
         try {
             const details = await GetTMDBCandidateDetails(candidateConfirmPayload(filename, candidate));
-            if (editorActiveFilename !== filename || !item.isConnected) return;
+            if ((inMovieView ? activeMovieFilename : editorActiveFilename) !== filename || !item.isConnected) return;
             renderCandidatePopover(detailsPanel, details);
             detailsButton.dataset.loaded = 'true'; detailsPanel.hidden = false;
         } catch (error) { detailsPanel.textContent = `Не вдалося завантажити деталі: ${error}`; detailsPanel.hidden = false; }
@@ -1282,7 +1312,13 @@ function renderEditorCandidate(filename, candidate) {
     };
     choose.onclick = async () => {
         choose.disabled = true; choose.textContent = 'Збереження…';
-        try { await ConfirmTMDBCandidate(candidateConfirmPayload(filename, candidate)); await loadMovies(filename); await loadStats(); }
+        try {
+            await ConfirmTMDBCandidate(candidateConfirmPayload(filename, candidate));
+            individualFixCandidates.delete(filename);
+            individualFixFeedback.delete(filename);
+            await loadMovies(filename);
+            await loadStats();
+        }
         catch (error) { choose.disabled = false; choose.textContent = 'Повторити'; alert(`Не вдалося обрати фільм: ${error}`); }
     };
     buttons.append(detailsButton, choose);
@@ -1339,6 +1375,52 @@ function renderCandidatePopover(popover, details) {
 	const genres = document.createElement('div'); genres.textContent = details.genres || 'Жанри не вказані';
 	const overview = document.createElement('p'); overview.textContent = details.overview || 'Опис відсутній';
 	body.append(heading, meta, rating, genres, overview); popover.appendChild(body);
+}
+
+
+const fixOutcomeText = {
+    accepted: 'Розпізнано.',
+    candidate: 'Знайдено кандидата. Перевірте його у «Варіантах».',
+    confirmation_required: 'Знайдено інший запис TMDB. Підтвердіть вибір.',
+    unchanged: 'Поточний запис TMDB збережено.',
+    unresolved: 'Не вдалося розпізнати файл.',
+    timeout: 'Вичерпано час на розпізнавання.',
+    cancelled: 'Розпізнавання скасовано.',
+    busy: 'Сканування або виправлення вже триває.',
+    changed: 'Запис змінився під час виправлення.',
+    error: 'Помилка виправлення. Деталі на сторінці «Активність».',
+};
+
+async function runIndividualFix(filename, request) {
+    if (fixingFilename || !request) return;
+    const startingMovie = allMovies.find(item => item.filename === filename);
+    fixingFilename = filename;
+    individualFixFeedback.set(filename, 'Розпізнаємо…');
+    refreshRepairViews();
+    try {
+        const result = await FixIndividual(request);
+        individualFixFeedback.set(filename, fixOutcomeText[result.outcome] || fixOutcomeText.error);
+        if (result.candidate) individualFixCandidates.set(filename, result.candidate);
+        else if (result.outcome === 'accepted') individualFixCandidates.delete(filename);
+        if (result.movie?.filename === filename) {
+            allMovies = allMovies.map(item => {
+                if (item.filename !== filename) return item;
+                const unchanged = item.tmdb_id === startingMovie?.tmdb_id &&
+                    item.media_type === startingMovie?.media_type && item.needs_review === startingMovie?.needs_review;
+                return unchanged ? result.movie : item;
+            });
+            const editorList = document.getElementById('movie-list');
+            const editorScrollTop = editorList.scrollTop;
+            renderLibrary();
+            renderFilteredMovies(true);
+            editorList.scrollTop = editorScrollTop;
+        }
+    } catch {
+        individualFixFeedback.set(filename, fixOutcomeText.error);
+    } finally {
+        fixingFilename = '';
+        refreshRepairViews();
+    }
 }
 
 async function runEditorFix(filenames) {

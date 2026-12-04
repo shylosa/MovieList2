@@ -1,6 +1,9 @@
 package tmdb
 
-import "testing"
+import (
+	"movielist-app/internal/utils"
+	"testing"
+)
 
 func TestCyrillicToLatin(t *testing.T) {
 	tests := []struct {
@@ -13,9 +16,9 @@ func TestCyrillicToLatin(t *testing.T) {
 		{"Враг", "Vrag"},
 	}
 	for _, tt := range tests {
-		got := cyrillicToLatin(tt.in)
+		got := utils.CyrillicToLatin(tt.in)
 		if got != tt.want {
-			t.Errorf("cyrillicToLatin(%q) = %q, want %q", tt.in, got, tt.want)
+			t.Errorf("utils.CyrillicToLatin(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 }

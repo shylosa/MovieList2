@@ -16,7 +16,7 @@ type recognitionMembersKey struct{}
 type aiBatchKey struct{}
 
 // WithRecognitionMembers maps existing prompt request IDs to catalog keys.
-// It only affects diagnostic events, including subset and singleton retries.
+// It only affects diagnostic events, including subset fallback.
 type RecognitionLogMember struct {
 	Filename      string
 	RecognitionID string
@@ -100,16 +100,6 @@ func noteChatResults(ctx context.Context, count int) {
 	}
 }
 
-func validRecognitions(results []*RecognizedTitle) int {
-	valid := 0
-	for _, result := range results {
-		if result != nil && result.ENTitle != "" {
-			valid++
-		}
-	}
-	return valid
-}
-
 type aiRequest struct {
 	ctx      context.Context
 	provider string
@@ -136,7 +126,11 @@ func (r *aiRequest) finish(err error) {
 		if r.results != nil {
 			batch.received += *r.results
 		}
-		fields = append(fields, "input_count", batch.inputs, "batch_attempt", batch.attempts)
+		inputCount := batch.inputs
+		if size, ok := r.ctx.Value(recognitionInputCountKey{}).(int); ok {
+			inputCount = size
+		}
+		fields = append(fields, "input_count", inputCount, "batch_attempt", batch.attempts)
 	}
 	if r.results != nil {
 		fields = append(fields, "received_count", *r.results)
@@ -152,6 +146,12 @@ func (r *aiRequest) finish(err error) {
 }
 
 func aiFailureReason(err error, status int) string {
+	if status == 0 {
+		var apiErr genai.APIError
+		if errors.As(err, &apiErr) {
+			status = apiErr.Code
+		}
+	}
 	switch {
 	case err == nil:
 		return "no_eligible_model"
@@ -163,6 +163,8 @@ func aiFailureReason(err error, status int) string {
 		return "rate_limited"
 	case isQuotaExhaustedError(err):
 		return "quota_exhausted"
+	case status == 503:
+		return "service_unavailable"
 	case isModelUnavailableError(err):
 		return "model_unavailable"
 	case status >= 400:

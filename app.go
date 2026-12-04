@@ -52,6 +52,7 @@ type App struct {
 	modelsGroup                singleflight.Group
 	scanCancel                 context.CancelFunc
 	isScanning                 bool
+	scanClosing                bool
 	scanMutex                  sync.Mutex
 	githubSyncCancel           context.CancelFunc
 	githubSyncClosing          bool
@@ -159,6 +160,9 @@ func (a *App) shutdown(ctx context.Context) {
 		a.githubSyncCancel()
 	}
 	a.githubSyncMutex.Unlock()
+	a.scanMutex.Lock()
+	a.scanClosing = true
+	a.scanMutex.Unlock()
 	a.cancelScan() // спочатку сигналізуємо зупинку всім горутинам
 	a.wg.Wait()    // потім чекаємо graceful завершення
 	if a.tmdbClient != nil {
@@ -185,29 +189,16 @@ func (a *App) logFront(msg string) {
 	}()
 }
 
-func (a *App) setScanCancel(cancel context.CancelFunc) {
-	a.scanMutex.Lock()
-	defer a.scanMutex.Unlock()
-	if a.scanCancel != nil {
-		a.scanCancel()
-	}
-	a.scanCancel = cancel
-}
-
-func (a *App) clearScanCancel() {
-	a.scanMutex.Lock()
-	defer a.scanMutex.Unlock()
-	a.scanCancel = nil
-}
-
-func (a *App) cancelScan() {
+func (a *App) cancelScan() bool {
 	a.scanMutex.Lock()
 	cancel := a.scanCancel
 	a.scanCancel = nil
 	a.scanMutex.Unlock()
 	if cancel != nil {
 		cancel()
+		return true
 	}
+	return false
 }
 
 // ── Публічні методи інтерфейсу ──────────────────────────────────────────────
@@ -625,23 +616,14 @@ func selectConfiguredGeminiModels(configured []string, discovered map[string]boo
 
 func (a *App) RunScan() {
 	slog.Info("scan_triggered")
-	a.scanMutex.Lock()
-	if a.isScanning {
-		a.scanMutex.Unlock()
-		a.logFront("⚠️ Сканування вже йде. Ігнорую повторний запуск.")
+	ctx, end := a.beginScanOperation("scan")
+	if end == nil {
+		a.logFront("Сканування або виправлення вже триває.")
 		return
 	}
-	a.isScanning = true
-	a.scanMutex.Unlock()
 
-	// 🟢 Створюємо контекст ДО запуску горутини (усуває race з StopScan).
-	// Якщо StopScan() викликається між wg.Add і setScanCancel — cancelScan() був silent no-op.
-	ctx, cancel := context.WithCancel(a.modelContext(a.ctx))
-	a.setScanCancel(cancel)
-
-	a.wg.Add(1)
 	go func() {
-		defer a.wg.Done()
+		defer end()
 		// ctx і cancel доступні через closure — не створювати повторно
 
 		// 2. Trace ID для всієї сесії сканування
@@ -683,11 +665,6 @@ func (a *App) RunScan() {
 					slog.Int64("duration_ms", time.Since(scanStartedAt).Milliseconds()),
 				)
 			}
-			cancel()
-			a.clearScanCancel()
-			a.scanMutex.Lock()
-			a.isScanning = false
-			a.scanMutex.Unlock()
 
 			if !scanFinished {
 				msg := "Сканування завершено"
@@ -897,17 +874,12 @@ func (a *App) cleanOrphanPostersAfterSuccess(ctx context.Context) {
 
 // StopScan зупиняє поточний процес сканування
 func (a *App) StopScan() {
-	a.scanMutex.Lock()
-	isActive := a.scanCancel != nil
-	a.scanMutex.Unlock()
-
-	if !isActive {
+	if !a.cancelScan() {
 		a.logFront("⚠️ [СТОП] Немає активного сканування для зупинки.")
 		return
 	}
 
 	a.logFront("🚨 [СТОП] Сигнал скасування отримано бекендом!")
-	a.cancelScan()
 }
 
 // ── Ручне виправлення ─────────────────────────────────────────────────────────
@@ -930,78 +902,116 @@ type CandidateConfirmRequest struct {
 	MediaType string `json:"media_type"`
 }
 
+type CandidateSearchResult struct {
+	Candidates []tmdb.TMDBCandidate `json:"candidates"`
+	Warning    string               `json:"warning,omitempty"`
+}
+
 func (a *App) SearchTMDBCandidates(request CandidateSearchRequest) ([]tmdb.TMDBCandidate, error) {
-	ctx := a.modelContext(utils.WithOperation(a.ctx, "candidate_search", "file_key", utils.FileKey(request.Filename)))
+	result, err := a.SearchTMDBVariants(request)
+	return result.Candidates, err
+}
+
+func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (CandidateSearchResult, error) {
+	ctx := utils.WithOperation(a.ctx, "candidate_search", "file_key", utils.FileKey(request.Filename))
+	result := CandidateSearchResult{Candidates: make([]tmdb.TMDBCandidate, 0, 5)}
 	if strings.TrimSpace(request.Filename) == "" {
-		return nil, fmt.Errorf("filename required")
+		return result, fmt.Errorf("filename required")
 	}
-	parsed := tmdb.ParseFilename(request.Filename)
-	current, reviewCandidate, getErr := a.db.GetMovieAndReviewCandidate(ctx, request.Filename)
-	if getErr != nil {
-		return nil, fmt.Errorf("candidate lookup current movie: %w", getErr)
+	filter := strings.ToLower(strings.TrimSpace(request.MediaType))
+	if filter != "" && filter != "auto" && filter != "movie" && filter != "tv" {
+		return result, fmt.Errorf("invalid media_type")
+	}
+	path := request.Filename
+	if a.cfg != nil {
+		path = a.cfg.ResolveMediaPath(path)
+	}
+	parsed := tmdb.ParseFilename(path)
+	current, hint, err := a.db.GetMovieAndReviewCandidate(ctx, request.Filename)
+	if err != nil {
+		return result, err
+	}
+	explicit := strings.TrimSpace(request.Title) != ""
+	if explicit {
+		id, kind := extractTMDBID(request.Title)
+		imdb := extractIMDBID(request.Title)
+		if id > 0 || imdb != "" {
+			if id > 0 && !strings.Contains(request.Title, "themoviedb.org/") && (filter == "tv" || filter == "movie") {
+				kind = tmdb.MediaType(filter)
+			}
+			candidate, err := a.tmdbClient.LookupManualCandidate(ctx, imdb, kind, id)
+			if err == nil && candidate.TMDBID > 0 {
+				result.Candidates = append(result.Candidates, candidate)
+			}
+			return result, err
+		}
 	}
 	queries := candidateSearchQueries(request.Title, request.Filename, current)
-	logger := utils.LoggerWithTrace(ctx).With(slog.String("file", request.Filename))
-	candidates := make([]tmdb.TMDBCandidate, 0, 5)
-	var used candidateQuery
-	if len(queries) > 0 {
-		candidates = currentReviewCandidate(current)
-		used = queries[0]
+	year := candidateSearchYear(parsed.Year, current)
+	if parsed.StrictTV || parsed.YearUncertain {
+		year = 0
 	}
-	seen := make(map[string]bool)
-	for _, candidate := range candidates {
-		seen[fmt.Sprintf("%s:%d", candidate.MediaType, candidate.TMDBID)] = true
-	}
+	manual := &tmdb.ManualSearch{}
+	initial := currentReviewCandidate(current)
+	logger := utils.LoggerWithTrace(ctx)
+	var searched []tmdb.TMDBCandidate
+	var searchErr error
 	for _, query := range queries {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if ctx.Err() != nil {
+			return result, ctx.Err()
 		}
-		logger.Info("candidate_search_query", slog.String("source", query.source), slog.String("query", query.title))
-		found, err := a.tmdbClient.SearchCandidates(ctx, query.title, candidateSearchYear(parsed.Year, current), request.MediaType)
-		if err != nil {
-			return nil, err
-		}
-		before := len(candidates)
-		for _, candidate := range excludeCurrentCandidate(found, current) {
-			key := fmt.Sprintf("%s:%d", candidate.MediaType, candidate.TMDBID)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			candidates = append(candidates, candidate)
-			if len(candidates) == 5 {
-				break
-			}
-		}
-		if len(candidates) > before {
-			used = query
+		logger.Info("candidate_search_query", "source", query.source, "query", query.title)
+		searched, searchErr = a.tmdbClient.SearchManualCandidates(ctx, query.title, year, filter, manual, false)
+		searched = excludeCurrentCandidate(searched, current)
+		if searchErr != nil || len(searched) > 0 {
 			break
 		}
 	}
-	filter := strings.ToLower(strings.TrimSpace(request.MediaType))
-	if strings.TrimSpace(request.Title) == "" && len(candidates) < 5 && reviewCandidate.Valid() &&
-		(filter == "" || filter == "auto" || filter == reviewCandidate.MediaType) &&
-		!seen[fmt.Sprintf("%s:%d", reviewCandidate.MediaType, reviewCandidate.TMDBID)] {
-		candidates = append(candidates, tmdb.TMDBCandidate{
-			TMDBID: reviewCandidate.TMDBID, MediaType: tmdb.MediaType(reviewCandidate.MediaType),
-			Title: reviewCandidate.Title, Year: reviewCandidate.Year,
-		})
-		// The search operation already carries file_key.
-		utils.LoggerWithTrace(ctx).Info("review_candidate_displayed", "tmdb_id", reviewCandidate.TMDBID, "media_type", reviewCandidate.MediaType)
+
+	appendHint := !explicit && hint.Valid() && (filter == "" || filter == "auto" || filter == hint.MediaType)
+	reserveHint := appendHint && len(initial)+len(searched) < 5
+	if searchErr == nil && !appendHint && len(searched) == 0 && (current == nil || current.TmdbID <= 0) {
+		logger.Info("candidate_search_reverse_transliteration")
+		searched, searchErr = a.tmdbClient.SearchManualCandidates(ctx, cleanCandidateFilenameTitle(path), year, filter, manual, true)
 	}
-	if len(queries) == 0 {
-		return candidates, nil
+	if searchErr == nil {
+		var next []tmdb.TMDBCandidate
+		next, searchErr = a.tmdbClient.SearchManualNextPage(ctx, manual, year)
+		searched = tmdb.RankManualCandidates(append(searched, excludeCurrentCandidate(next, current)...), year)
 	}
-	movieCount, tvCount := 0, 0
-	for _, candidate := range candidates {
-		if candidate.MediaType == tmdb.MediaTypeTV {
-			tvCount++
-		} else {
-			movieCount++
+	result.Candidates = append(initial, searched...)
+	if len(result.Candidates) > 5 {
+		result.Candidates = result.Candidates[:5]
+	}
+	if appendHint && (reserveHint || searchErr != nil || len(result.Candidates) < 5) {
+		duplicate := false
+		for _, candidate := range result.Candidates {
+			if candidate.TMDBID == hint.TMDBID && string(candidate.MediaType) == hint.MediaType {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			if len(result.Candidates) == 5 {
+				result.Candidates = result.Candidates[:4]
+			}
+			result.Candidates = append(result.Candidates, tmdb.TMDBCandidate{
+				TMDBID: hint.TMDBID, MediaType: tmdb.MediaType(hint.MediaType), Title: hint.Title, Year: hint.Year,
+			})
+			logger.Info("review_candidate_displayed", "tmdb_id", hint.TMDBID, "media_type", hint.MediaType)
 		}
 	}
-	logger.Info("candidate_search_completed", slog.String("source", used.source), slog.String("query", used.title), slog.Int("movie_results", movieCount), slog.Int("tv_results", tvCount), slog.Int("count", len(candidates)))
-	return candidates, nil
+	if ctx.Err() != nil {
+		return CandidateSearchResult{}, ctx.Err()
+	}
+	if searchErr != nil {
+		if len(result.Candidates) == 0 {
+			return result, searchErr
+		}
+		result.Warning = "TMDB search incomplete"
+	}
+	logger.Info("candidate_search_completed", "count", len(result.Candidates), "partial", searchErr != nil)
+	return result, nil
 }
 
 func currentReviewCandidate(current *storage.Movie) []tmdb.TMDBCandidate {
@@ -1254,28 +1264,12 @@ func (a *App) GetTMDBCandidateDetails(request CandidateConfirmRequest) (*tmdb.Ca
 // FixSelected — виправлення вибраних записів.
 // hint може бути: TMDB URL/ID, назва фільму, рік, або порожнє (→ Gemini)
 func (a *App) FixSelected(selected []FixRequest) {
-	a.scanMutex.Lock()
-	if a.isScanning {
-		a.scanMutex.Unlock()
-		a.logFront("⚠️ Сканування вже йде. Ігнорую виправлення.")
+	ctx, end := a.beginScanOperation("fix_selected")
+	if end == nil {
+		a.logFront("Сканування або виправлення вже триває.")
 		return
 	}
-	a.isScanning = true
-	a.scanMutex.Unlock()
-
-	a.wg.Add(1)
-
-	// 1. Створюємо керований контекст з гарантованим trace_id 🟢
-	ctx, cancel := context.WithCancel(a.modelContext(utils.WithOperation(a.ctx, "fix_selected")))
-	a.setScanCancel(cancel)
-	defer func() {
-		cancel()
-		a.clearScanCancel()
-		a.scanMutex.Lock()
-		a.isScanning = false
-		a.scanMutex.Unlock()
-		a.wg.Done()
-	}()
+	defer end()
 
 	a.emitEvent(a.ctx, "scan-started")
 	if a.tmdbClient != nil {
@@ -1429,7 +1423,6 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 		change.before = &previous
 	}
 	requestedMediaType = strings.ToLower(strings.TrimSpace(requestedMediaType))
-	strictMediaType := requestedMediaType == "movie" || requestedMediaType == "tv"
 	if hint == "" && existing.TmdbID > 0 && (requestedMediaType == "movie" || requestedMediaType == "tv") && requestedMediaType == existing.MediaType {
 		existing.NeedsReview = false
 		existing.ReviewReason = ""
@@ -1536,80 +1529,8 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 		return nil
 	}
 
-	// Варіант 2: порожня підказка → Gemini → TMDB
-	a.logFront(fmt.Sprintf("🧠 [%s] Аналіз через Gemini...", filename))
-
-	geminiCtx := ai.FileRecognitionContextFromPath(filename)
-	// RecognizeBulk fills this same ID for a singleton without a request_id.
-	ctx = ai.WithRecognitionMembers(ctx, map[string]ai.RecognitionLogMember{"recognition-0": {Filename: filename}})
-	results, err := a.aiClient.RecognizeBulk(ctx, []ai.FileRecognitionContext{geminiCtx})
-	if err != nil || results[0] == nil {
-		a.logFront(fmt.Sprintf("❌ Gemini не відповів для '%s'", filename))
-		return err
-	}
-
-	rec := *results[0]
-	if rec.ENTitle == "" {
-		a.logFront(fmt.Sprintf("❌ Gemini не розпізнав '%s'", filename))
-		return nil
-	}
-
-	a.logFront(fmt.Sprintf("🤖 Gemini: '%s' → '%s'", filename, rec.ENTitle))
-	if strictMediaType {
-		rec.MediaType = requestedMediaType
-	} else {
-		rec = preserveRecognizedContext(rec, existing)
-	}
-	movie, mergeErr := a.mergeGeminiWithTMDBForType(ctx, a.cfg.ResolveMediaPath(filename), rec, strictMediaType)
-	if mergeErr != nil {
-		utils.LoggerWithTrace(ctx).Warn("manual_merge_tmdb_error",
-			slog.String("file", filename),
-			slog.Bool("strict_media_type", strictMediaType),
-			slog.Any("error", mergeErr),
-		)
-		a.logFront(fmt.Sprintf("⚠️ TMDB помилка для '%s': %v", filename, mergeErr))
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return fmt.Errorf("перевірка гіпотези Gemini в TMDB: %w", mergeErr)
-	}
-	if !strictMediaType && identityReplacementConflicts(existing, movie) {
-		utils.LoggerWithTrace(ctx).Warn("identity_replacement_rejected",
-			slog.String("file", filename), slog.Int("old_tmdb_id", existing.TmdbID), slog.String("old_media_type", existing.MediaType), slog.String("old_year", existing.Year),
-			slog.Int("new_tmdb_id", movie.TmdbID), slog.String("new_media_type", movie.MediaType), slog.String("new_year", movie.Year))
-		existing.NeedsReview = true
-		existing.ReviewReason = "identity_conflict"
-		return change.save(a.db, *existing)
-	}
-
-	// Доповнюємо прогалини лише для тієї самої identity. Під час ручної
-	// заміни типу/ID метадані попереднього твору не повинні переноситися.
-	if sameMovieIdentity(existing, movie) {
-		if movie.TitleUA == "" {
-			movie.TitleUA = existing.TitleUA
-		}
-		if movie.Plot == "" {
-			movie.Plot = existing.Plot
-		}
-	}
-
-	if movie.TmdbID == 0 && existing.TmdbID > 0 {
-		return nil
-	}
-	return change.save(a.db, movie)
-}
-
-func preserveRecognizedContext(rec ai.RecognizedTitle, existing *storage.Movie) ai.RecognizedTitle {
-	if existing == nil || existing.TmdbID <= 0 {
-		return rec
-	}
-	if year, err := strconv.Atoi(existing.Year); err == nil && year > 0 {
-		rec.Year = &year
-	}
-	if existing.MediaType == "movie" || existing.MediaType == "tv" {
-		rec.MediaType = existing.MediaType
-	}
-	return rec
+	_, err = a.fixManualRecognition(ctx, filename, requestedMediaType)
+	return err
 }
 
 func identityReplacementConflicts(existing *storage.Movie, replacement storage.Movie) bool {

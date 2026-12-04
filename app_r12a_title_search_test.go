@@ -179,7 +179,7 @@ func r12aRunFixture(t *testing.T, f r12aFixture, useVariant bool) {
 		if strings.Contains(r.URL.Path, "-pro:") && !strings.Contains(string(body), "low_confidence") {
 			t.Error("semantic retry lost the primary rejection reason")
 		}
-		row := map[string]any{"id": 0, "request_id": "recognition-0", "original_file": f.filename, "en_title": "Low Confidence Guess", "media_type": "movie", "status": "resolved", "confidence": 0.2}
+		row := map[string]any{"request_id": "recognition-0", "action": "abstain"}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, r10bJSON([]map[string]any{row}))
 	}))

@@ -49,7 +49,7 @@ func TestRecognitionContextIncludesBoundedTransliterationHint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"transliterated_hint", "Третий лишний", "Ted", "Дорожное приключение", "Road Trip"} {
+	for _, want := range []string{"transliterated_hint", "Третий лишний", "original filename", "no live TMDB access"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q", want)
 		}
@@ -97,7 +97,7 @@ func TestGeminiCascadeFallback(t *testing.T) {
 		w.Write([]byte(`{
 			"candidates": [{
 				"content": {
-					"parts": [{"text": "[{\"request_id\":\"recognition-0\",\"original_file\":\"test.mkv\",\"en_title\":\"Success Movie\",\"media_type\":\"movie\"}]"}]
+					"parts": [{"text": "[{\"request_id\":\"recognition-0\",\"action\":\"propose\",\"search_title\":\"Success Movie\",\"media_type\":\"movie\"}]"}]
 				}
 			}]
 		}`))
@@ -120,7 +120,7 @@ func TestGeminiCascadeFallback(t *testing.T) {
 	// 3. Запускаємо запит
 	ctx := context.Background()
 	results, err := client.RecognizeBulk(ctx, []FileRecognitionContext{
-		{OriginalFile: "test.mkv", CleanTitle: "test", MediaType: "movie"},
+		FileRecognitionContextFromPath("test.mkv"),
 	})
 
 	// 4. Перевірки
@@ -128,7 +128,7 @@ func TestGeminiCascadeFallback(t *testing.T) {
 		t.Fatalf("Регресія: Каскад впав з помилкою замість перемикання: %v", err)
 	}
 
-	if len(results) == 0 || results[0].ENTitle != "Success Movie" || results[0].Provider != "gemini" || results[0].Model != "gemini-success-flash-model" {
+	if len(results) == 0 || results[0].SearchTitle != "Success Movie" || results[0].Provider != "gemini" || results[0].Model != "gemini-success-flash-model" {
 		t.Errorf("Отримано неправильний результат від резервної моделі")
 	}
 
@@ -226,7 +226,7 @@ func TestRecognizeBulk_GeminiQuotaLockedFallsBackToGrok(t *testing.T) {
 		w.Write([]byte(`{
 			"choices": [{
 				"message": {
-					"content": "[{\"id\":1,\"original_file\":\"Enemy.2013.mkv\",\"en_title\":\"Enemy\",\"media_type\":\"movie\",\"confidence\":0.95}]"
+					"content": "[{\"request_id\":\"recognition-0\",\"action\":\"propose\",\"search_title\":\"Enemy\",\"media_type\":\"movie\"}]"
 				}
 			}]
 		}`))
@@ -239,12 +239,12 @@ func TestRecognizeBulk_GeminiQuotaLockedFallsBackToGrok(t *testing.T) {
 	}
 	client.quotaLocked.Store(true)
 
-	contexts := []FileRecognitionContext{{ID: 1, OriginalFile: "Enemy.2013.mkv", CleanTitle: "Enemy", MediaType: "movie"}}
+	contexts := []FileRecognitionContext{FileRecognitionContextFromPath("Enemy.2013.mkv")}
 	results, err := client.RecognizeBulk(context.Background(), contexts)
 	if err != nil {
 		t.Fatalf("expected RecognizeBulk to fall back to Grok when quota locked, got: %v", err)
 	}
-	if len(results) != 1 || results[0].ENTitle != "Enemy" || results[0].Provider != "grok" || results[0].Model != "grok-3-mini" {
+	if len(results) != 1 || results[0].SearchTitle != "Enemy" || results[0].Provider != "grok" || results[0].Model != "grok-3-mini" {
 		t.Errorf("unexpected result: %+v", results)
 	}
 }
@@ -256,13 +256,13 @@ func TestRecognizeBulk_QuotaLockedNoGrok(t *testing.T) {
 	client.quotaLocked.Store(true)
 
 	_, err := client.RecognizeBulk(context.Background(), []FileRecognitionContext{
-		{ID: 1, OriginalFile: "test.mkv", CleanTitle: "test", MediaType: "movie"},
+		FileRecognitionContextFromPath("test.mkv"),
 	})
 	if err == nil {
 		t.Fatal("expected error when quota locked and no Grok key, got nil")
 	}
-	if !strings.Contains(err.Error(), "not configured") {
-		t.Errorf("expected 'not configured' in error message, got: %v", err)
+	if !strings.Contains(err.Error(), "no recognition model available") {
+		t.Errorf("expected 'no recognition model available' in error message, got: %v", err)
 	}
 }
 
@@ -276,43 +276,14 @@ func TestResetQuotaLock(t *testing.T) {
 	}
 }
 
-func TestRetryMissingRecognitionsOrdersByRequestID(t *testing.T) {
-	client := NewClient(&config.Config{})
-	contexts := []FileRecognitionContext{
-		{ID: 0, RequestID: "req-a", OriginalFile: "a.mkv"},
-		{ID: 1, RequestID: "req-b", OriginalFile: "b.mkv"},
-	}
-	results := []RecognizedTitle{
-		{ID: 1, RequestID: "req-b", ENTitle: "B"},
-		{ID: 0, RequestID: "req-a", ENTitle: "A"},
-	}
-	ordered, err := client.retryMissingRecognitions(context.Background(), contexts, results)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ordered) != 2 || ordered[0].RequestID != "req-a" || ordered[1].RequestID != "req-b" {
-		t.Fatalf("unexpected order: %+v", ordered)
-	}
-}
-
-func TestRetryMissingRecognitionsDoesNotRetryCancelledContext(t *testing.T) {
-	client := NewClient(&config.Config{})
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err := client.retryMissingRecognitions(ctx, []FileRecognitionContext{{ID: 1, RequestID: "missing"}}, nil)
-	if err != context.Canceled {
-		t.Fatalf("error = %v; want context.Canceled", err)
-	}
-}
-
 func TestRecognizeBulkRetriesOneMissingItem(t *testing.T) {
 	requestCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestCount++
 		w.Header().Set("Content-Type", "application/json")
-		payload := `[{"id":0,"request_id":"recognition-0","original_file":"a.mkv","en_title":"A","media_type":"movie","status":"resolved","confidence":0.9}]`
+		payload := `[{"request_id":"recognition-0","action":"propose","search_title":"A","media_type":"movie"}]`
 		if requestCount == 2 {
-			payload = `[{"id":1,"request_id":"recognition-1","original_file":"b.mkv","en_title":"B","media_type":"movie","status":"resolved","confidence":0.9}]`
+			payload = `[{"request_id":"recognition-1","action":"propose","search_title":"B","media_type":"movie"}]`
 		}
 		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":` + strconv.Quote(payload) + `}]}}]}`))
 	}))
@@ -321,21 +292,21 @@ func TestRecognizeBulkRetriesOneMissingItem(t *testing.T) {
 	client := &Client{
 		cfg:          &config.Config{GeminiAPIKey: "fake-key"},
 		limiter:      rate.NewLimiter(rate.Inf, 1),
-		activeModels: []string{"gemini-test-flash"},
+		activeModels: []string{"gemini-test-flash", "gemini-test-pro"},
 		httpClient:   &http.Client{Transport: &mockTransport{serverURL: server.URL}},
 	}
 	results, err := client.RecognizeBulk(context.Background(), []FileRecognitionContext{
-		{ID: 0, OriginalFile: "a.mkv", CleanTitle: "A", MediaType: "movie"},
-		{ID: 1, OriginalFile: "b.mkv", CleanTitle: "B", MediaType: "movie"},
+		FileRecognitionContextFromPath("a.mkv"),
+		FileRecognitionContextFromPath("b.mkv"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requestCount != 2 || len(results) != 2 || results[1].ENTitle != "B" {
+	if requestCount != 2 || len(results) != 2 || results[1].SearchTitle != "B" {
 		t.Fatalf("requests=%d results=%+v", requestCount, results)
 	}
 	metrics := client.CallMetrics()
-	if metrics.RecognitionBatch != 1 || metrics.RecognitionRetry != 1 {
+	if metrics.RecognitionBatch != 1 || metrics.GeminiGenerate != 2 {
 		t.Fatalf("unexpected metrics: %+v", metrics)
 	}
 }

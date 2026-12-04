@@ -71,14 +71,14 @@ func TestR4AppScanOutcomes(t *testing.T) {
 					if strings.Contains(string(body), file) {
 						i := len(submitted)
 						submitted = append(submitted, file)
-						response = append(response, map[string]any{"id": i, "request_id": fmt.Sprintf("recognition-%d", i), "original_file": file, "en_title": "Unverified Hypothesis", "media_type": "movie", "status": "resolved", "confidence": 0.98})
+						response = append(response, map[string]any{"request_id": fmt.Sprintf("recognition-%d", i), "action": "propose", "search_title": "Unverified Hypothesis", "media_type": "movie"})
 					}
 				}
 				mu.Lock()
 				inputs = append(inputs, submitted)
 				mu.Unlock()
 				if mode == "ai_rollback" && len(submitted) == 1 {
-					response[0]["en_title"] = "Verified Hypothesis"
+					response[0]["search_title"] = "Verified Hypothesis"
 				}
 				reply, _ := json.Marshal(response)
 				w.Header().Set("Content-Type", "application/json")
@@ -97,7 +97,7 @@ func TestR4AppScanOutcomes(t *testing.T) {
 				if strings.Contains(message, "TMDB: '"+dFile+"'") {
 					releaseSlow.Do(func() { close(fastWorker) })
 				}
-				if mode == "stop_before_next_batch" && strings.Contains(message, "Gemini пачка 2/2") {
+				if mode == "stop_before_next_batch" && strings.Contains(message, "AI: 2/2") {
 					cancel()
 				}
 			}
@@ -242,6 +242,8 @@ func TestR4AppScanOutcomes(t *testing.T) {
 				for _, path := range queue[:min(len(queue), 10)] {
 					wantRows[filepath.Base(path)] = 0
 				}
+			case "ai_rollback":
+				wantAI = 0
 			case "l2_replay":
 				// R6: історичний L2 ігнорується, файл іде до AI, гіпотеза не верифікується — unresolved.
 				wantRows[bFile] = 0

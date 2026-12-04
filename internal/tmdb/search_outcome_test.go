@@ -209,7 +209,7 @@ func TestR4AutomaticOutcome(t *testing.T) {
 				}
 				if slices.Contains([]string{"malformed", "partial_json", "missing_results"}, tc.name) {
 					fixed = true
-					info, err := c.FetchByCleanTitle(t.Context(), "Signal", "2024", MediaTypeMovie)
+					info, err := c.SearchExactTitle(t.Context(), "Signal", 2024, MediaTypeMovie, true, "Signal.2024.mkv")
 					if err != nil || info == nil || info.TMDBID != 42 {
 						t.Errorf("independent lookup after recovery: %+v, %v", info, err)
 					}

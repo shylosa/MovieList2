@@ -1,0 +1,158 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"movielist-app/internal/ai"
+	"movielist-app/internal/tmdb"
+)
+
+func TestStage67ReplayRecognition(t *testing.T) {
+	type observation struct {
+		Case, Oracle, Identity   string
+		Review                   bool
+		B1, AI, Search, Details  int
+		PromptBytes, OutputBytes int
+		ManualRank               int
+		ManualSearch             int
+	}
+	var observations []observation
+	for _, item := range []struct {
+		name, filename, proposed, alias string
+		oracle                          string
+		id                              int
+	}{
+		{"verified_file_alias", "Beacon.2024.mkv", "Harbor", "Beacon", "movie:41", 41},
+		{"taking_chance_no_file_alias", "Zabiraja.Chjensa.2009.mkv", "Taking Chance", "", "movie:25405", 25405},
+		{"taking_chance_shared_script", "Zabiraja.Chjensa.2009.mkv", "Taking Chance", "Забирая Чэнса", "movie:25405", 25405},
+		{"banshees_b1", "Banshi.Inisherina.2022.WEB-DLRip.avi", "The Banshees of Inisherin", "", "movie:674324", 674324},
+		{"unrelated_existing_work", "Kanikuly.mechty.2024.mkv", "Different Holiday", "", "", 42},
+		{"abstain", "Mystery.2024.mkv", "", "", "", 0},
+		{"manual_page_two", "Signal.2024.mkv", "", "", "movie:43", 43},
+		{"manual_susie", "Ubiystvennyiy.podkast.2022.mkv", "", "", "movie:842948", 842948},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			o := observation{Case: item.name, Oracle: item.oracle}
+			a, dir := newTestAppDB(t, nil)
+			a.cfg.MediaFolderPath, a.cfg.PostersDir = dir, t.TempDir()
+			a.cfg.TMDBAPIKey, a.cfg.GeminiAPIKey = "fixture", "fixture"
+			a.cfg.GeminiModels = []string{"gemini-2.5-flash", "gemini-2.5-pro"}
+			a.tmdbClient, a.aiClient = tmdb.NewClient(a.cfg), ai.NewClient(a.cfg)
+			year := 2024
+			if item.id == 25405 {
+				year = 2009
+			} else if item.id == 674324 {
+				year = 2022
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				o.AI++
+				var wire struct {
+					Contents []struct{ Parts []struct{ Text string } }
+				}
+				if err := json.NewDecoder(req.Body).Decode(&wire); err != nil || len(wire.Contents) != 1 || len(wire.Contents[0].Parts) != 1 {
+					t.Errorf("inference envelope: %v", err)
+					return
+				}
+				prompt := wire.Contents[0].Parts[0].Text
+				o.PromptBytes += len([]byte(prompt))
+				row := map[string]any{"request_id": "recognition-0"}
+				if strings.Contains(prompt, "reject_all:") {
+					row["action"] = "abstain"
+					if item.proposed != "" {
+						row["action"], row["search_title"], row["year"], row["media_type"] = "propose", item.proposed, year, "movie"
+					}
+				} else {
+					row["id"], row["original_file"], row["en_title"], row["year"], row["media_type"] = 0, item.filename, item.proposed, year, "movie"
+					row["status"], row["confidence"] = "unresolved", 0
+					if item.proposed != "" {
+						row["status"], row["confidence"] = "resolved", 0.98
+					}
+				}
+				payload, _ := json.Marshal([]any{row})
+				o.OutputBytes += len(payload)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, payload)
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+			a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := `{"results":[]}`
+				if strings.HasPrefix(req.URL.Path, "/3/search/") {
+					o.Search++
+					query := req.URL.Query().Get("query")
+					switch {
+					case req.URL.Path == "/3/search/movie" && query != "" && query == item.proposed:
+						body = fmt.Sprintf(`{"results":[{"id":%d,"title":%q,"original_title":%q,"release_date":"%d-01-01"}]}`, item.id, item.proposed, item.proposed, year)
+					case req.URL.Path == "/3/search/movie" && item.name == "manual_page_two":
+						body = `{"total_pages":2,"results":[{"id":90,"title":"Signal Echo","release_date":"2024-01-01"}]}`
+						if req.URL.Query().Get("page") == "2" {
+							body = `{"total_pages":2,"results":[{"id":43,"title":"Signal","release_date":"2024-01-01"}]}`
+						}
+					case req.URL.Path == "/3/search/movie" && item.name == "manual_susie" && query == "Убийственный подкаст":
+						body = `{"results":[{"id":842948,"title":"Убийственный подкаст","original_title":"Susie Searches","release_date":"2022-01-01"}]}`
+					case req.URL.Path == "/3/search/movie" && item.name == "taking_chance_no_file_alias" && o.AI > 0 && query == "Забирая Чэнса":
+						body = `{"results":[{"id":25405,"title":"Забирая Чэнса","original_title":"Taking Chance","release_date":"2009-01-01"}]}`
+					}
+				} else if strings.HasSuffix(req.URL.Path, "/credits") {
+					body = fmt.Sprintf(`{"id":%d,"cast":[]}`, item.id)
+				} else if req.URL.Path == fmt.Sprintf("/3/movie/%d", item.id) {
+					o.Details++
+					aliases := `[]`
+					if item.alias != "" {
+						aliases = fmt.Sprintf(`[{"title":%q}]`, item.alias)
+					}
+					body = fmt.Sprintf(`{"id":%d,"title":"Українська назва","original_title":%q,"release_date":"%d-01-01","runtime":90,"overview":"Український опис подій.","alternative_titles":{"titles":%s},"translations":{"translations":[]},"credits":{"cast":[]}}`, item.id, item.proposed, year, aliases)
+				} else {
+					t.Errorf("unexpected fixture HTTP path: %s", req.URL.Path)
+					return nil, tmdb.ErrNotFound
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}))
+			if !strings.HasPrefix(item.name, "manual_") {
+				a.recognizeAutomaticScan(t.Context(), []string{filepath.Join(dir, item.filename)})
+			}
+			movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), item.filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if movie != nil {
+				o.Review = movie.NeedsReview
+				if movie.TmdbID > 0 {
+					o.Identity = fmt.Sprintf("%s:%d", movie.MediaType, movie.TmdbID)
+				}
+			}
+			o.B1 = hint.TMDBID
+			if strings.HasPrefix(item.name, "manual_") || item.name == "taking_chance_no_file_alias" || item.name == "banshees_b1" {
+				before := o.Search
+				got, err := a.SearchTMDBCandidates(CandidateSearchRequest{Filename: item.filename, MediaType: "auto"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, candidate := range got {
+					if fmt.Sprintf("%s:%d", candidate.MediaType, candidate.TMDBID) == item.oracle {
+						o.ManualRank = i + 1
+						break
+					}
+				}
+				o.ManualSearch = o.Search - before
+				o.Search = before
+			}
+			observations = append(observations, o)
+		})
+	}
+	bytes, err := json.MarshalIndent(observations, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("MOVIELIST_STAGE67_RESULT"), bytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+}

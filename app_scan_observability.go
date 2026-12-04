@@ -26,6 +26,7 @@ type recognitionUnit struct {
 	finished    time.Time
 	counts      utils.RequestCounts
 	parsed      tmdb.ParsedFile
+	lookup      *tmdb.FileRecognition
 	selected    storage.Movie
 	saved       *storage.Movie
 	outcome     string
@@ -85,6 +86,8 @@ func (u *recognitionUnit) finish(ctx context.Context) {
 		outcome = "storage_error"
 	case u.persistence == "cancelled" || (u.persistence != "committed" && ctx.Err() != nil):
 		outcome = "cancelled"
+	case u.persistence == "guard_skipped" && (outcome == "tmdb_accepted" || outcome == "ai_accepted"):
+		outcome, u.reason = "incomplete", "catalog_changed"
 	case outcome == "":
 		outcome = "incomplete"
 	}

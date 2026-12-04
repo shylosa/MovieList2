@@ -17,7 +17,10 @@ func matchTitle(query, title string) titleEvidence {
 		return proof
 	}
 	if a == b {
-		proof.class, proof.score = titleExact, 1
+		proof.class, proof.score, proof.match = titleExact, 1, "normalized_exact"
+		if query == title {
+			proof.match = "direct_exact"
+		}
 		return proof
 	}
 	if significantRunes(a) < 4 || significantRunes(b) < 4 {
@@ -38,6 +41,42 @@ func matchTitle(query, title string) titleEvidence {
 	return proof
 }
 
+// commonScriptTitle compares supplied titles locally without changing Search.
+func commonScriptTitle(query, title string) titleEvidence {
+	if utils.HasCyrillic(query) == utils.HasCyrillic(title) {
+		return titleEvidence{}
+	}
+	a, b := phoneticTitle(query), phoneticTitle(title)
+	if significantRunes(a) < 5 || significantRunes(b) < 5 {
+		return titleEvidence{}
+	}
+	proof := matchTitle(a, b)
+	proof.title, proof.transformed = title, true
+	switch proof.class {
+	case titleExact:
+		proof.class, proof.match = titleTransliterated, "transliterated_exact"
+	case titleStrong:
+		proof.match = "transliterated_strong"
+	default:
+		return titleEvidence{}
+	}
+	return proof
+}
+
+var phoneticCyrillic = strings.NewReplacer("\u044d", "\u0435", "\u0451", "\u0435", "\u044c", "", "\u044a", "")
+
+var phoneticForms = strings.NewReplacer(
+	"shch", "sch", "??", "sch", "chj", "ch", "?", "ch", "?", "sh", "?", "zh",
+	"ja", "ya", "ju", "yu", "kh", "h", "yi", "i", "iy", "i", "yj", "i", "ij", "i", "yy", "i",
+	"'", "", "ʼ", "", "’", "",
+)
+
+func phoneticTitle(value string) string {
+	value = strings.ToLower(value)
+	value = phoneticCyrillic.Replace(value)
+	return normalizeForCompare(phoneticForms.Replace(utils.CyrillicToLatin(value)))
+}
+
 func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle, verified bool) titleEvidence {
 	var best titleEvidence
 	for _, query := range r.queries {
@@ -46,8 +85,11 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 		}
 		for _, title := range titles {
 			proof := matchTitle(query.title, title.title)
+			if cross := commonScriptTitle(query.title, title.title); cross.class > proof.class {
+				proof = cross
+			}
 			proof.source = query.source + ":" + title.source
-			proof.transformed = query.source == "homoglyph" || query.source == "transliteration"
+			proof.transformed = proof.transformed || query.source == "homoglyph" || query.source == "transliteration"
 			if verified && proof.class == titleExact && proof.transformed {
 				switch p.key.kind {
 				case MediaTypeTV:
@@ -272,7 +314,15 @@ func (r *fileRecognition) choose() recognitionDecision {
 		switch {
 		case year == yearIncompatible:
 			reason = "year_mismatch"
-		case p.proof.class < titleExact && (p.proof.class != titleStrong || p.key.kind != MediaTypeMovie ||
+		case p.proof.class == titleTransliterated:
+			if p.key.kind == MediaTypeMovie && year <= yearAdjacent && p.runtime >= 60 && !strings.Contains(p.proof.source, ":search_") {
+				if p.country == countryBlocked {
+					blocked = append(blocked, p)
+				} else {
+					allowed = append(allowed, p)
+				}
+			}
+		case p.proof.class < titleExact && (p.proof.class != titleStrong || p.proof.match == "transliterated_strong" || p.key.kind != MediaTypeMovie ||
 			year > yearAdjacent || runtimeRank(p.runtime) != 0):
 			reason = "insufficient_title_evidence"
 		case p.country == countryBlocked:
@@ -345,6 +395,15 @@ func (r *fileRecognition) choose() recognitionDecision {
 				return recognitionDecision{}
 			}
 		}
+	}
+	if best.proof.class == titleTransliterated {
+		if len(finalists) != 1 || slices.ContainsFunc(r.order, func(p *recognitionCandidate) bool {
+			return p != best && r.movieYear(p) <= yearUnknown &&
+				(p.proof.class >= titleStrong || !p.verified() && p.direct.class >= titleStrong)
+		}) {
+			return recognitionDecision{}
+		}
+		return recognitionDecision{winner: best, review: "transliterated_title"}
 	}
 	if best.proof.class == titleStrong {
 		if len(finalists) > 1 || slices.ContainsFunc(allowed, func(p *recognitionCandidate) bool {
@@ -489,7 +548,7 @@ func (r *fileRecognition) catalog(decision recognitionDecision) (*MovieInfo, err
 	info.AmbiguousExact = decision.review == "ambiguous_exact"
 	info.VerificationScore = p.proof.score
 	utils.LoggerWithTrace(p.ctx).Info("recognition_candidate_selected", "tmdb_id", p.key.id, "media_type", p.key.kind,
-		"title_evidence", p.proof.source, "title_class", titleClasses[p.proof.class], "needs_review", info.NeedsReview,
+		"title_evidence", p.proof.source, "title_class", titleClasses[p.proof.class], "title_match", p.proof.match, "needs_review", info.NeedsReview,
 		"reason_code", decision.review)
 	return info, nil
 }

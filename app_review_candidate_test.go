@@ -21,7 +21,7 @@ import (
 
 func TestReviewCandidateTakingChance(t *testing.T) {
 	for _, scenario := range []string{"restart", "unrelated", "concurrent_confirmation", "cancelled",
-		"clean_retry", "manual_clean_retry", "api_error", "low_confidence", "other_year", "other_type", "tmdb_missing"} {
+		"abstain", "manual_abstain", "api_error", "invalid_action", "other_year", "other_type", "tmdb_missing"} {
 		t.Run(scenario, func(t *testing.T) {
 			a, dir := newTestAppDB(t, nil)
 			a.ctx = t.Context()
@@ -43,23 +43,17 @@ func TestReviewCandidateTakingChance(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				body, err := io.ReadAll(r.Body)
-				if err != nil {
-					t.Error(err)
-					return
-				}
 				year := 2009
-				row := ai.RecognizedTitle{RequestID: "recognition-0", OriginalFile: key, MediaType: "movie", Year: &year, Status: "unresolved"}
-				if (strings.Contains(string(body), "previous_rejection") && scenario != "clean_retry") || scenario == "manual_clean_retry" {
-					row.ENTitle, row.Confidence, row.Status = title, 1, "resolved"
-					switch scenario {
-					case "low_confidence":
-						row.Confidence = 0.1
-					case "other_year":
-						year = 2024
-					case "other_type":
-						row.MediaType = "tv"
-					}
+				row := ai.RecognizedTitle{RequestID: "recognition-0", Action: "propose", SearchTitle: title, MediaType: "movie", Year: &year}
+				switch scenario {
+				case "abstain", "manual_abstain":
+					row = ai.RecognizedTitle{RequestID: "recognition-0", Action: "abstain"}
+				case "invalid_action":
+					row.Action = "guess"
+				case "other_year":
+					year = 2024
+				case "other_type":
+					row.MediaType = "tv"
 				}
 				payload, _ := json.Marshal([]ai.RecognizedTitle{row})
 				w.Header().Set("Content-Type", "application/json")
@@ -72,7 +66,7 @@ func TestReviewCandidateTakingChance(t *testing.T) {
 				response := `{"results":[]}`
 				switch req.URL.Path {
 				case "/3/search/movie":
-					if strings.EqualFold(req.URL.Query().Get("query"), title) && scenario != "tmdb_missing" && scenario != "manual_clean_retry" {
+					if strings.EqualFold(req.URL.Query().Get("query"), title) && scenario != "tmdb_missing" && scenario != "manual_abstain" {
 						if scenario == "api_error" {
 							return &http.Response{StatusCode: 500, Body: http.NoBody}, nil
 						}
@@ -98,22 +92,25 @@ func TestReviewCandidateTakingChance(t *testing.T) {
 			}))
 			prior := storage.ReviewCandidate{TMDBID: 999, MediaType: "movie", Title: "Prior title", Year: 2009}
 			switch scenario {
-			case "cancelled", "clean_retry", "manual_clean_retry", "api_error", "concurrent_confirmation":
-				_, err := a.db.SaveRecognitionRetries(ctx, []storage.Movie{buildUnresolvedMovie(key, key)}, nil, map[string]storage.ReviewCandidate{key: prior})
+			case "cancelled", "abstain", "manual_abstain", "api_error", "concurrent_confirmation":
+				_, err := a.db.SaveUnconfirmedRecognition(ctx, []storage.Movie{buildUnresolvedMovie(key, key)}, nil, map[string]storage.ReviewCandidate{key: prior})
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			if scenario == "manual_clean_retry" {
+			if scenario == "manual_abstain" {
 				if err := a.updateMovie(ctx, key, ""); err != nil || calls.Load() != 1 {
 					t.Fatalf("manual verification: AI=%d err=%v", calls.Load(), err)
 				}
-				assertNullReviewCandidate(t, a.cfg.DBPath, key)
+				_, hint, err := a.db.GetMovieAndReviewCandidate(ctx, key)
+				if err != nil || hint != prior {
+					t.Fatalf("prior candidate lost: %+v, %v", hint, err)
+				}
 				return
 			}
 			result := a.recognizeAutomaticScan(ctx, []string{filepath.Join(dir, key)})
 			movie, candidate, err := a.db.GetMovieAndReviewCandidate(t.Context(), key)
-			if err != nil || movie == nil || result.tmdbAccepted != 0 || result.aiAccepted != 0 || len(result.translationQueue) != 0 || calls.Load() != 2 {
+			if err != nil || movie == nil || result.tmdbAccepted != 0 || result.aiAccepted != 0 || len(result.translationQueue) != 0 || calls.Load() != 1 {
 				t.Fatalf("recognition=%+v movie=%+v candidate=%+v AI=%d err=%v", result, movie, candidate, calls.Load(), err)
 			}
 			if scenario == "concurrent_confirmation" {
@@ -127,12 +124,12 @@ func TestReviewCandidateTakingChance(t *testing.T) {
 				t.Fatalf("automatic identity changed: %+v", movie)
 			}
 			switch scenario {
-			case "cancelled", "api_error":
+			case "cancelled", "api_error", "abstain":
 				if candidate != prior {
 					t.Fatalf("prior candidate lost: %+v", candidate)
 				}
 				return
-			case "clean_retry", "low_confidence", "other_year", "other_type", "tmdb_missing":
+			case "invalid_action", "other_year", "other_type", "tmdb_missing":
 				assertNullReviewCandidate(t, a.cfg.DBPath, key)
 				return
 			}
@@ -166,7 +163,7 @@ func TestReviewCandidateTakingChance(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 			}))
 			list, err := restarted.SearchTMDBCandidates(CandidateSearchRequest{Filename: key, MediaType: "auto"})
-			if err != nil || len(list) != 1 || list[0].TMDBID != candidateID || searchRequests != 8 || calls.Load() != 2 {
+			if err != nil || len(list) != 1 || list[0].TMDBID != candidateID || searchRequests != 2 || calls.Load() != 1 {
 				t.Fatalf("manual list after restart: %+v searches=%d AI=%d err=%v", list, searchRequests, calls.Load(), err)
 			}
 			if scenario == "unrelated" {
@@ -194,6 +191,35 @@ func assertNullReviewCandidate(t *testing.T, path, filename string) {
 	var absent bool
 	if err := db.QueryRowContext(t.Context(), "SELECT review_candidate IS NULL FROM movies WHERE filename=?", filename).Scan(&absent); err != nil || !absent {
 		t.Fatalf("expected SQL NULL for %s: %v", filename, err)
+	}
+}
+
+func TestVariantsReturnsStoredHintOnPartialTMDBError(t *testing.T) {
+	a, dir := newTestAppDB(t, nil)
+	a.ctx = t.Context()
+	a.cfg.MediaFolderPath, a.cfg.PostersDir = dir, t.TempDir()
+	a.cfg.TMDBAPIKey = "fixture"
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	const file = "Zabiraja.Chjensa.2009.mkv"
+	hint := storage.ReviewCandidate{TMDBID: 25405, MediaType: "movie", Title: "Taking Chance", Year: 2009}
+	if _, err := a.db.SaveUnconfirmedRecognition(t.Context(), []storage.Movie{buildUnresolvedMovie(file, file)},
+		nil, map[string]storage.ReviewCandidate{file: hint}); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Path+" "+req.URL.Query().Get("page"))
+		if req.URL.Path == "/3/search/movie" {
+			return fixtureResponse(`{"total_pages":3,"results":[{"id":2,"title":"Weak match","release_date":"2009-01-01"}]}`)
+		}
+		return &http.Response{StatusCode: 401, Body: http.NoBody}, nil
+	}))
+	got, err := a.SearchTMDBVariants(CandidateSearchRequest{Filename: file, MediaType: "auto"})
+	wantCalls := []string{"/3/search/movie ", "/3/search/tv ", "/3/search/tv ", "/3/search/tv "}
+	if err != nil || got.Warning == "" || len(got.Candidates) != 2 ||
+		got.Candidates[0].TMDBID != 2 || got.Candidates[1].TMDBID != 25405 ||
+		!slices.Equal(calls, wantCalls) {
+		t.Fatalf("result=%+v err=%v requests=%v", got, err, calls)
 	}
 }
 
@@ -231,7 +257,7 @@ func TestReviewCandidateVariantsPreserveBaseline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			movieIDs = tc.movieIDs
-			_, err := a.db.SaveRecognitionRetries(t.Context(), []storage.Movie{buildUnresolvedMovie(key, key)}, nil,
+			_, err := a.db.SaveUnconfirmedRecognition(t.Context(), []storage.Movie{buildUnresolvedMovie(key, key)}, nil,
 				map[string]storage.ReviewCandidate{key: {TMDBID: 21, MediaType: "movie", Title: "Another film", Year: 2009}})
 			if err != nil {
 				t.Fatal(err)

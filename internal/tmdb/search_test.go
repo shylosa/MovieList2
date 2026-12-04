@@ -1,10 +1,8 @@
 package tmdb
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,111 +13,6 @@ import (
 
 	"golang.org/x/time/rate"
 )
-
-func TestRankResultsInfoLogHasSummaryWithoutCandidateDebugSpam(t *testing.T) {
-	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	defer slog.SetDefault(previous)
-	c := &Client{}
-	results := []tmdbSearchResult{
-		{ID: 1, Title: "Dune", OriginalTitle: "Dune", ReleaseDate: "2021-01-01", MediaType: "movie"},
-		{ID: 2, Title: "Dune", OriginalTitle: "Dune", ReleaseDate: "2024-01-01", MediaType: "movie"},
-	}
-	best, _ := c.rankResults(context.Background(), results, "Dune", 2021, MediaTypeMovie)
-	if best == nil {
-		t.Fatal("expected winner")
-	}
-	logText := output.String()
-	if strings.Contains(logText, "candidate_evaluated") || strings.Contains(logText, "best_candidate_rejected") {
-		t.Fatalf("DEBUG candidate noise leaked at INFO: %s", logText)
-	}
-}
-
-func TestMatchScore(t *testing.T) {
-	tests := []struct {
-		name     string
-		query    string
-		resTitle string
-		resOrig  string
-		minScore int // Очікуємо бал >= вказаного
-	}{
-		{"Точний збіг", "rick and morty", "rick and morty", "rick and morty", ScoreExactMatch},
-		{"Contains збіг", "batman", "the batman begins", "batman begins", ScoreContainsMatch},
-		{"Штраф за короткі (<=3)", "it", "it follows", "it", ScoreExactMatch}, // Exact працює
-		{"Відхилення коротких без exact", "it", "split", "split", 0},          // Fuzzy/Contains вимкнено для коротких
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := matchScore(tt.query, tt.resTitle, tt.resOrig)
-			if got < tt.minScore {
-				t.Errorf("matchScore() = %v, очікувано мінімум %v", got, tt.minScore)
-			}
-		})
-	}
-}
-
-func TestScoreResult_DiamondMatch(t *testing.T) {
-	c := &Client{
-		client:      &http.Client{},
-		rateLimiter: rate.NewLimiter(rate.Inf, 1),
-	} // Порожній клієнт з ініціалізованими лімітерами для безпечного фейлу запитів
-	ctx := context.Background()
-
-	res := tmdbSearchResult{
-		ID:            1,
-		Title:         "Inception",
-		OriginalTitle: "Inception",
-		ReleaseDate:   "2010-07-15",
-		MediaType:     "movie",
-	}
-
-	// 1. Перевіряємо Діамантовий Збіг (назва + точний рік)
-	scored, _ := c.scoreResult(ctx, res, 0, "inception", 2010, MediaTypeMovie)
-
-	// ExactMatch(200) + Diamond(300) + YearExact(150) + TypeMatch(30) = 680
-	if scored.score < 500 {
-		t.Errorf("Diamond match failed, score is too low: %d", scored.score)
-	}
-
-	// 2. Перевіряємо жорстке відхилення сміття
-	scoredTrash, _ := c.scoreResult(ctx, res, 0, "batman", 2010, MediaTypeMovie)
-	if scoredTrash.score != -1000 {
-		t.Errorf("Сміттєвий результат не був жорстко відхилений. Score: %d", scoredTrash.score)
-	}
-}
-
-func TestBuildAttemptsSkipsParentFolderAtScanRoot(t *testing.T) {
-	root := t.TempDir()
-	file := filepath.Join(root, "Gluck.1925.mkv")
-	parsed := ParseFilename(file)
-
-	attempts := buildAttempts(parsed, file, root)
-
-	for _, attempt := range attempts {
-		if attempt.label == "Папка" {
-			t.Fatalf("root folder fallback should be skipped, got query %q", attempt.query)
-		}
-	}
-}
-
-func TestBuildAttemptsFallbackPreservesTargetYear(t *testing.T) {
-	parsed := ParsedFile{CleanTitle: "Master i Margarita", Year: 2023, MediaType: MediaTypeMovie}
-	attempts := buildAttempts(parsed, "Master.i.Margarita.2023.mkv", "")
-	var foundWithYear, foundWithoutYear bool
-	for _, attempt := range attempts {
-		if attempt.label == "Базовий+рік" {
-			foundWithYear = attempt.queryYear == 2023 && attempt.targetYear == 2023
-		}
-		if attempt.label == "Базовий без року" {
-			foundWithoutYear = attempt.queryYear == 0 && attempt.targetYear == 2023
-		}
-	}
-	if !foundWithYear || !foundWithoutYear {
-		t.Fatalf("year attempts incorrect: with=%v without=%v attempts=%+v", foundWithYear, foundWithoutYear, attempts)
-	}
-}
 
 func TestManualCandidateUsesPopularityToResolveExactTitleCollision(t *testing.T) {
 	norm := normalizeForCompare("Enemy")
@@ -435,7 +328,7 @@ func TestPipelineLatinResolvesProductionTransliterationsWithoutAI(t *testing.T) 
 			defer server.Close()
 			c := &Client{client: &http.Client{Transport: &searchRewriteTransport{serverURL: server.URL}}, rateLimiter: rate.NewLimiter(rate.Inf, 1), postersDir: t.TempDir()}
 			parsed := ParseFilename(tt.filename)
-			info, err := c.pipelineLatin(context.Background(), parsed, tt.filename)
+			info, err := c.FetchFromParsed(context.Background(), parsed, tt.filename)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -568,72 +461,6 @@ func (t *searchRewriteTransport) RoundTrip(req *http.Request) (*http.Response, e
 	clone.URL.Scheme = base.Scheme
 	clone.URL.Host = base.Host
 	return http.DefaultTransport.RoundTrip(clone)
-}
-
-func TestRankResultsFallbackStillUsesTargetYear(t *testing.T) {
-	c := &Client{client: &http.Client{}, rateLimiter: rate.NewLimiter(rate.Inf, 1)}
-	results := []tmdbSearchResult{
-		{ID: 1, Title: "Master i Margarita", OriginalTitle: "Master i Margarita", ReleaseDate: "2025-01-01", MediaType: "movie", OriginalLanguage: "uk"},
-		{ID: 2, Title: "Master i Margarita", OriginalTitle: "Master i Margarita", ReleaseDate: "2024-01-01", MediaType: "movie", OriginalLanguage: "en"},
-	}
-	best, _ := c.rankResults(context.Background(), results, "Master i Margarita", 2023, MediaTypeMovie)
-	if best == nil || best.result.ID != 2 {
-		t.Fatalf("expected year-compatible candidate 2, got %+v", best)
-	}
-}
-
-func TestRankResultsLanguageIsOnlyTieBreaker(t *testing.T) {
-	c := &Client{client: &http.Client{}, rateLimiter: rate.NewLimiter(rate.Inf, 1)}
-
-	// A large identity gap must win even when the weaker candidate has a better language score.
-	results := []tmdbSearchResult{
-		{ID: 1, Title: "Enemy", OriginalTitle: "Enemy", ReleaseDate: "2014-01-01", MediaType: "movie", OriginalLanguage: "ru"},
-		{ID: 2, Title: "Enemy", OriginalTitle: "Enemy", ReleaseDate: "2020-01-01", MediaType: "movie", OriginalLanguage: "uk", Popularity: 1000},
-	}
-	best, _ := c.rankResults(context.Background(), results, "Enemy", 2013, MediaTypeMovie)
-	if best == nil || best.result.ID != 1 {
-		t.Fatalf("identity winner was overridden by language/popularity: %+v", best)
-	}
-
-	// With equal identity quality, localization preference is allowed to break the tie.
-	tied := []tmdbSearchResult{
-		{ID: 3, Title: "Dune", OriginalTitle: "Dune", ReleaseDate: "2021-01-01", MediaType: "movie", OriginalLanguage: "en"},
-		{ID: 4, Title: "Dune", OriginalTitle: "Dune", ReleaseDate: "2021-01-01", MediaType: "movie", OriginalLanguage: "uk"},
-	}
-	best, _ = c.rankResults(context.Background(), tied, "Dune", 2021, MediaTypeMovie)
-	if best == nil || best.result.ID != 4 {
-		t.Fatalf("language did not break equal identity tie: %+v", best)
-	}
-}
-
-func TestBuildAttemptsKeepsParentFolderForNestedRelease(t *testing.T) {
-	root := t.TempDir()
-	file := filepath.Join(root, "The Matrix 1999", "sample.mkv")
-	parsed := ParseFilename(file)
-
-	attempts := buildAttempts(parsed, file, root)
-
-	for _, attempt := range attempts {
-		if attempt.label == "Папка" {
-			return
-		}
-	}
-	t.Fatal("nested release folder fallback should be present")
-}
-
-func TestBuildAttemptsSkipsGenericParentFolders(t *testing.T) {
-	root := t.TempDir()
-	genericNames := []string{"series", "films", "downloads", "кино", "movies", "video"}
-	for _, generic := range genericNames {
-		file := filepath.Join(root, generic, "Dune.mkv")
-		parsed := ParseFilename(file)
-		attempts := buildAttempts(parsed, file, root)
-		for _, attempt := range attempts {
-			if attempt.label == "Папка" {
-				t.Errorf("generic folder %q should be skipped, got attempt with query %q", generic, attempt.query)
-			}
-		}
-	}
 }
 
 func TestDownloadPosterPreservesFlattenedPathPrefix(t *testing.T) {

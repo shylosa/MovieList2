@@ -54,6 +54,28 @@ def legacy_scan(scan="legacy", snapshots=(), **summary):
 
 
 class AnalyzeLogsTest(unittest.TestCase):
+    def test_recognition_v2_keeps_contract_actions_and_http_separate(self):
+        events = schema2()
+        scope = {k: events[6][k] for k in ("scan_id", "session_id", "log_schema_version", "batch_id", "ai_operation")}
+        extra = [
+            {"msg": "ai_recognition_contract", **scope, "contract": "recognition-v2", "prompt_bytes": 72},
+            {"msg": "ai_recognition_payload", **scope, "response_bytes": 19},
+            {"msg": "ai_recognition_slot", **scope, "action": "select", "validation": "valid"},
+            {"msg": "ai_typed_details_reused", **scope},
+            {"msg": "ai_verification_result", **scope, "outcome": "accepted_with_review"},
+        ]
+        events[-1:-1] = extra
+        scan = analyze(self.write(events))[0]["scan"]
+        self.assertEqual(scan["recognition_v2"]["logical_batches"], 1)
+        self.assertEqual(scan["recognition_v2"]["physical_inferences"], 1)
+        self.assertEqual(scan["recognition_v2"]["prompt_bytes"], 72)
+        self.assertEqual(scan["recognition_v2"]["response_bytes"], 19)
+        self.assertEqual(scan["recognition_v2"]["select"], 1)
+        self.assertEqual(scan["recognition_v2"]["typed_details_reused"], 1)
+        self.assertEqual(scan["recognition_v2"]["accepted_with_review"], 1)
+        self.assertEqual(scan["ai_requests"][0]["usage"]["total_tokens"],
+                         {"sum": None, "known": 0, "unknown": 1})
+
     def test_ai_attempt_timeout_and_batch_deadline_stay_separate(self):
         events = schema2()
         events[8].update(outcome="timeout", reason_code="provider_timeout", usage=None,

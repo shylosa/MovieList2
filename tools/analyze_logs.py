@@ -29,6 +29,9 @@ FILE_EVENTS = (
     "locale_candidate_selected", "candidate_selected", "preview_candidate_evaluated",
     "preview_candidate_selected", "manual_exact_candidate_evaluated", "manual_exact_candidate_selected",
     "recognition_saved", "recognition_completed", "manual_correction_completed", "api_request_completed",
+    "ai_recognition_contract", "ai_recognition_slot", "ai_recognition_payload", "ai_missing_slots_fallback",
+    "ai_tmdb_search", "ai_typed_details_reused", "ai_verification_result", "fix_individual_completed",
+    "candidate_search_pagination", "candidate_search_reverse_transliteration",
     "ai_batch_started", "ai_batch_member", "ai_batch_completed", "ai_fallback", "year_mismatch_blocking",
     "gemini_merge_post_verify_rejected", "gemini_merge_tmdb_accepted", "ai_semantic_retry_filename_unverified",
     "recognition_candidate_evaluated", "recognition_candidate_selected", "recognition_candidate_budget",
@@ -156,6 +159,7 @@ class Scan:
     ai: dict = field(default_factory=dict)
     batches: dict = field(default_factory=dict)
     fallback: Counter = field(default_factory=Counter)
+    recognition_v2: Counter = field(default_factory=Counter)
     ai_request_reasons: Counter = field(default_factory=Counter)
     anomalies: Counter = field(default_factory=Counter)
 
@@ -217,7 +221,37 @@ class Scan:
                 )}
         elif message == "filter_unprocessed_get_movies_failed":
             self.anomalies["storage_filter_errors"] += 1
+        elif message == "ai_recognition_contract":
+            self.recognition_v2["logical_batches"] += 1
+            if number(event.get("prompt_bytes")):
+                self.recognition_v2["prompt_bytes"] += event["prompt_bytes"]
+        elif message == "ai_recognition_payload":
+            if number(event.get("response_bytes")):
+                self.recognition_v2["response_bytes"] += event["response_bytes"]
+        elif message == "ai_recognition_slot":
+            action = key(event, "action")
+            if action:
+                self.recognition_v2[action] += 1
+            validation = key(event, "validation")
+            if validation:
+                self.recognition_v2["validation." + validation] += 1
+        elif message == "ai_missing_slots_fallback":
+            self.recognition_v2["missing_subset_fallbacks"] += 1
+            if number(event.get("prompt_bytes")):
+                self.recognition_v2["prompt_bytes"] += event["prompt_bytes"]
+        elif message == "ai_tmdb_search":
+            self.recognition_v2["tmdb_search_after_ai"] += 1
+        elif message == "ai_typed_details_reused":
+            self.recognition_v2["typed_details_reused"] += 1
+        elif message == "ai_verification_result":
+            outcome = key(event, "outcome")
+            if outcome:
+                self.recognition_v2[outcome] += 1
+        elif message == "ai_model_fallback" and event.get("ai_operation") == "recognition":
+            self.recognition_v2["model_fallbacks"] += 1
         elif message == "ai_fallback":
+            if event.get("ai_operation") == "recognition":
+                self.recognition_v2["provider_fallbacks"] += 1
             self.fallback[key(event, "reason_code") or "unknown"] += 1
 
     def add_request(self, event, unit, batch):
@@ -327,7 +361,7 @@ class Scan:
             totals["started"] += bool(start)
             totals["completed"] += bool(end)
             totals["observed_api_calls"] += state["requests"]
-            for name in ("input_count", "received_count", "valid_count"):
+            for name in ("input_count", "received_count", "valid_count", "undelivered_count"):
                 event = start if name == "input_count" else end
                 value = event.get(name) if event else None
                 if number(value):
@@ -342,6 +376,8 @@ class Scan:
             # Localization may intentionally contain multiple fields or rows for a file.
             if start and (not number(start["input_count"]) or len(state["members"]) > start["input_count"]):
                 issues["ai_batch_membership_mismatch"] += 1
+        if self.recognition_v2["logical_batches"] and self.recognition_v2["tmdb_search_after_ai"]:
+            metrics["tmdb.ai_search"] = self.recognition_v2["tmdb_search_after_ai"]
         reported = self.end.get("requests_and_outcomes")
         differences = {}
         if self.schema >= 2 and self.end:
@@ -427,6 +463,13 @@ class Scan:
             "tmdb_appended_resources": dict(self.tmdb_appended) or None,
             "http_retries": dict(self.retries), "ai_requests": ai, "ai_batches": dict(batch_groups),
             "ai_provider_fallbacks": dict(self.fallback),
+            "recognition_v2": ({
+                **self.recognition_v2,
+                "physical_inferences": batch_groups["recognition"]["observed_api_calls"],
+                "provider_fallbacks": self.recognition_v2["provider_fallbacks"],
+                "model_fallbacks": self.recognition_v2["model_fallbacks"],
+                "undelivered": batch_groups["recognition"]["undelivered_count"],
+            } if self.recognition_v2["logical_batches"] else None),
             "ai_request_reasons": dict(self.ai_request_reasons),
             "ai_batch_reasons": dict(batch_reasons), "ai_undelivered": dict(undelivered),
             "legacy_counters": {name: self.end.get(name) for name in LEGACY_HTTP} if legacy else {},

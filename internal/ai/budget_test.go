@@ -51,16 +51,16 @@ func TestStage261ModelTimeoutAllowsSequentialFallback(t *testing.T) {
 			<-r.Context().Done()
 			firstExited = true
 			// A late successful transport result must be discarded.
-			return geminiBudgetResponse(`[{"id":0,"en_title":"Late"}]`), nil
+			return geminiBudgetResponse(`[{"request_id":"recognition-0","action":"propose","media_type":"movie","search_title":"Late"}]`), nil
 		}
 		if calls != 2 || !firstExited || body.Config.Thinking["thinkingBudget"] != float64(0) {
 			t.Fatalf("fallback: calls=%d firstExited=%t config=%+v", calls, firstExited, body.Config)
 		}
-		return geminiBudgetResponse(`[{"id":0,"en_title":"On time"}]`), nil
+		return geminiBudgetResponse(`[{"request_id":"recognition-0","action":"propose","media_type":"movie","search_title":"On time"}]`), nil
 	})
 	c.modelTimeout = 40 * time.Millisecond
-	rows, err := c.RecognizeBulk(ctx, []FileRecognitionContext{{ID: 0}})
-	if err != nil || len(rows) != 1 || rows[0] == nil || rows[0].ENTitle != "On time" || calls != 2 {
+	rows, err := c.RecognizeBulk(ctx, []FileRecognitionContext{{}})
+	if err != nil || len(rows) != 1 || rows[0] == nil || rows[0].SearchTitle != "On time" || calls != 2 {
 		t.Fatalf("rows=%+v calls=%d err=%v", rows, calls, err)
 	}
 }
@@ -77,14 +77,14 @@ func TestStage261BatchDeadlineRetainsDeliveredSlots(t *testing.T) {
 			t.Fatalf("attempt %d reset the batch deadline: %v vs %v", calls, d, deadline)
 		}
 		if calls == 1 {
-			return geminiBudgetResponse(`[{"id":1,"en_title":"Delivered"}]`), nil
+			return geminiBudgetResponse(`[{"request_id":"recognition-1","action":"propose","media_type":"movie","search_title":"Delivered"}]`), nil
 		}
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})
-	rows, err := c.RecognizeBulk(ctx, []FileRecognitionContext{{ID: 0}, {ID: 1}, {ID: 2}})
+	rows, err := c.RecognizeBulk(ctx, []FileRecognitionContext{{}, {}, {}})
 	if !errors.Is(err, context.DeadlineExceeded) || BudgetReason(ctx) != "batch_deadline" || calls != 2 ||
-		len(rows) != 3 || rows[0] != nil || rows[1] == nil || rows[1].ENTitle != "Delivered" || rows[2] != nil {
+		len(rows) != 3 || rows[0] != nil || rows[1] == nil || rows[1].SearchTitle != "Delivered" || rows[2] != nil {
 		t.Fatalf("rows=%+v calls=%d reason=%q err=%v", rows, calls, BudgetReason(ctx), err)
 	}
 }

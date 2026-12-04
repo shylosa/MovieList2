@@ -60,61 +60,6 @@ const fixtureTVDetails = `{"id":42,"name":"Серіал","original_name":"Signal
 const fixtureMovieDetailsCall = "/movie/42?api_key=REDACTED&append_to_response=credits&language=uk-UA"
 const fixtureTVDetailsCall = "/tv/42?api_key=REDACTED&append_to_response=credits&language=uk-UA"
 
-func TestTypedSearchBaselineAutomatic(t *testing.T) {
-	t.Run("movie_no_query_year_keeps_target_year", func(t *testing.T) {
-		const search = "/search/movie?api_key=REDACTED&language=en-US&query=Signal"
-		c, calls := newSearchFixture(t, func(call string) (int, string) {
-			switch call {
-			case search:
-				return 200, `{"results":[{"id":41,"title":"Signal","original_title":"Signal","release_date":"2025-01-01","popularity":100},{"id":42,"title":"Signal","original_title":"Signal","release_date":"2024-01-01"}]}`
-			case fixtureMovieDetailsCall:
-				return 200, fixtureMovieDetails
-			default:
-				return 200, `{"results":[]}`
-			}
-		})
-		got, err := c.SearchWithFallbacks(context.Background(), ParsedFile{CleanTitle: "Signal", Year: 2024, MediaType: MediaTypeMovie}, "Signal.mkv")
-		assertSearchFixture(t, *calls, []string{search + "&year=2024", search, fixtureMovieDetailsCall}, got, err)
-		if err != nil || got == nil || got.TMDBID != 42 || got.MediaType != MediaTypeMovie {
-			t.Fatalf("expected movie:42, got %+v, %v", got, err)
-		}
-	})
-
-	t.Run("tv_ukrainian_early_exit", func(t *testing.T) {
-		const search = "/search/tv?api_key=REDACTED&first_air_date_year=2024&language=uk-UA&query=%D0%86%D0%B4%D0%B5%D1%8F"
-		c, calls := newSearchFixture(t, func(call string) (int, string) {
-			switch call {
-			case search:
-				return 200, `{"results":[{"id":42,"name":"Ідея","original_name":"Ідея","first_air_date":"2024-01-01"}]}`
-			case fixtureTVDetailsCall:
-				return 200, strings.Replace(fixtureTVDetails, "Signal", "Ідея", 1)
-			default:
-				return 404, ""
-			}
-		})
-		got, err := c.searchAndFetch(context.Background(), "Ідея", 2024, 2024, MediaTypeTV, "", ParsedFile{})
-		assertSearchFixture(t, *calls, []string{search, fixtureTVDetailsCall}, got, err)
-		if err != nil || got == nil || got.TMDBID != 42 || got.MediaType != MediaTypeTV {
-			t.Fatalf("expected tv:42, got %+v, %v", got, err)
-		}
-	})
-
-	t.Run("unknown_type_and_cyrillic_url", func(t *testing.T) {
-		const query = "&query=%D0%81%D0%B6+%2B+A%26B%3F%2F%23"
-		c, calls := newSearchFixture(t, func(string) (int, string) { return 200, `{"results":[]}` })
-		got, err := c.searchAndFetch(context.Background(), "Ёж + A&B?/#", 2024, 2024, "", "", ParsedFile{})
-		assertSearchFixture(t, *calls, []string{
-			"/search/movie?api_key=REDACTED&language=uk-UA" + query + "&year=2024",
-			"/search/tv?api_key=REDACTED&first_air_date_year=2024&language=uk-UA" + query,
-			"/search/movie?api_key=REDACTED&language=ru-RU" + query + "&year=2024",
-			"/search/tv?api_key=REDACTED&first_air_date_year=2024&language=ru-RU" + query,
-		}, got, err)
-		if err != nil || got != nil {
-			t.Fatalf("expected a clean miss, got %+v, %v", got, err)
-		}
-	})
-}
-
 func TestTypedSearchBaselineExact(t *testing.T) {
 	const movie = "/search/movie?api_key=REDACTED&language=en-US&query=Signal"
 	const tv = "/search/tv?api_key=REDACTED&language=en-US&query=Signal"

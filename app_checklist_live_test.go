@@ -54,25 +54,6 @@ func TestChecklistLiveTMDB(t *testing.T) {
 			t.Logf("verified movie:%d via TMDB, no AI client", got.TMDBID)
 		})
 	}
-	a := NewApp()
-	a.cfg, a.tmdbClient = cfg, c
-	for _, tt := range []struct {
-		title string
-		id    int
-	}{
-		{"Вы нам не подходите", 284725}, {"Вместе до конца", 241882},
-	} {
-		t.Run(tt.title, func(t *testing.T) {
-			got, err := a.rescueEmptyGeminiWithFolder(ctx, filepath.Join(cfg.MediaFolderPath, tt.title, tt.title+" 1.WEB-DLRip.avi"))
-			if err != nil {
-				t.Fatalf("rescue returned TMDB_ERROR: %v", err)
-			}
-			if got.TmdbID != tt.id || got.MediaType != "tv" {
-				t.Fatalf("unexpected rescue: %+v", got)
-			}
-			t.Logf("verified rescue tv:%d", got.TmdbID)
-		})
-	}
 }
 
 // Explicitly opted-in maintenance calls the same validated Models API as UI.

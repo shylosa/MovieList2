@@ -41,13 +41,21 @@ func TestR3AliasCollision(t *testing.T) {
 					if !movieFirst {
 						first, second = second, first
 					}
+					var expectedType MediaType
 					c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
 						for _, e := range []entity{first, second} {
 							switch req.URL.Path {
 							case "/3/search/" + string(e.kind):
+								if ranked && e.kind != expectedType {
+									return r2Response(200, r2Empty)
+								}
 								return r2Response(200, e.search)
 							case fmt.Sprintf("/3/%s/42/alternative_titles", e.kind):
 								return r2Response(200, e.alts)
+							case fmt.Sprintf("/3/%s/42/credits", e.kind):
+								return r2Response(200, `{"id":42,"cast":[]}`)
+							case fmt.Sprintf("/3/%s/42/translations", e.kind):
+								return r2Response(200, `{"id":42,"translations":[]}`)
 							case fmt.Sprintf("/3/%s/42", e.kind):
 								return r2Response(200, e.detail)
 							}
@@ -68,7 +76,8 @@ func TestR3AliasCollision(t *testing.T) {
 						var got *MovieInfo
 						var err error
 						if ranked {
-							got, err = c.searchAndFetch(context.Background(), check.query, 0, 2024, check.e.kind, "", ParsedFile{})
+							expectedType = check.e.kind
+							got, err = c.FetchFromParsed(context.Background(), ParsedFile{CleanTitle: check.query, Year: 2024, MediaType: check.e.kind, StrictTV: check.e.kind == MediaTypeTV}, "fixture.mkv")
 						} else {
 							got, err = c.SearchExactTitle(context.Background(), check.query, 2024, check.e.kind, true, "")
 						}
@@ -79,6 +88,21 @@ func TestR3AliasCollision(t *testing.T) {
 						r2Check(t, fmt.Sprintf("%s/%s", check.e.kind, check.query), got, err, want, (*calls)[start:])
 						if check.hit && got != nil && got.MatchedAlias != check.query {
 							t.Errorf("matched alias = %q, want %q", got.MatchedAlias, check.query)
+						}
+						if ranked {
+							var details, aliases int
+							for _, call := range (*calls)[start:] {
+								if strings.HasPrefix(call, fmt.Sprintf("/%s/42?", check.e.kind)) {
+									details++
+								}
+								if strings.Contains(call, "/alternative_titles?") {
+									aliases++
+								}
+							}
+							if details != 1 || aliases != 1 {
+								t.Fatalf("per-operation typed Details/aliases = %d/%d, calls=%v", details, aliases, (*calls)[start:])
+							}
+							continue
 						}
 						wantCalls := []string{
 							fmt.Sprintf("/search/%s?language=en-US&query=%s", check.e.kind, strings.ReplaceAll(check.query, " ", "+")),

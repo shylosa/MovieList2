@@ -10,6 +10,8 @@ export function ConfirmTMDBCandidate(arg1:main.CandidateConfirmRequest):Promise<
 
 export function DeleteMovie(arg1:string):Promise<void>;
 
+export function FixIndividual(arg1:main.FixRequest):Promise<main.IndividualFixResult>;
+
 export function FixSelected(arg1:Array<main.FixRequest>):Promise<void>;
 
 export function GetAIModelCatalog():Promise<main.AIModelCatalog>;
@@ -55,6 +57,8 @@ export function RunScan():Promise<void>;
 export function SaveEnvConfig(arg1:string,arg2:string):Promise<string>;
 
 export function SearchTMDBCandidates(arg1:main.CandidateSearchRequest):Promise<Array<tmdb.TMDBCandidate>>;
+
+export function SearchTMDBVariants(arg1:main.CandidateSearchRequest):Promise<main.CandidateSearchResult>;
 
 export function SelectExcludedFolder():Promise<void>;
 

@@ -35,6 +35,7 @@ type titleEvidence struct {
 	score         float64
 	title, source string
 	transformed   bool
+	match         string
 }
 
 const (
@@ -43,11 +44,12 @@ const (
 	titlePartial
 	titleNear
 	titleStrong
+	titleTransliterated
 	titleExact
 	titleIMDb
 )
 
-var titleClasses = [...]string{"none", "fuzzy", "partial", "near", "strong", "exact", "imdb"}
+var titleClasses = [...]string{"none", "fuzzy", "partial", "near", "strong", "transliterated_exact", "exact", "imdb"}
 
 type recognitionCandidate struct {
 	key              recognitionID
@@ -81,13 +83,13 @@ type fileRecognition struct {
 	kind       MediaType
 	targetYear int
 	queries    []titleQuery
-	searched   map[searchKey]bool
+	searched   map[searchKey][]*recognitionCandidate
 	ukSearches []searchKey
-	ukMatches  map[searchKey][]*recognitionCandidate
 	candidates map[recognitionID]*recognitionCandidate
 	order      []*recognitionCandidate
 	slots      int
 	dualTitle  bool
+	yearRole   string
 }
 
 type recognitionDecision struct {
@@ -98,17 +100,33 @@ type recognitionDecision struct {
 // RecognizeFromParsed distinguishes a terminal unresolved result from a clean
 // miss eligible for AI. All evidence belongs to this synchronous operation.
 func (c *Client) RecognizeFromParsed(ctx context.Context, parsed ParsedFile, filename string) (*MovieInfo, string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, "", err
-	}
+	return c.NewFileRecognition(ctx, parsed, filename).Lookup()
+}
+
+type FileRecognition = fileRecognition
+
+func (c *Client) NewFileRecognition(ctx context.Context, parsed ParsedFile, filename string) *FileRecognition {
 	if parsed.ParentDir == "" {
 		parsed.ParentDir = filepath.Base(filepath.Dir(filename))
 	}
+	parent := filepath.Dir(filename)
+	if isSeasonFolder(filepath.Base(parent)) {
+		parent = filepath.Dir(parent)
+	}
+	if reTMDB.MatchString(filepath.Base(parent)) &&
+		isScanRootParent(filepath.Join(parent, filepath.Base(filename)), c.mediaRootForFile(filename)) {
+		// A configured scan root describes a collection, even if its name has a marker.
+		local := ParseFilename(filepath.Base(filename))
+		parsed.TMDBID, parsed.TMDBType, parsed.ConflictingIDs = local.TMDBID, local.TMDBType, local.ConflictingIDs
+		if local.IMDBID != "" {
+			parsed.IMDBID = local.IMDBID
+		}
+	}
 	parsed.StrictTV = parsed.StrictTV || isSeasonFolder(parsed.ParentDir)
-	r := fileRecognition{
+	r := &fileRecognition{
 		client: c, ctx: ctx, parsed: parsed, filename: filename,
-		kind: parsed.MediaType, searched: make(map[searchKey]bool),
-		candidates: make(map[recognitionID]*recognitionCandidate), ukMatches: make(map[searchKey][]*recognitionCandidate),
+		kind: parsed.MediaType, searched: make(map[searchKey][]*recognitionCandidate),
+		candidates: make(map[recognitionID]*recognitionCandidate),
 	}
 	if r.kind != MediaTypeTV {
 		r.kind = MediaTypeMovie
@@ -127,8 +145,17 @@ func (c *Client) RecognizeFromParsed(ctx context.Context, parsed ParsedFile, fil
 		r.targetYear = parsed.Year
 		yearRole = "release"
 	}
-	utils.LoggerWithTrace(ctx).Info("filename_parsed", "filename", filename, "clean_title", parsed.CleanTitle,
-		"year", parsed.Year, "year_role", yearRole, "media_type", r.kind, "strict_type", parsed.StrictTV, "imdb_id", parsed.IMDBID)
+	r.yearRole = yearRole
+	return r
+}
+
+func (r *fileRecognition) Lookup() (*MovieInfo, string, error) {
+	ctx, parsed := r.ctx, r.parsed
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	utils.LoggerWithTrace(ctx).Info("filename_parsed", "filename", filepath.Base(r.filename), "clean_title", parsed.CleanTitle,
+		"year", parsed.Year, "year_role", r.yearRole, "media_type", r.kind, "strict_type", parsed.StrictTV, "imdb_id", parsed.IMDBID)
 	decision, err := r.recognize()
 	if canceled := searchCancellation(ctx, err); canceled != nil {
 		return nil, "", canceled
@@ -137,6 +164,9 @@ func (c *Client) RecognizeFromParsed(ctx context.Context, parsed ParsedFile, fil
 		return nil, "", err
 	}
 	if decision.winner == nil {
+		if decision.unresolved == "" && parsed.IMDBID != "" {
+			decision.unresolved = "imdb_unresolved"
+		}
 		if decision.unresolved != "" {
 			utils.LoggerWithTrace(ctx).Info("recognition_policy_unresolved", "reason_code", decision.unresolved)
 		}
@@ -147,22 +177,44 @@ func (c *Client) RecognizeFromParsed(ctx context.Context, parsed ParsedFile, fil
 }
 
 func (r *fileRecognition) recognize() (recognitionDecision, error) {
+	if r.parsed.ConflictingIDs {
+		return recognitionDecision{unresolved: "external_id_conflict"}, nil
+	}
+	var explicit *recognitionCandidate
+	if r.parsed.TMDBID > 0 {
+		kind := r.parsed.TMDBType
+		if kind == "" {
+			kind = r.kind
+		}
+		if r.parsed.StrictTV && kind != MediaTypeTV {
+			return recognitionDecision{unresolved: "external_id_type_conflict"}, nil
+		}
+		explicit = &recognitionCandidate{key: recognitionID{kind, r.parsed.TMDBID}, ctx: r.ctx}
+	}
 	if r.parsed.IMDBID != "" {
-		winner, err := r.findIMDb()
+		found, err := r.findIMDb()
 		if err != nil {
 			return recognitionDecision{}, err
 		}
-		if winner != nil {
-			if err := r.verify(winner, ""); err != nil {
-				return recognitionDecision{}, err
-			}
-			winner.proof = titleEvidence{class: titleIMDb, score: 1, source: "imdb"}
-			if winner.country == countryBlocked {
-				r.logDecision(winner, AutomaticCountryRejection)
-				return recognitionDecision{unresolved: AutomaticCountryRejection}, nil
-			}
-			return recognitionDecision{winner: winner, review: recognitionReview(winner, 0, false)}, nil
+		if explicit != nil && (found == nil || explicit.key != found.key) {
+			return recognitionDecision{unresolved: "external_id_conflict"}, nil
 		}
+		explicit = found
+	}
+	if explicit != nil {
+		if err := r.verify(explicit, ""); err != nil {
+			return recognitionDecision{}, err
+		}
+		source := "tmdb_marker"
+		if r.parsed.IMDBID != "" {
+			source = "imdb"
+		}
+		explicit.proof = titleEvidence{class: titleIMDb, score: 1, source: source}
+		if explicit.country == countryBlocked {
+			r.logDecision(explicit, AutomaticCountryRejection)
+			return recognitionDecision{unresolved: AutomaticCountryRejection}, nil
+		}
+		return recognitionDecision{winner: explicit, review: recognitionReview(explicit, 0, false)}, nil
 	}
 
 	base := cleanReleaseTitle(r.parsed.CleanTitle, filepath.Base(r.filename))
@@ -318,10 +370,10 @@ func (r *fileRecognition) search(kind MediaType, query titleQuery, year int) err
 }
 
 func (r *fileRecognition) readSearch(key searchKey) error {
-	if r.searched[key] {
+	if _, searched := r.searched[key]; searched {
 		return r.ctx.Err()
 	}
-	r.searched[key] = true
+	r.searched[key] = nil
 	searchCtx := newTypedSearch(r.ctx, key.kind, key.query, key.locale, key.year, r.targetYear)
 	results, err := r.client.searchTypedAutomatic(searchCtx, key.kind, key.query, key.locale, key.year)
 	if err != nil {
@@ -363,8 +415,8 @@ func (r *fileRecognition) readSearch(key searchKey) error {
 		}
 		cand.eligible = cand.eligible || cand.direct.class == titleExact ||
 			(plausibleYear && (eligible <= 3 || cand.direct.class > titleNone))
+		r.searched[key] = append(r.searched[key], cand)
 		if key.locale == "uk-UA" {
-			r.ukMatches[key] = append(r.ukMatches[key], cand)
 			if plausibleYear && eligible <= 3 {
 				cand.cyrillicPage = len(r.ukSearches)
 			}
@@ -409,7 +461,7 @@ func (r *fileRecognition) localeFallback() (searchKey, bool) {
 	bestClass := -1
 	for _, key := range r.ukSearches {
 		class := 0
-		for _, candidate := range r.ukMatches[key] {
+		for _, candidate := range r.searched[key] {
 			if !candidate.eligible || candidate.country == countryBlocked {
 				continue
 			}

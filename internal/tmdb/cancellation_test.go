@@ -34,7 +34,7 @@ func TestRedactAPIKeyErrorHidesSecretAndPreservesCause(t *testing.T) {
 	}
 }
 
-func TestSearchWithFallbacksStopsAfterCancellation(t *testing.T) {
+func TestFetchFromParsedStopsAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var requests atomic.Int32
@@ -48,13 +48,13 @@ func TestSearchWithFallbacksStopsAfterCancellation(t *testing.T) {
 		})},
 	}
 
-	_, err := c.SearchWithFallbacks(ctx, ParsedFile{
+	_, err := c.FetchFromParsed(ctx, ParsedFile{
 		CleanTitle: "Example Movie",
 		Year:       2024,
 		MediaType:  MediaTypeMovie,
 	}, "Example.Movie.2024.mkv")
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("SearchWithFallbacks() error = %v, want context.Canceled", err)
+		t.Fatalf("FetchFromParsed() error = %v, want context.Canceled", err)
 	}
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("network requests after cancellation = %d, want 1 total request", got)

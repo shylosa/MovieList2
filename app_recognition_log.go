@@ -16,22 +16,27 @@ func (a *App) saveRecognitionBatch(ctx context.Context, movies []storage.Movie, 
 	return err
 }
 
-func (a *App) commitRecognitionBatch(ctx context.Context, movies []storage.Movie, stage string, retried map[string]bool, candidates map[string]storage.ReviewCandidate) ([]storage.Movie, error) {
+func (a *App) commitRecognitionBatch(ctx context.Context, movies []storage.Movie, stage string, unconfirmedOnly map[string]bool, candidates map[string]storage.ReviewCandidate) ([]storage.Movie, error) {
 	if len(movies) == 0 {
 		return nil, nil
 	}
-	if len(retried) > 0 || len(candidates) > 0 {
+	if len(unconfirmedOnly) > 0 || len(candidates) > 0 {
 		var err error
 		submitted := movies
-		movies, err = a.db.SaveRecognitionRetries(ctx, movies, retried, candidates)
+		movies, err = a.db.SaveUnconfirmedRecognition(ctx, movies, unconfirmedOnly, candidates)
 		if err != nil {
 			noteRecognitionPersistence(ctx, submitted, err)
 			return nil, err
 		}
 		noteRecognitionPersistence(ctx, movies, nil)
+		written := make(map[string]bool, len(movies))
+		for _, movie := range movies {
+			written[movie.Filename] = true
+		}
 		for _, movie := range submitted {
-			if unit := recognitionUnitFor(ctx, movie.Filename); unit != nil && unit.persistence == "not_attempted" {
+			if unit := recognitionUnitFor(ctx, movie.Filename); unit != nil && !written[movie.Filename] {
 				unit.persistence = "guard_skipped"
+				unit.saved = nil
 				unit.finished = time.Now()
 			}
 		}
