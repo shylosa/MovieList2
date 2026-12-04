@@ -499,6 +499,7 @@ var manualReverseSource = regexp.MustCompile(`(?i)^[a-z][a-z0-9' -]+$`)
 var manualAdjective = regexp.MustCompile(`(?i)n(?:yiy|yi)\b`)
 var manualCEnding = regexp.MustCompile(`(?i)ec\b`)
 var manualInfinitive = regexp.MustCompile(`(?i)([aeiy]t)\b`)
+var manualSoftTM = regexp.MustCompile(`(?i)\b(t)(m[auy])\b`)
 var manualCHJE = regexp.MustCompile(`(?i)chje`)
 var manualTechnicalTitle = regexp.MustCompile(`(?i)^(?:tt\d{7,10}|(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?)(?:[ -]+(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?))*)$`)
 
@@ -516,6 +517,9 @@ func manualReverseSpellings(title string) []string {
 		return match[:1] + "he"
 	}))
 	alternate := softSignTransliteration(source)
+	if withSoftSign := manualSoftTM.ReplaceAllString(source, "${1}'${2}"); withSoftSign != source {
+		alternate, primary = primary, latinToCyrillic(withSoftSign)
+	}
 	if alternate == "" {
 		if withSoftSign := manualInfinitive.ReplaceAllString(source, "${1}'"); withSoftSign != source {
 			alternate = latinToCyrillic(withSoftSign)

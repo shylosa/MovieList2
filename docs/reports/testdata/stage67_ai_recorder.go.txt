@@ -37,15 +37,18 @@ func TestStage673QualityRecovery(t *testing.T) {
 	type result struct {
 		Case, Oracle, Identity, Reason, B1 string
 		RecoveryResult, VerificationReason string
+		PolicyResult                       string
+		PostAIRecovery, Statistical        bool
 		Review                             bool
 		ManualRank, ManualGET              int
 		AI, Search, Details, GET           int
 		ElapsedMS                          int64
 	}
-	cases := []struct {
+	type recoveryFixture struct {
 		name, file, original, search, alias, locale, propose string
 		id, year, runtime, clutter                           int
-	}{
+	}
+	cases := []recoveryFixture{
 		{"Chelovek s meshkom", "Chelovek.s.meshkom.2026.mkv", "Bagman", "Человек с мешком", "Человек с мешком", "ru-RU", "", 1137888, 2026, 93, 0},
 		{"Ebigejl", "Ebigejl.2024.mkv", "Abigail", "Эбигейл", "Эбигейл", "ru-RU", "Abigail", 1111873, 2024, 109, 19},
 		{"Abigail with year", "Ebigejl.2024.mkv", "Abigail", "", "Эбигейл", "", "Abigail", 1111873, 2024, 109, 19},
@@ -62,6 +65,18 @@ func TestStage673QualityRecovery(t *testing.T) {
 		{"Sekretnyi Agent", "Sekretnyi.Agent.2017.mkv", "Unlocked", "Секретный агент", "Секретный агент", "ru-RU", "Sekretnyy agent", 291276, 2017, 98, 0},
 		{"Odnim menshe", "Odnim.menshe.2013.mkv", "Dead Man Down", "Одним менше", "", "ru-RU", "Odnim menshe", 102362, 2013, 118, 0},
 		{"xXx State of the Union", "Tri.Iksa.2.Novy'y.Uroven'.2005.mkv", "xXx: State of the Union", "", "Три икса 2: Новый уровень", "", "xXx: State of the Union", 11679, 2005, 101, 0},
+	}
+	if os.Getenv("MOVIELIST_STAGE674_FIXTURES") == "1" {
+		cases = append(cases,
+			recoveryFixture{"Konec tura OCR", "Konec tura 2O15 HDRip 1400.avi", "The End of the Tour", "Конец тура", "Конец тура", "ru-RU", "The End of the Tour", 249688, 2015, 106, 0},
+			recoveryFixture{"Konec tura without year", "Konec.tura.mkv", "The End of the Tour", "Конец тура", "Конец тура", "ru-RU", "", 249688, 2015, 106, 0},
+			recoveryFixture{"Iz Tmy OCR", "Iz.Tmy.2O16.D.BDRip.H.264.NNM-CLUB.mkv", "From the Dark", "Из тьмы", "Из тьмы", "ru-RU", "Iz tmy", 312831, 2016, 91, 0},
+			recoveryFixture{"Dom konca vremjon", "Dom.konca.vremjon.2013.mkv", "The House at the End of Time", "Дом конца времён", "Дом конца времён", "ru-RU", "Dom kontsa vremyon", 207686, 2013, 101, 0},
+			recoveryFixture{"Genialnyj plan", "Genialnyj.plan.2026.AMZN.WEB-DLRip.AVC.mkv", "Opaque Original", "Гениальный план", "Гениальный план", "ru-RU", "", 1561726, 2026, 101, 0},
+			recoveryFixture{"I See You unknown votes", "I.See.You.2019.mkv", "I See You", "", "", "", "", 524251, 2019, 96, 0},
+			recoveryFixture{"I See You synthetic dominance", "I.See.You.2019.mkv", "I See You", "", "", "", "", 524251, 2019, 96, 0},
+			recoveryFixture{"Master i Margarita country policy", "Master.i.Margarita.2023.mkv", "The Master and Margarita", "Мастер и Маргарита", "Мастер и Маргарита", "ru-RU", "", 586353, 2024, 157, 0},
+		)
 	}
 	var outcomes []result
 	for _, item := range cases {
@@ -81,11 +96,16 @@ func TestStage673QualityRecovery(t *testing.T) {
 			a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
 			a.tmdbClient, a.aiClient = tmdb.NewClient(a.cfg), ai.NewClient(a.cfg)
 			o := result{Case: item.name, Oracle: fmt.Sprintf("movie:%d", item.id)}
+			iSeeYou := strings.HasPrefix(item.name, "I See You")
+			dominance := item.name == "I See You synthetic dominance"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				o.AI++
 				row := map[string]any{"request_id": "recognition-0", "action": "reject_all"}
 				if item.propose != "" {
 					row["action"], row["search_title"] = "propose", item.propose
+				}
+				if iSeeYou {
+					row["action"], row["candidate"] = "select", "movie:583584"
 				}
 				payload, _ := json.Marshal([]any{row})
 				w.Header().Set("Content-Type", "application/json")
@@ -104,6 +124,9 @@ func TestStage673QualityRecovery(t *testing.T) {
 					var rows []string
 					query := q.Get("query")
 					localized := item.search != "" && strings.EqualFold(query, item.search) && q.Get("language") == item.locale
+					if item.name == "Dom konca vremjon" {
+						localized = localized && q.Get("year") == "2013"
+					}
 					proposed := item.propose == item.original && strings.EqualFold(query, item.propose)
 					if path == "/3/search/movie" && (localized || proposed) {
 						display := item.original
@@ -117,6 +140,11 @@ func TestStage673QualityRecovery(t *testing.T) {
 						}
 						rows = append(rows, fmt.Sprintf(`{"id":%d,"title":%q,"original_title":%q,"release_date":%q}`, item.id, display, item.original, date))
 					}
+					if iSeeYou && path == "/3/search/movie" && strings.EqualFold(query, item.original) {
+						for _, id := range []int{583584, item.id} {
+							rows = append(rows, fmt.Sprintf(`{"id":%d,"title":%q,"release_date":%q}`, id, item.original, date))
+						}
+					}
 					body = `{"results":[` + strings.Join(rows, ",") + `]}`
 				case path == fmt.Sprintf("/3/movie/%d", item.id):
 					o.Details++
@@ -125,8 +153,22 @@ func TestStage673QualityRecovery(t *testing.T) {
 						aliases = fmt.Sprintf(`{"title":%q}`, item.alias)
 					}
 					body = fmt.Sprintf(`{"id":%d,"title":"Офіційна назва","original_title":%q,"release_date":%q,"runtime":%d,"overview":"Український опис подій.","alternative_titles":{"titles":[%s]},"translations":{"translations":[]},"credits":{"cast":[]}}`, item.id, item.original, date, item.runtime, aliases)
+					if dominance {
+						body = strings.TrimSuffix(body, "}") + `,"vote_count":5000}`
+					}
+					if item.id == 586353 {
+						body = strings.TrimSuffix(body, "}") + `,"vote_count":5000,"production_countries":[{"iso_3166_1":"RU"}]}`
+					}
+				case iSeeYou && path == "/3/movie/583584":
+					o.Details++
+					body = `{"id":583584,"title":"Офіційна назва","original_title":"I See You","release_date":"2019-01-01","runtime":78,"overview":"Український опис подій.","alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}}`
+					if dominance {
+						body = strings.TrimSuffix(body, "}") + `,"vote_count":5}`
+					}
 				case path == fmt.Sprintf("/3/movie/%d/credits", item.id):
 					body = fmt.Sprintf(`{"id":%d,"cast":[]}`, item.id)
+				case iSeeYou && path == "/3/movie/583584/credits":
+					body = `{"id":583584,"cast":[]}`
 				default:
 					t.Errorf("unexpected fixture route %s", path)
 					return nil, tmdb.ErrNotFound
@@ -167,17 +209,26 @@ func TestStage673QualityRecovery(t *testing.T) {
 			}
 			for line := range strings.SplitSeq(string(trace), "\n") {
 				var event struct {
-					Msg    string
-					Reason string `json:"reason_code"`
+					Msg, Source string
+					Reason      string `json:"reason_code"`
+					Statistical bool   `json:"statistical_tiebreaker"`
 				}
 				if json.Unmarshal([]byte(line), &event) != nil {
 					continue
 				}
 				switch event.Msg {
 				case "recognition_recovery_completed":
-					o.RecoveryResult = event.Reason
+					if event.Source == "ai_hypothesis" {
+						o.PostAIRecovery = event.Reason == "accepted" || (o.Identity != "" && o.Review)
+					} else {
+						o.RecoveryResult = event.Reason
+					}
 				case "ai_verification_result":
 					o.VerificationReason = event.Reason
+				case "recognition_policy_unresolved":
+					o.PolicyResult = event.Reason
+				case "recognition_candidate_selected":
+					o.Statistical = event.Statistical
 				}
 			}
 			outcomes = append(outcomes, o)

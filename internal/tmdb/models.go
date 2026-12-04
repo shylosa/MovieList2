@@ -90,6 +90,7 @@ type TMDBCandidate struct {
 	MediaType     MediaType `json:"media_type"`
 	Popularity    float64   `json:"popularity"`
 	Exact         bool      `json:"-"`
+	votes         voteCount
 }
 
 // Scoring — ваги для ранжування результатів пошуку

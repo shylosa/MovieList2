@@ -39,6 +39,8 @@ func TestManualReverseSpellings(t *testing.T) {
 		{"Ubiystvennyiy podkast", "Убийственный подкаст"},
 		{"Chelovek s meshkom", "Человек с мешком"},
 		{"Iz Tmy", "Из Тмы"},
+		{"Iz Tmy", "Из Тьмы"},
+		{"Dom kontsa vremyon", "Дом конца времён"},
 		{"Konec tura", "Конец тура"},
 		{"Vorovka knig", "Воровка книг"},
 		{"Vremya Ubivat", "Время Убиват"},

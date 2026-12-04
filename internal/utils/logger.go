@@ -226,7 +226,7 @@ func LoggerWithTrace(ctx context.Context) *slog.Logger {
 		traceID = "unknown"
 	}
 	scope, _ := ctx.Value(logScopeKey{}).(logScope)
-	return slog.Default().With(slog.String("trace_id", traceID)).With(scope.attrs...)
+	return slog.New(slog.Default().With(slog.String("trace_id", traceID)).Handler().WithAttrs(scope.attrs))
 }
 
 // periodicSync викликає file.Sync() кожні interval секунд.

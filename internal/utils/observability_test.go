@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestObservabilityBuildMetadata(t *testing.T) {
@@ -92,5 +93,30 @@ func TestObservabilityJSONRedactsPrivateValues(t *testing.T) {
 	logger.Info("cancelled", "error", context.Canceled)
 	if !strings.Contains(output.String(), `"error":"cancelled"`) {
 		t.Fatal("lost cancellation category")
+	}
+}
+
+func TestObservabilityNestedOperationWritesUniqueScopeFields(t *testing.T) {
+	var output bytes.Buffer
+	var counts RequestCounts
+	savedLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(savedLogger) })
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{ReplaceAttr: safeLogAttr})))
+	parent := WithOperation(LogScope(t.Context(), &counts, "file_key", "parent"), "parent_operation")
+	child := WithOperation(parent, "child_operation", "file_key", "child")
+	LogRequest(child, "tmdb", "search", time.Now(), 200, nil,
+		"forms", []string{"ordinary title", DiagnosticText("C:/Private/title")})
+	for _, key := range []string{"operation", "operation_id", "file_key"} {
+		if strings.Count(output.String(), `"`+key+`":`) != 1 {
+			t.Fatalf("duplicate or missing %s in %s", key, output.String())
+		}
+	}
+	var event map[string]any
+	if err := json.Unmarshal(output.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["operation"] != "child_operation" || event["file_key"] != "child" ||
+		strings.Contains(output.String(), "Private") || counts.Snapshot()["tmdb.search"] != 1 {
+		t.Fatalf("unexpected scope or redaction: %v", event)
 	}
 }

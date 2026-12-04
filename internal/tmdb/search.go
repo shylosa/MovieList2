@@ -208,6 +208,7 @@ func manualCandidate(kind MediaType, result tmdbSearchResult, queries map[string
 		TMDBID: result.ID, Title: coalesce(titles[0], titles[1]), OriginalTitle: titles[1],
 		Year: mustAtoi(extractYearFromDate(date)), MediaType: kind, Popularity: result.Popularity,
 		Exact: queries[normalizeForCompare(titles[0])] || queries[normalizeForCompare(titles[1])],
+		votes: result.VoteCount,
 	}, ""
 }
 
@@ -246,6 +247,23 @@ func (c *Client) SearchManualNextPage(ctx context.Context, manual *ManualSearch,
 }
 
 func RankManualCandidates(out []TMDBCandidate, year int) []TMDBCandidate {
+	type rank struct {
+		exact    bool
+		distance int
+	}
+	group := func(candidate TMDBCandidate) rank {
+		distance := 0
+		if year > 0 {
+			distance = abs(candidate.Year - year)
+		}
+		return rank{candidate.Exact, distance}
+	}
+	unknown := make(map[rank]bool)
+	for _, candidate := range out {
+		if candidate.votes.state != "known" {
+			unknown[group(candidate)] = true
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.Exact != b.Exact {
@@ -254,6 +272,9 @@ func RankManualCandidates(out []TMDBCandidate, year int) []TMDBCandidate {
 		ady, bdy := abs(a.Year-year), abs(b.Year-year)
 		if year > 0 && ady != bdy {
 			return ady < bdy
+		}
+		if !unknown[group(a)] && a.votes.n != b.votes.n {
+			return a.votes.n > b.votes.n
 		}
 		if a.Popularity != b.Popularity {
 			return a.Popularity > b.Popularity
@@ -287,16 +308,17 @@ func RankManualCandidates(out []TMDBCandidate, year int) []TMDBCandidate {
 
 // tmdbSearchResult — один результат типізованого пошуку.
 type tmdbSearchResult struct {
-	ID               int     `json:"id"`
-	MediaType        string  `json:"media_type"`
-	Title            string  `json:"title"` // для movie
-	Name             string  `json:"name"`  // для tv
-	OriginalTitle    string  `json:"original_title"`
-	OriginalName     string  `json:"original_name"`
-	ReleaseDate      string  `json:"release_date"`   // для movie
-	FirstAirDate     string  `json:"first_air_date"` // для tv
-	Popularity       float64 `json:"popularity"`
-	OriginalLanguage string  `json:"original_language"`
+	ID               int       `json:"id"`
+	MediaType        string    `json:"media_type"`
+	Title            string    `json:"title"` // для movie
+	Name             string    `json:"name"`  // для tv
+	OriginalTitle    string    `json:"original_title"`
+	OriginalName     string    `json:"original_name"`
+	ReleaseDate      string    `json:"release_date"`   // для movie
+	FirstAirDate     string    `json:"first_air_date"` // для tv
+	Popularity       float64   `json:"popularity"`
+	OriginalLanguage string    `json:"original_language"`
+	VoteCount        voteCount `json:"vote_count"`
 }
 
 // tmdbSearchResponse is shared by typed /search/movie and /search/tv responses.

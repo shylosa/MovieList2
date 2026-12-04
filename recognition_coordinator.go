@@ -589,6 +589,7 @@ func verifyRecognitionAction(ctx context.Context, lookup *tmdb.FileRecognition, 
 		"candidate", action.Candidate, "search_title", utils.DiagnosticText(action.SearchTitle),
 		"media_type_hint", action.MediaType, "whitelist_validated", action.Action == "select")
 	if action.Action == "reject_all" || action.Action == "abstain" {
+		logger.Debug("recognition_recovery_skipped", "source", "ai_hypothesis", "reason_code", action.Action)
 		logger.Info("ai_verification_result", "action", action.Action, "outcome", "unresolved", "reason_code", action.Action)
 		return movie, storage.ReviewCandidate{}, action.Action, nil
 	}

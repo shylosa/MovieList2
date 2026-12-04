@@ -77,25 +77,27 @@ type observedTitle struct {
 func (p recognitionCandidate) verified() bool { return p.movie != nil || p.tv != nil }
 
 type fileRecognition struct {
-	client     *Client
-	ctx        context.Context
-	parsed     ParsedFile
-	filename   string
-	kind       MediaType
-	targetYear int
-	queries    []titleQuery
-	searched   map[searchKey][]*recognitionCandidate
-	ukSearches []searchKey
-	candidates map[recognitionID]*recognitionCandidate
-	order      []*recognitionCandidate
-	slots      int
-	dualTitle  bool
-	yearRole   string
+	client              *Client
+	ctx                 context.Context
+	parsed              ParsedFile
+	filename            string
+	kind                MediaType
+	targetYear          int
+	queries             []titleQuery
+	searched            map[searchKey][]*recognitionCandidate
+	ukSearches          []searchKey
+	candidates          map[recognitionID]*recognitionCandidate
+	order               []*recognitionCandidate
+	slots               int
+	dualTitle           bool
+	yearRole            string
+	preRecoveryObserved bool
 }
 
 type recognitionDecision struct {
 	winner             *recognitionCandidate
 	review, unresolved string
+	statistical        bool
 }
 
 // RecognizeFromParsed distinguishes a terminal unresolved result from a clean
@@ -156,6 +158,7 @@ func (c *Client) NewFileRecognition(ctx context.Context, parsed ParsedFile, file
 func (r *fileRecognition) Lookup() (*MovieInfo, string, error) {
 	ctx, parsed := r.ctx, r.parsed
 	if err := ctx.Err(); err != nil {
+		logRecoverySkipped(ctx, "filename", "cancelled")
 		return nil, "", err
 	}
 	utils.LoggerWithTrace(ctx).Info("filename_parsed", "filename", filepath.Base(r.filename), "clean_title", parsed.CleanTitle,
@@ -178,6 +181,26 @@ func (r *fileRecognition) Lookup() (*MovieInfo, string, error) {
 	utils.LoggerWithTrace(ctx).Info("recognition_media_type", "media_type", r.kind, "type_reliability", reliability, "reason_code", reason,
 		"marker", utils.DiagnosticText(reSeason.FindString(parsed.OriginalName)), "folder_title", utils.DiagnosticText(parsed.ParentDir))
 	decision, err := r.recognize()
+	if !r.preRecoveryObserved {
+		skip := decision.unresolved
+		switch {
+		case ctx.Err() != nil:
+			skip = "cancelled"
+		case err != nil:
+			skip = "primary_error"
+		case parsed.IMDBID != "" || parsed.TMDBID > 0:
+			skip = "explicit_identity"
+		case decision.winner != nil && decision.review == "":
+			skip = "primary_accepted"
+		case r.dualTitle:
+			skip = "bilingual_title_route"
+		case skip == "":
+			skip = "no_basename_route"
+		default:
+			skip = "primary_" + skip
+		}
+		logRecoverySkipped(ctx, "filename", skip)
+	}
 	if canceled := searchCancellation(ctx, err); canceled != nil {
 		return nil, "", canceled
 	}

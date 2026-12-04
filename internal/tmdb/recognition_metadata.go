@@ -10,6 +10,23 @@ import (
 
 type titleSectionState string
 
+type voteCount struct {
+	n     int
+	state string
+}
+
+func (v *voteCount) UnmarshalJSON(data []byte) error {
+	*v = voteCount{state: "invalid"}
+	if bytes.Equal(data, []byte("null")) {
+		v.state = "null"
+	} else if json.Unmarshal(data, &v.n) == nil && v.n >= 0 {
+		v.state = "known"
+	} else {
+		v.n = 0
+	}
+	return nil
+}
+
 const (
 	titleSectionMissing titleSectionState = "missing"
 	titleSectionNull    titleSectionState = "null"

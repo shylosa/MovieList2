@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +26,7 @@ func WithAPIRequestID(ctx context.Context, id string) context.Context {
 }
 
 type logScope struct {
-	attrs   []any
+	attrs   []slog.Attr
 	metrics []*RequestCounts
 }
 
@@ -41,7 +42,28 @@ func FileKey(filename string) string {
 func LogScope(ctx context.Context, counts *RequestCounts, attrs ...any) context.Context {
 	ctx = EnsureTrace(ctx)
 	parent, _ := ctx.Value(logScopeKey{}).(logScope)
-	scope := logScope{attrs: append(append([]any(nil), parent.attrs...), attrs...), metrics: parent.metrics}
+	scope := logScope{attrs: slices.Clone(parent.attrs), metrics: parent.metrics}
+	for len(attrs) != 0 {
+		var attr slog.Attr
+		switch value := attrs[0].(type) {
+		case slog.Attr:
+			attr = value
+		case string:
+			if len(attrs) > 1 {
+				attr = slog.Any(value, attrs[1])
+				attrs = attrs[1:]
+			}
+		}
+		if attr.Key == "" {
+			attr = slog.Any("!BADKEY", attrs[0])
+		}
+		attrs = attrs[1:]
+		if i := slices.IndexFunc(scope.attrs, func(prior slog.Attr) bool { return prior.Key == attr.Key }); i >= 0 {
+			scope.attrs[i] = attr
+		} else {
+			scope.attrs = append(scope.attrs, attr)
+		}
+	}
 	if counts != nil {
 		scope.metrics = append(append([]*RequestCounts(nil), scope.metrics...), counts)
 	}

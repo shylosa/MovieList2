@@ -102,7 +102,7 @@ type tmdbMovieDetails struct {
 	PosterPath  string          `json:"poster_path"`
 	Genres      []tmdbNamedItem `json:"genres"`
 	VoteAverage float64         `json:"vote_average"`
-	VoteCount   int             `json:"vote_count"`
+	VoteCount   voteCount       `json:"vote_count"`
 	Runtime     int             `json:"runtime"`
 	Credits     tmdbCredits     `json:"credits"`
 }
@@ -116,7 +116,7 @@ type tmdbTVDetails struct {
 	PosterPath     string          `json:"poster_path"`
 	Genres         []tmdbNamedItem `json:"genres"`
 	VoteAverage    float64         `json:"vote_average"`
-	VoteCount      int             `json:"vote_count"`
+	VoteCount      voteCount       `json:"vote_count"`
 	EpisodeRuntime []int           `json:"episode_run_time"`
 	Credits        tmdbCredits     `json:"credits"`
 }
@@ -213,7 +213,7 @@ func (c *Client) catalogMovieDetails(ctx context.Context, id int, originalFilena
 				Cast:            joinCast(d.Credits.Cast),
 				MediaType:       MediaTypeMovie,
 				VoteAverage:     d.VoteAverage,
-				VoteCount:       d.VoteCount,
+				VoteCount:       d.VoteCount.n,
 				Runtime:         d.Runtime,
 				countryPriority: d.countryPolicy(extractYearFromDate(d.ReleaseDate)),
 			}
@@ -326,7 +326,7 @@ func (c *Client) catalogTVDetails(ctx context.Context, id int, originalFilename 
 				Cast:            joinCast(d.Credits.Cast),
 				MediaType:       MediaTypeTV,
 				VoteAverage:     d.VoteAverage,
-				VoteCount:       d.VoteCount,
+				VoteCount:       d.VoteCount.n,
 				countryPriority: d.countryPolicy(extractYearFromDate(d.FirstAirDate)),
 			}
 			if len(d.EpisodeRuntime) > 0 {
@@ -487,7 +487,7 @@ func (c *Client) GetCandidateDetails(ctx context.Context, mediaType MediaType, i
 		}
 		result.TMDBID = d.ID
 		result.Title, result.OriginalTitle, result.ReleaseDate, result.Runtime = detailsTitle(d.Title), detailsTitle(d.OriginalTitle), d.ReleaseDate, d.Runtime
-		result.Genres, result.Overview, result.VoteAverage, result.VoteCount = joinGenres(d.Genres), d.Overview, d.VoteAverage, d.VoteCount
+		result.Genres, result.Overview, result.VoteAverage, result.VoteCount = joinGenres(d.Genres), d.Overview, d.VoteAverage, d.VoteCount.n
 		if d.PosterPath != "" {
 			result.PosterURL = imageBaseURL + d.PosterPath
 		}
@@ -502,7 +502,7 @@ func (c *Client) GetCandidateDetails(ctx context.Context, mediaType MediaType, i
 		if len(d.EpisodeRuntime) > 0 {
 			result.Runtime = d.EpisodeRuntime[0]
 		}
-		result.Genres, result.Overview, result.VoteAverage, result.VoteCount = joinGenres(d.Genres), d.Overview, d.VoteAverage, d.VoteCount
+		result.Genres, result.Overview, result.VoteAverage, result.VoteCount = joinGenres(d.Genres), d.Overview, d.VoteAverage, d.VoteCount.n
 		if d.PosterPath != "" {
 			result.PosterURL = imageBaseURL + d.PosterPath
 		}

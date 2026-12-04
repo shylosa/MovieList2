@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 BASELINE = "739e2a98c2b8a8c00be0cbe743558fb158de2707"
 STAGE672_BASELINE = "977fe0ebe2cd23678f8a95b9b1ebff9f585f4782"
 STAGE673_BASELINE = "726935791bd890483243401a50bd88c26128cca8"
+STAGE674_BASELINE = "5646e717b52278310f74427f21419f6ea07ea90a"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 
@@ -50,6 +51,7 @@ def main():
     mode.add_argument("--recovery", action="store_true", help="Compare recovery with the Stage 6/7 control")
     mode.add_argument("--stabilization", action="store_true", help="Compare Stage 6/7.2 with 977fe0e")
     mode.add_argument("--quality", action="store_true", help="Compare Stage 6/7.3 with 7269357")
+    mode.add_argument("--finalization", action="store_true", help="Compare Stage 6/7.4 with 5646e71")
     parser.add_argument("--controlled-only", action="store_true", help="Repeat only the AI and manual fixtures")
     parser.add_argument("--recorded-log", type=Path, help="Reconstruct supported AI response shapes from the latest completed scan")
     args = parser.parse_args()
@@ -58,6 +60,9 @@ def main():
         revision = STAGE672_BASELINE
     if args.quality:
         revision = STAGE673_BASELINE
+    if args.finalization:
+        revision = STAGE674_BASELINE
+    quality = args.quality or args.finalization
     source = HERE / "recognition-performance-recovery" / "replay.py"
     spec = importlib.util.spec_from_file_location("stage261", source)
     stage261 = importlib.util.module_from_spec(spec)
@@ -70,7 +75,7 @@ def main():
     env = os.environ | {"GOFLAGS": "", "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local", "GOWORK": "off"}
     env.setdefault("GOCACHE", str(work / "go-cache"))
     all_results = {"baseline_revision": revision}
-    if args.stabilization or args.quality:
+    if args.stabilization or quality:
         tape = HERE / "stage672_ai_shapes.json"
         if args.recorded_log:
             tape = work / tape.name
@@ -104,7 +109,7 @@ def main():
                   "changes": [{"file": a["Path"], "oracle": a["Oracle"],
                                "A": {key: a[key] for key in fields}, "B": {key: b[key] for key in fields}}
                               for a, b in pairs if any(a[key] != b[key] for key in fields)]}
-        if args.quality and dataset == "composite":
+        if quality and dataset == "composite":
             result["unpaired"] = [
                 {"file": a["Path"].replace("\\", "/").rsplit("/", 1)[-1], "oracle": a["Oracle"],
                  "missing_A": a["Missing"], "missing_B": b["Missing"]}
@@ -120,21 +125,22 @@ def main():
             str(source / "stage67_recorder_test.go"): str(HERE / "stage67_ai_recorder.go.txt"),
         }})
         env["MOVIELIST_STAGE67_RESULT"] = str(output)
-        env["MOVIELIST_STAGE671_FIXTURES"] = "1" if args.recovery or args.stabilization or args.quality else ""
-        env["MOVIELIST_STAGE671_TRACE_DIR"] = str(work / f"{label}-traces") if args.recovery or args.stabilization or args.quality else ""
+        env["MOVIELIST_STAGE671_FIXTURES"] = "1" if args.recovery or args.stabilization or quality else ""
+        env["MOVIELIST_STAGE671_TRACE_DIR"] = str(work / f"{label}-traces") if args.recovery or args.stabilization or quality else ""
         env["MOVIELIST_STAGE672_AI_RESULT"] = str(work / f"{label}-recorded-ai.json")
         subprocess.run(["go", "test", "-overlay", str(overlay), ".", "-run", "^TestStage67ReplayRecognition$", "-count=1"],
                        cwd=source, env=env, check=True)
         all_results["controlled_ai_and_manual"][label] = replay.read(output)
-        if args.stabilization or args.quality:
+        if args.stabilization or quality:
             subprocess.run(["go", "test", "-overlay", str(overlay), ".", "-run", "^TestStage672RecordedAIShapes$", "-count=1"],
                            cwd=source, env=env, check=True)
             all_results["recorded_ai_contract"][label] = replay.read(Path(env["MOVIELIST_STAGE672_AI_RESULT"]))
-    if args.recovery or args.stabilization or args.quality:
+    if args.recovery or args.stabilization or quality:
         rows = all_results["controlled_ai_and_manual"]
         all_results["controlled_metrics"] = {label: recovery_metrics(items) for label, items in rows.items()}
-    if args.quality:
+    if quality:
         all_results["quality_synthetic"] = {}
+        env["MOVIELIST_STAGE674_FIXTURES"] = "1" if args.finalization else ""
         for label, source in (("A", baseline), ("B", REPO)):
             output = work / f"{label}-quality.json"
             env["MOVIELIST_STAGE673_RESULT"] = str(output)
@@ -145,8 +151,42 @@ def main():
             all_results["quality_synthetic"][label] = replay.read(output)
         if args.recorded_log:
             all_results["observed_manual_recovery"] = observed_manual_recovery(args.recorded_log)
+    if args.finalization:
+        all_results["finalization_metrics"] = {
+            label: finalization_metrics(rows) for label, rows in all_results["quality_synthetic"].items()
+        }
     replay.write(work / "comparison.json", all_results)
     print(json.dumps(all_results, indent=2, ensure_ascii=True))
+
+
+def finalization_metrics(rows):
+    from collections import Counter
+
+    totals = Counter({name: 0 for name in (
+        "correct_auto", "correct_review", "wrong_auto", "wrong_review", "unresolved", "blocked",
+        "correct_b1", "wrong_b1", "manual_actions", "pre_ai_recovery", "post_ai_recovery",
+        "vote_tiebreaker", "correct_vote_tiebreaker", "ai_inference", "tmdb_get", "search_get", "details_get", "elapsed_ms",
+    )})
+    for row in rows:
+        correct = row["Identity"] == row["Oracle"]
+        blocked = row.get("PolicyResult") == "production_country_ru"
+        if row["Identity"]:
+            totals[("correct" if correct else "wrong") + ("_review" if row["Review"] else "_auto")] += 1
+        elif blocked:
+            totals["blocked"] += 1
+        else:
+            totals["unresolved"] += 1
+        if row["B1"]:
+            totals["correct_b1" if row["B1"] == row["Oracle"] else "wrong_b1"] += 1
+        totals["manual_actions"] += not blocked and (not correct or row["Review"])
+        totals["pre_ai_recovery"] += correct and not row["AI"] and row["RecoveryResult"] == "accepted"
+        totals["post_ai_recovery"] += correct and row.get("PostAIRecovery", False)
+        totals["vote_tiebreaker"] += row.get("Statistical", False)
+        totals["correct_vote_tiebreaker"] += correct and row.get("Statistical", False)
+        for key, field in (("ai_inference", "AI"), ("tmdb_get", "GET"), ("search_get", "Search"),
+                           ("details_get", "Details"), ("elapsed_ms", "ElapsedMS")):
+            totals[key] += row[field]
+    return dict(totals)
 
 
 def recorded_shapes(path):

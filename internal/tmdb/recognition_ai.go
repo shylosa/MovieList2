@@ -158,6 +158,7 @@ func hintFor(p *recognitionCandidate) TMDBCandidate {
 // rows retrieved using the AI title can discover IDs but cannot prove the file.
 func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title string, year int) (*MovieInfo, TMDBCandidate, string, error) {
 	if err := ctx.Err(); err != nil {
+		logRecoverySkipped(ctx, "ai_hypothesis", "cancelled")
 		return nil, TMDBCandidate{}, "verification_cancelled", err
 	}
 	r.ctx = ctx
@@ -180,9 +181,10 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	}
 	attempted := make(map[recognitionID]bool)
 	if selection != "" {
+		logRecoverySkipped(ctx, "ai_hypothesis", "ai_select")
 		for _, candidate := range r.order {
 			if candidate.key.String() == selection {
-				return r.verifyProposals(ctx, []*recognitionCandidate{candidate}, attempted, selection, title, year)
+				return r.verifyProposals(ctx, []*recognitionCandidate{candidate}, attempted, selection, title, year, nil)
 			}
 		}
 		return nil, TMDBCandidate{}, "candidate_not_found", nil
@@ -198,6 +200,9 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	}
 	var hint TMDBCandidate
 	reason := "tmdb_no_match"
+	ordinaryKeys := make(map[searchKey]bool)
+	recoveryBlocked := ""
+	metadataFailed := false
 	for _, kind := range kinds {
 		if kind != r.kind {
 			logger.Info("ai_tmdb_typed_fallback", "media_type", kind, "reason_code", "primary_no_plausible_candidate")
@@ -206,8 +211,10 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 		hadCandidates := false
 		var unresolvedPage []*recognitionCandidate
 		for _, key := range keys {
+			ordinaryKeys[key.index()] = true
 			page, err := r.searchHypothesis(key, yearSource)
 			if err != nil {
+				logRecoverySkipped(ctx, "ai_hypothesis", aiRecoveryFailure(ctx))
 				return nil, TMDBCandidate{}, "ai_search_failed", err
 			}
 			for _, p := range r.order {
@@ -221,14 +228,19 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 			switch {
 			case overflow:
 				result = "ambiguous_tmdb_hypothesis"
+				recoveryBlocked = result
 				// Keep competitors from the filtered page when the fallback
 				// ranks an overlapping or narrower page.
 				unresolvedPage = page
 			case len(proposed) > 0:
-				info, candidateHint, result, err = r.verifyProposals(ctx, proposed, attempted, "", title, year)
+				info, candidateHint, result, err = r.verifyProposals(ctx, proposed, attempted, "", title, year, &metadataFailed)
 				if err != nil {
+					logRecoverySkipped(ctx, "ai_hypothesis", aiRecoveryFailure(ctx))
 					return info, candidateHint, result, err
 				}
+			}
+			if result == "candidate_not_found" || result == "multiple_verified_hypotheses" {
+				recoveryBlocked = result
 			}
 			if key.year > 0 {
 				fallback := "search_without_year"
@@ -239,6 +251,7 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 					"reason_code", fallback, "verification_result", result)
 			}
 			if info != nil || result == AutomaticCountryRejection {
+				logRecoverySkipped(ctx, "ai_hypothesis", cmp.Or(result, "ai_propose_accepted"))
 				return info, candidateHint, result, nil
 			}
 			if result != "tmdb_no_match" && result != "verification_budget_exhausted" || reason == "tmdb_no_match" {
@@ -246,6 +259,7 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 			}
 			if candidateHint.TMDBID > 0 {
 				if hint.TMDBID > 0 && (hint.TMDBID != candidateHint.TMDBID || hint.MediaType != candidateHint.MediaType) {
+					logRecoverySkipped(ctx, "ai_hypothesis", "multiple_verified_hypotheses")
 					return nil, TMDBCandidate{}, "multiple_verified_hypotheses", nil
 				}
 				hint = candidateHint
@@ -258,10 +272,20 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	if reason != "filename_title_unverified" {
 		hint = TMDBCandidate{}
 	}
-	return nil, hint, reason, nil
+	if len(attempted) >= recognitionCandidateLimit {
+		recoveryBlocked = "details_budget_exhausted"
+	}
+	if metadataFailed {
+		recoveryBlocked = "title_metadata_failed"
+	}
+	if recoveryBlocked != "" {
+		logRecoverySkipped(ctx, "ai_hypothesis", recoveryBlocked)
+		return nil, hint, reason, nil
+	}
+	return r.recoverHypothesis(title, year, attempted, ordinaryKeys, priorSearch, hint, reason)
 }
 
-func (r *fileRecognition) verifyProposals(ctx context.Context, proposed []*recognitionCandidate, attempted map[recognitionID]bool, selection, title string, year int) (*MovieInfo, TMDBCandidate, string, error) {
+func (r *fileRecognition) verifyProposals(ctx context.Context, proposed []*recognitionCandidate, attempted map[recognitionID]bool, selection, title string, year int, metadataFailed *bool) (*MovieInfo, TMDBCandidate, string, error) {
 	logger := utils.LoggerWithTrace(ctx)
 	allowed := make(map[recognitionID]bool)
 	lastRejection := ""
@@ -307,6 +331,9 @@ func (r *fileRecognition) verifyProposals(ctx context.Context, proposed []*recog
 					if ctx.Err() != nil {
 						return nil, TMDBCandidate{}, "title_metadata_failed", ctx.Err()
 					}
+					if metadataFailed != nil {
+						*metadataFailed = true
+					}
 					utils.LoggerWithTrace(p.ctx).Debug("ai_title_metadata_unavailable", "reason_code", "title_metadata_failed")
 				}
 			}
@@ -339,6 +366,13 @@ func (r *fileRecognition) verifyProposals(ctx context.Context, proposed []*recog
 		}
 	}
 	decision := r.choose()
+	if p := decision.winner; decision.statistical && selection != "" && p.key.String() != selection {
+		logger.Debug("ai_verification_competitor", "candidate", selection, "competitor", p.key.String(),
+			"reason_code", "vote_count_disagrees_with_ai_select")
+		p.ctx = utils.LogScope(ctx, nil, "details_identity", p.key.String())
+		info, err := r.catalog(decision)
+		return info, TMDBCandidate{}, "", err
+	}
 	if p := decision.winner; p != nil && allowed[p.key] &&
 		(p.proof.class >= titleTransliterated || r.strongIndependentMovieProof(p)) && decision.review != "ambiguous_exact" {
 		info, err := r.catalog(decision)

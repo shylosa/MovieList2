@@ -32,8 +32,9 @@ func parseReviewCandidate(raw sql.NullString) ReviewCandidate {
 }
 
 func (c ReviewCandidate) Log(ctx context.Context, filename, action string) {
+	ctx = utils.LogScope(ctx, nil, "file_key", utils.FileKey(filename))
 	utils.LoggerWithTrace(ctx).Info("review_candidate_"+action,
-		"file_key", utils.FileKey(filename), "tmdb_id", c.TMDBID, "media_type", c.MediaType)
+		"tmdb_id", c.TMDBID, "media_type", c.MediaType)
 }
 
 type reviewCandidateEvent struct {

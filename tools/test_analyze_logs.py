@@ -54,6 +54,34 @@ def legacy_scan(scan="legacy", snapshots=(), **summary):
 
 
 class AnalyzeLogsTest(unittest.TestCase):
+    def test_finalization_vote_states_and_logical_ai_search_are_reported(self):
+        events = schema2()
+        unit = events[-2]
+        scope = {k: unit[k] for k in ("scan_id", "session_id", "log_schema_version", "recognition_id", "file_key")}
+        votes = [{"identity": "movie:42", "vote_count": 1000, "vote_count_state": "known"},
+                 {"identity": "movie:43", "vote_count": 0, "vote_count_state": "known"},
+                 {"identity": "movie:44", "vote_count": None, "vote_count_state": "null"}]
+        events[-2:-2] = [
+            {"msg": "ai_tmdb_search", **scope},
+            {"msg": "recognition_recovery_search", **scope, "source": "ai_hypothesis", "search_reused": True},
+            {"msg": "recognition_recovery_search", **scope, "source": "ai_hypothesis", "search_reused": False,
+             "reason_code": "search_budget_exhausted"},
+            {"msg": "recognition_statistical_tiebreaker", **scope, "reason_code": "unknown_vote_count",
+             "criterion": "vote_count", "candidates": votes},
+        ]
+        events[-2]["requests"]["tmdb.ai_search"] = 1
+        events[-1]["requests_and_outcomes"]["tmdb.ai_search"] = 1
+        report = analyze(self.write(events), selected_file=scope["file_key"])[0]
+        scan = report["scan"]
+        self.assertNotIn("unit_request_count_mismatch", scan["anomalies"])
+        self.assertNotIn("unit_ai_search_count_mismatch", scan["anomalies"])
+        self.assertEqual(scan["recognition_recovery"]["recognition_recovery_search"],
+                         {"ai_hypothesis.reused": 1, "ai_hypothesis.search_budget_exhausted": 1})
+        self.assertEqual(scan["recognition_recovery"]["recognition_statistical_tiebreaker"], {"unknown_vote_count": 1})
+        timeline = report["file"]["timeline"]
+        self.assertEqual(next(row["candidates"] for row in timeline
+                              if row["msg"] == "recognition_statistical_tiebreaker"), votes)
+
     def test_stabilization_decisions_and_normalization(self):
         events = schema2()
         scope = {k: events[6][k] for k in ("scan_id", "session_id", "log_schema_version")}

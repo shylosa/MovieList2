@@ -422,6 +422,9 @@ func (r *fileRecognition) choose() recognitionDecision {
 				"tmdb_id", other.key.id, "media_type", other.key.kind, "used", r.slots, "search_year", other.searchYear,
 				"winner_tmdb_id", best.key.id)
 			if reason == "unverified_competitor" {
+				if len(finalists) > 1 {
+					r.logVoteDecision(finalists, recognitionDecision{}, other, "unverified_competitor")
+				}
 				return recognitionDecision{}
 			}
 		}
@@ -463,11 +466,15 @@ func (r *fileRecognition) choose() recognitionDecision {
 		var ok bool
 		best, ok = r.newest(finalists)
 		if !ok {
+			if dominant := r.voteTiebreaker(finalists, reviewCompetitor); dominant != nil {
+				return recognitionDecision{winner: dominant, statistical: true}
+			}
 			for _, other := range finalists[1:] {
 				r.logCompetitor(finalists[0], other, "equivalent_exact_competitor")
 			}
 			return recognitionDecision{}
 		}
+		r.logVoteDecision(finalists, recognitionDecision{winner: best, review: "ambiguous_exact"}, nil, "existing_newest_rule")
 	}
 	review := recognitionReview(best, r.targetYear, ambiguous)
 	if review == "" && reviewCompetitor {
@@ -608,6 +615,6 @@ func (r *fileRecognition) catalog(decision recognitionDecision) (*MovieInfo, err
 	info.VerificationScore = p.proof.score
 	utils.LoggerWithTrace(p.ctx).Info("recognition_candidate_selected", "tmdb_id", p.key.id, "media_type", p.key.kind,
 		"title_evidence", p.proof.source, "title_class", titleClasses[p.proof.class], "title_match", p.proof.match, "needs_review", info.NeedsReview,
-		"reason_code", decision.review)
+		"reason_code", decision.review, "statistical_tiebreaker", decision.statistical)
 	return info, nil
 }

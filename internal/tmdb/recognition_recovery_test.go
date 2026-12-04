@@ -10,6 +10,120 @@ import (
 	"testing"
 )
 
+func TestFinalizationFilenameRecoveryWithoutRawYear(t *testing.T) {
+	for _, file := range []string{"Konec.tura.2O15.mkv", "Konec.tura.mkv", "Iz.Tmy.2O16.D.mkv"} {
+		t.Run(file, func(t *testing.T) {
+			query, year := "Конец тура", 2015
+			if strings.HasPrefix(file, "Iz") {
+				query, year = "Из Тьмы", 2016
+			}
+			var localized int
+			c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/3/search/movie":
+					if strings.EqualFold(req.URL.Query().Get("query"), query) {
+						localized++
+						return r2Response(200, fmt.Sprintf(`{"results":[{"id":42,"title":%q,"release_date":"%d-01-01"}]}`, query, year))
+					}
+				case "/3/movie/42":
+					return r2Response(200, stage26Movie(42, "Opaque Title", year, 96, "[]",
+						fmt.Sprintf(`,"alternative_titles":{"titles":[{"title":%q}]},"translations":{"translations":[]},"credits":{"cast":[]}`, query)))
+				}
+				return r2Response(200, r2Empty)
+			})
+			parsed := ParseFilename(file)
+			info, _, err := c.RecognizeFromParsed(t.Context(), parsed, file)
+			if err != nil || localized == 0 || localized > recoverySearchLimit {
+				t.Fatalf("no bounded recovery for %+v, err=%v calls=%v", parsed, err, *calls)
+			}
+			if parsed.Year == 2015 && !parsed.YearUncertain {
+				if info == nil || info.TMDBID != 42 || info.NeedsReview || localized != 1 {
+					t.Fatalf("year and independently verified alias should settle the identity: %+v", info)
+				}
+			} else if info != nil {
+				t.Fatalf("search without reliable year must not promote this transformed evidence: %+v", info)
+			}
+		})
+	}
+}
+
+func TestFinalizationPostAIRecoveryEvidenceAndReuse(t *testing.T) {
+	const form = "Дом конца времён"
+	for _, mode := range []string{"verified", "reused_details", "ai_title_only", "search_error", "cancelled", "shared_details_budget"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			counts := map[searchKey]int{}
+			c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+				q := req.URL.Query()
+				if strings.HasPrefix(req.URL.Path, "/3/search/") {
+					key := searchKey{MediaType(strings.TrimPrefix(req.URL.Path, "/3/search/")), q.Get("query"), q.Get("language"), mustAtoi(q.Get("year"))}
+					counts[key]++
+					switch {
+					case key.query == "Dom kontsa vremyon" && mode == "search_error":
+						return r2Response(404, `{}`)
+					case key.query == "Dom kontsa vremyon" && mode == "cancelled":
+						cancel()
+					case key.query == "Dom kontsa vremyon" && mode == "reused_details" && key.year == 2013:
+						return r2Response(200, `{"results":[{"id":42,"title":"Dom kontsa vremyon","release_date":"2013-01-01"}]}`)
+					case key.query == "Dom kontsa vremyon" && mode == "shared_details_budget" && key.year == 2013:
+						return r2Response(200, `{"results":[{"id":40,"title":"Dom kontsa vremyon","release_date":"2013-01-01"},{"id":41,"title":"Dom kontsa vremyon","release_date":"2013-01-01"},{"id":42,"title":"Dom kontsa vremyon","release_date":"2013-01-01"}]}`)
+					case key.query == form && key.locale == "ru-RU" && key.year == 2013:
+						return r2Response(200, `{"results":[{"id":42,"title":"Дом конца времён","release_date":"2013-01-01"}]}`)
+					}
+					return r2Response(200, r2Empty)
+				}
+				id := mustAtoi(filepath.Base(req.URL.Path))
+				alias := form
+				if mode == "shared_details_budget" {
+					alias = "Dom kontsa vremyon"
+				}
+				return r2Response(200, stage26Movie(id, "Original Title", 2013, 98, "[]",
+					fmt.Sprintf(`,"alternative_titles":{"titles":[{"title":%q}]},"translations":{"translations":[]},"credits":{"cast":[]}`, alias)))
+			})
+			file := "Dom.konca.vremjon.2013.mkv"
+			if mode == "ai_title_only" || mode == "shared_details_budget" {
+				file = "Unrelated.Title.2013.mkv"
+			}
+			lookup := c.NewFileRecognition(ctx, ParseFilename(file), file)
+			if info, _, err := lookup.Lookup(); err != nil || info != nil {
+				t.Fatalf("need clean primary miss, got %+v, %v", info, err)
+			}
+			before := c.RequestMetrics()
+			info, _, _, err := lookup.VerifyHypothesis(ctx, "", "Dom kontsa vremyon", 0)
+			if (mode == "search_error" || mode == "cancelled") != (err != nil) {
+				t.Fatalf("unexpected error %v, calls=%v", err, *calls)
+			}
+			if mode == "verified" || mode == "reused_details" {
+				if info == nil || info.TMDBID != 42 || info.NeedsReview {
+					t.Fatalf("independent post-AI recovery failed: %+v, calls=%v", info, *calls)
+				}
+			} else if info != nil {
+				t.Fatalf("unexpected acceptance: %+v", info)
+			}
+			postSearch := 0
+			for key, n := range counts {
+				if n != 1 {
+					t.Fatalf("repeated typed key: %+v", key)
+				}
+				if key.query == form && key.year > 0 {
+					postSearch += n
+				}
+			}
+			newDetails := c.RequestMetrics().DetailsCalls - before.DetailsCalls
+			if postSearch > recoverySearchLimit || newDetails > recognitionCandidateLimit {
+				t.Fatalf("recovery exceeded request budgets: %v", *calls)
+			}
+			if mode == "reused_details" && newDetails != 1 {
+				t.Fatalf("post-AI repeated verified Details: %v", *calls)
+			}
+			if mode != "verified" && mode != "reused_details" && mode != "ai_title_only" && postSearch != 0 {
+				t.Fatalf("unexpected recovery after %s: %v", mode, *calls)
+			}
+		})
+	}
+}
+
 func TestQualityRecoveryIndependentTitle(t *testing.T) {
 	for _, tc := range []struct {
 		name, alias string
@@ -140,13 +254,17 @@ func TestProposeEndpointFollowsFileType(t *testing.T) {
 		explicit       MediaType
 		endpoints      []string
 		years          []string
+		locales        []string
 	}{
-		{"movie hint", "Zabiraja.Chjensa.2009.mkv", "", []string{"movie", "movie", "tv"}, []string{"2009", "", ""}},
-		{"strict TV episode", "Signal.1x03.2024.mkv", "", []string{"tv"}, []string{""}},
-		{"explicit movie", "Signal.2024.mkv", MediaTypeMovie, []string{"movie", "movie"}, []string{"2024", ""}},
+		{"movie hint", "Zabiraja.Chjensa.2009.mkv", "", []string{"movie", "movie", "tv", "movie", "movie", "movie", "movie"},
+			[]string{"2009", "", "", "2009", "", "2009", ""}, []string{"uk-UA", "uk-UA", "uk-UA", "ru-RU", "ru-RU", "en-US", "en-US"}},
+		{"strict TV episode", "Signal.1x03.2024.mkv", "", []string{"tv", "tv", "tv"},
+			[]string{"", "", ""}, []string{"uk-UA", "ru-RU", "en-US"}},
+		{"explicit movie", "Signal.2024.mkv", MediaTypeMovie, []string{"movie", "movie", "movie", "movie", "movie", "movie"},
+			[]string{"2024", "", "2024", "", "2024", ""}, []string{"uk-UA", "uk-UA", "ru-RU", "ru-RU", "en-US", "en-US"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var endpoints, years []string
+			var endpoints, years, locales []string
 			c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
 				endpoints = append(endpoints, strings.TrimPrefix(req.URL.Path, "/3/search/"))
 				query := req.URL.Query()
@@ -154,6 +272,7 @@ func TestProposeEndpointFollowsFileType(t *testing.T) {
 					t.Errorf("unexpected query %v", query)
 				}
 				years = append(years, query.Get("year"))
+				locales = append(locales, query.Get("language"))
 				return r2Response(200, `{"results":[]}`)
 			})
 			parsed := ParseFilename(tc.filename)
@@ -161,8 +280,8 @@ func TestProposeEndpointFollowsFileType(t *testing.T) {
 			lookup := c.NewFileRecognition(t.Context(), parsed, tc.filename)
 			info, hint, reason, err := lookup.VerifyHypothesis(t.Context(), "", "Відомий твір", 2020)
 			if err != nil || info != nil || hint.TMDBID != 0 || reason != "tmdb_no_match" ||
-				!slices.Equal(endpoints, tc.endpoints) || !slices.Equal(years, tc.years) {
-				t.Fatalf("result=%+v, hint=%+v, reason=%s, err=%v, endpoint=%v, years=%v", info, hint, reason, err, endpoints, years)
+				!slices.Equal(endpoints, tc.endpoints) || !slices.Equal(years, tc.years) || !slices.Equal(locales, tc.locales) {
+				t.Fatalf("result=%+v, hint=%+v, reason=%s, err=%v, endpoint=%v, years=%v, locales=%v", info, hint, reason, err, endpoints, years, locales)
 			}
 		})
 	}

@@ -41,6 +41,7 @@ FILE_EVENTS = (
     "ai_recognition_input", "ai_recognition_input_candidate", "ai_recognition_object",
     "ai_recognition_object_fields", "ai_recognition_decode_failed", "ai_recognition_slot_completed",
     "recognition_recovery_started", "recognition_recovery_search", "recognition_recovery_completed",
+    "recognition_recovery_forms", "recognition_recovery_skipped", "recognition_statistical_tiebreaker",
     "ai_tmdb_year_decision", "ai_hypothesis_ranked",
     "ai_verification_started", "ai_verification_candidate", "ai_verification_competitor", "ai_tmdb_search_results",
     "tmdb_search_page", "candidate_search_query", "candidate_search_locale", "candidate_search_row",
@@ -78,6 +79,8 @@ TIMELINE_FIELDS = (
     "schema_version", "detected_media_type", "year_source", "search_reused", "ai_year", "year_delta", "rank", "exact",
     "search_used", "search_limit", "verification_result", "unique_candidates", "compatible_candidates",
     "verification_candidates", "details_budget_remaining", "equivalent_outside_budget",
+    "search_remaining", "details_remaining", "criterion", "candidates", "minimum_votes", "minimum_ratio",
+    "dominant_candidate", "unverified_competitor", "statistical_tiebreaker",
     "file_title_class", "hypothesis_title_class", "year_class",
 )
 HASH = re.compile(r"[a-f0-9]{64}")
@@ -210,11 +213,20 @@ class RecoveryDiagnostics:
             self.counts["media_type_decisions"][f'{key(event, "media_type")}.{key(event, "type_reliability")}.{reason}'] += 1
         elif message == "ai_tmdb_propose_route":
             self.counts["propose_routes"][f'{key(event, "media_type")}.{key(event, "year_source")}'] += 1
-        elif message in ("recognition_recovery_started", "recognition_recovery_completed", "ai_tmdb_year_decision"):
+        elif message in ("recognition_recovery_started", "recognition_recovery_completed", "recognition_recovery_skipped"):
+            source = key(event, "source")
             self.counts[message][reason or "unknown"] += 1
+            if source:
+                self.counts[message + "_by_source"][f"{source}.{reason or 'unknown'}"] += 1
+        elif message in ("ai_tmdb_year_decision", "recognition_statistical_tiebreaker"):
+            self.counts[message][reason or "unknown"] += 1
+        elif message == "recognition_candidate_selected" and event.get("statistical_tiebreaker") is True:
+            self.counts["statistical_selections"]["vote_count"] += 1
         elif message == "recognition_recovery_search":
             reuse = event.get("search_reused")
             route = "reused" if reuse is True else "executed" if reuse is False else "unknown"
+            if reason in ("already_verified_in_propose", "search_budget_exhausted"):
+                route = reason
             self.counts[message][f'{key(event, "source") or "unknown"}.{route}'] += 1
         elif message == "ai_hypothesis_ranked":
             for field_name in ("unique_candidates", "compatible_candidates"):
@@ -297,6 +309,7 @@ class Scan:
     http_outcomes: Counter = field(default_factory=Counter)
     unit_http: dict = field(default_factory=lambda: defaultdict(Counter))
     unit_searches: Counter = field(default_factory=Counter)
+    unit_ai_searches: Counter = field(default_factory=Counter)
     ai: dict = field(default_factory=dict)
     batches: dict = field(default_factory=dict)
     fallback: Counter = field(default_factory=Counter)
@@ -384,6 +397,8 @@ class Scan:
                 self.recognition_v2["prompt_bytes"] += event["prompt_bytes"]
         elif message == "ai_tmdb_search":
             self.recognition_v2["tmdb_search_after_ai"] += 1
+            if unit:
+                self.unit_ai_searches[unit] += 1
         elif message == "ai_typed_details_reused":
             self.recognition_v2["typed_details_reused"] += 1
         elif message == "ai_verification_result":
@@ -472,6 +487,7 @@ class Scan:
                 http = self.unit_http[unit_id]
                 non_api = {
                     "tmdb.logical_search": (self.unit_searches[unit_id], "unit_logical_search_count_mismatch"),
+                    "tmdb.ai_search": (self.unit_ai_searches[unit_id], "unit_ai_search_count_mismatch"),
                     "recognition.started": (int(unit_id in self.started_units), "unit_lifecycle_count_mismatch"),
                 }
                 api_names = (reported_unit.keys() | http.keys()) - non_api.keys()
@@ -519,7 +535,7 @@ class Scan:
             # Localization may intentionally contain multiple fields or rows for a file.
             if start and (not number(start["input_count"]) or len(state["members"]) > start["input_count"]):
                 issues["ai_batch_membership_mismatch"] += 1
-        if self.recognition_v2["logical_batches"] and self.recognition_v2["tmdb_search_after_ai"]:
+        if self.recognition_v2["tmdb_search_after_ai"]:
             metrics["tmdb.ai_search"] = self.recognition_v2["tmdb_search_after_ai"]
         reported = self.end.get("requests_and_outcomes")
         differences = {}
