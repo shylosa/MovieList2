@@ -70,7 +70,9 @@ func TestR15ANumericTitleIdentity(t *testing.T) {
 	}{
 		{"correct", "1917.mkv", correct, 101, 101, []string{movieQuery, "/movie/101" + details, "/movie/101?language=ru-RU", "/movie/101?language=en-US"}, true},
 		{"only_namesake", "1917.mkv", collision, 101, 102, []string{movieQuery, "/movie/102" + details, "/movie/102?language=ru-RU", "/movie/102?language=en-US"}, true},
-		{"two_namesakes", "1917.mkv", correct + "," + collision, 101, 0, []string{movieQuery, "/movie/101" + combined, "/movie/102" + combined}, false},
+		// The namesake with a known Search vote_count receives its Details
+		// first; the unknown-vote candidate waits behind it.
+		{"two_namesakes", "1917.mkv", correct + "," + collision, 101, 0, []string{movieQuery, "/movie/102" + combined, "/movie/101" + combined}, false},
 		{"empty_results", "1917.mkv", "", 101, 0, []string{movieQuery, tvQuery}, false},
 		{"separate_year", "1917.2019.mkv", correct, 101, 101, []string{movieQuery + "&year=2019", "/movie/101" + details, "/movie/101?language=ru-RU", "/movie/101?language=en-US"}, false},
 		{"year_only_parent", "2019/Signal.mkv", "", 0, 0, []string{"/search/movie?language=en-US&query=Signal", "/search/tv?language=en-US&query=Signal"}, false},

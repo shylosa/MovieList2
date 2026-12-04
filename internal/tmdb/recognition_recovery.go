@@ -49,6 +49,11 @@ func (r *fileRecognition) recoverTitle(primary recognitionDecision) (decision re
 	r.preRecoveryObserved = true
 	filename := filepath.Base(r.filename)
 	base := CleanRecoveryTitle(cleanReleaseTitle(r.parsed.CleanTitle, filename))
+	// The cleaned filename title is itself evidence: a typed Details original
+	// title that matches it proves the file independently of the Search locale.
+	if normalizeForCompare(base) != "" {
+		r.addQuery(titleQuery{base, "basename"})
+	}
 	legacy, _, _ := transliterationVariantsForFile(r.parsed, r.filename)
 	widen := r.kind == MediaTypeMovie && (r.targetYear > 0 && reYear.MatchString(cleanString(filename)) ||
 		r.parsed.YearUncertain && recoveryOCRYearTail.MatchString(cleanString(r.parsed.CleanTitle)))

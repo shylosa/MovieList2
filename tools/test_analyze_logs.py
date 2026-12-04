@@ -82,6 +82,51 @@ class AnalyzeLogsTest(unittest.TestCase):
         self.assertEqual(next(row["candidates"] for row in timeline
                               if row["msg"] == "recognition_statistical_tiebreaker"), votes)
 
+    def test_prioritization_candidate_pool_and_vote_events_are_reported(self):
+        events = schema2()
+        unit = events[-2]
+        scope = {k: unit[k] for k in ("scan_id", "session_id", "log_schema_version", "recognition_id", "file_key")}
+        events[-1:-1] = [
+            {"msg": "recognition_search_candidate", **scope, "tmdb_id": 524251, "media_type": "movie",
+             "vote_count": 1761, "vote_count_state": "known", "vote_source": "search"},
+            {"msg": "recognition_search_candidate", **scope, "tmdb_id": 881118, "media_type": "movie",
+             "vote_count": None, "vote_count_state": "missing", "vote_source": "none"},
+            {"msg": "recognition_candidate_priority", **scope, "pool_size": 2, "details_limit": 3,
+             "candidates": [
+                 {"identity": "movie:524251", "vote_count": 1761, "vote_count_state": "known",
+                  "details_slot": True, "priority_reason": "vote_count_priority"},
+                 {"identity": "movie:881118", "vote_count": None, "vote_count_state": "missing",
+                  "details_slot": False, "priority_reason": "vote_count_priority"},
+             ]},
+            {"msg": "recognition_candidate_unverified", **scope, "tmdb_id": 881118, "media_type": "movie",
+             "reason_code": "unverified_competitor_dominated", "vote_count_state": "known",
+             "vote_source": "search", "winner_tmdb_id": 524251, "winner_vote_count": 1761},
+            {"msg": "recognition_statistical_tiebreaker", **scope, "reason_code": "dominant_vote_count",
+             "criterion": "vote_count",
+             "candidates": [{"identity": "movie:524251", "vote_count": 1761, "vote_count_state": "known"}],
+             "unverified_candidates": [{"identity": "movie:881118", "vote_count": 5,
+                                        "vote_count_state": "known", "vote_source": "search"}]},
+            {"msg": "recognition_vote_count_conflict", **scope, "tmdb_id": 524251, "media_type": "movie",
+             "first_source": "search", "first_vote_count": 1761, "second_source": "details", "second_vote_count": 1800},
+            {"msg": "ai_hypothesis_title_mismatch", **scope, "candidate": "movie:207686",
+             "reason_code": "hypothesis_title_partial_independent_evidence", "hypothesis_title": "The End of Time"},
+        ]
+        report = analyze(self.write(events), selected_file="source:one/Example.mkv")[0]
+        diagnostics = report["scan"]["recognition_recovery"]
+        self.assertEqual(diagnostics["search_candidate_votes"], {"known": 1, "missing": 1})
+        self.assertEqual(diagnostics["candidate_priority"], {"vote_count_priority": 2, "details_slot": 1})
+        self.assertEqual(diagnostics["candidate_unverified"], {"unverified_competitor_dominated": 1})
+        self.assertEqual(diagnostics["recognition_statistical_tiebreaker"], {"dominant_vote_count": 1})
+        self.assertEqual(diagnostics["statistical_tiebreaker_unverified"], {"known": 1})
+        self.assertEqual(diagnostics["vote_count_conflicts"], {"search->details": 1})
+        self.assertEqual(diagnostics["hypothesis_title_mismatch"],
+                         {"hypothesis_title_partial_independent_evidence": 1})
+        timeline = report["file"]["timeline"]
+        priority = next(row for row in timeline if row["msg"] == "recognition_candidate_priority")
+        self.assertEqual(priority["pool_size"], 2)
+        self.assertIn("vote_count_state", next(row for row in timeline
+                                               if row["msg"] == "recognition_search_candidate"))
+
     def test_stabilization_decisions_and_normalization(self):
         events = schema2()
         scope = {k: events[6][k] for k in ("scan_id", "session_id", "log_schema_version")}

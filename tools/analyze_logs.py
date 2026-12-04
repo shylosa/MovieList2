@@ -42,6 +42,8 @@ FILE_EVENTS = (
     "ai_recognition_object_fields", "ai_recognition_decode_failed", "ai_recognition_slot_completed",
     "recognition_recovery_started", "recognition_recovery_search", "recognition_recovery_completed",
     "recognition_recovery_forms", "recognition_recovery_skipped", "recognition_statistical_tiebreaker",
+    "recognition_search_candidate", "recognition_candidate_priority", "recognition_vote_count_conflict",
+    "ai_hypothesis_title_mismatch",
     "ai_tmdb_year_decision", "ai_hypothesis_ranked",
     "ai_verification_started", "ai_verification_candidate", "ai_verification_competitor", "ai_tmdb_search_results",
     "tmdb_search_page", "candidate_search_query", "candidate_search_locale", "candidate_search_row",
@@ -82,6 +84,10 @@ TIMELINE_FIELDS = (
     "search_remaining", "details_remaining", "criterion", "candidates", "minimum_votes", "minimum_ratio",
     "dominant_candidate", "unverified_competitor", "statistical_tiebreaker",
     "file_title_class", "hypothesis_title_class", "year_class",
+    "vote_count", "vote_count_state", "vote_source", "search_title", "row_vote_count_state",
+    "pool_size", "details_limit", "outside_budget", "unverified_candidates", "details_slot", "priority_reason",
+    "leader_tmdb_id", "leader_vote_count", "winner_vote_count", "hypothesis_title",
+    "first_source", "first_vote_count", "second_source", "second_vote_count",
 )
 HASH = re.compile(r"[a-f0-9]{64}")
 
@@ -220,8 +226,34 @@ class RecoveryDiagnostics:
                 self.counts[message + "_by_source"][f"{source}.{reason or 'unknown'}"] += 1
         elif message in ("ai_tmdb_year_decision", "recognition_statistical_tiebreaker"):
             self.counts[message][reason or "unknown"] += 1
+            if message == "recognition_statistical_tiebreaker":
+                unverified = event.get("unverified_candidates")
+                if isinstance(unverified, list):
+                    for row in unverified:
+                        if isinstance(row, dict):
+                            state = row.get("vote_count_state")
+                            self.counts["statistical_tiebreaker_unverified"][state if isinstance(state, str) else "unknown"] += 1
         elif message == "recognition_candidate_selected" and event.get("statistical_tiebreaker") is True:
             self.counts["statistical_selections"]["vote_count"] += 1
+        elif message == "recognition_candidate_unverified":
+            self.counts["candidate_unverified"][reason or "unknown"] += 1
+        elif message == "recognition_candidate_priority":
+            pool = event.get("candidates")
+            if isinstance(pool, list):
+                for row in pool:
+                    if isinstance(row, dict):
+                        priority = row.get("priority_reason")
+                        self.counts["candidate_priority"][priority if isinstance(priority, str) else "unknown"] += 1
+                        if row.get("details_slot") is True:
+                            self.counts["candidate_priority"]["details_slot"] += 1
+        elif message == "recognition_search_candidate":
+            state = event.get("vote_count_state")
+            self.counts["search_candidate_votes"][state if isinstance(state, str) else "unknown"] += 1
+        elif message == "recognition_vote_count_conflict":
+            pair = f'{key(event, "first_source") or "unknown"}->{key(event, "second_source") or "unknown"}'
+            self.counts["vote_count_conflicts"][pair] += 1
+        elif message == "ai_hypothesis_title_mismatch":
+            self.counts["hypothesis_title_mismatch"][reason or "unknown"] += 1
         elif message == "recognition_recovery_search":
             reuse = event.get("search_reused")
             route = "reused" if reuse is True else "executed" if reuse is False else "unknown"

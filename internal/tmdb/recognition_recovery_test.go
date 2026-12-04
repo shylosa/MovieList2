@@ -11,37 +11,46 @@ import (
 )
 
 func TestFinalizationFilenameRecoveryWithoutRawYear(t *testing.T) {
-	for _, file := range []string{"Konec.tura.2O15.mkv", "Konec.tura.mkv", "Iz.Tmy.2O16.D.mkv"} {
-		t.Run(file, func(t *testing.T) {
-			query, year := "Конец тура", 2015
-			if strings.HasPrefix(file, "Iz") {
-				query, year = "Из Тьмы", 2016
-			}
+	// detailYear shifts the typed Details year away from the OCR-suspect year.
+	for _, tc := range []struct {
+		file, query      string
+		year, detailYear int
+		accept           bool
+	}{
+		{"Konec.tura.2O15.mkv", "Конец тура", 2015, 2015, true},
+		{"Konec.tura.mkv", "Конец тура", 0, 2015, false},
+		{"Iz.Tmy.2O16.D.mkv", "Из Тьмы", 2016, 2016, true},
+		{"Iz.Tmy.2O16.D.mkv", "Из Тьмы", 2016, 2010, false},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			query := tc.query
 			var localized int
 			c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
 				switch req.URL.Path {
 				case "/3/search/movie":
 					if strings.EqualFold(req.URL.Query().Get("query"), query) {
 						localized++
-						return r2Response(200, fmt.Sprintf(`{"results":[{"id":42,"title":%q,"release_date":"%d-01-01"}]}`, query, year))
+						return r2Response(200, fmt.Sprintf(`{"results":[{"id":42,"title":%q,"release_date":"%d-01-01"}]}`, query, tc.year))
 					}
 				case "/3/movie/42":
-					return r2Response(200, stage26Movie(42, "Opaque Title", year, 96, "[]",
+					return r2Response(200, stage26Movie(42, "Opaque Title", tc.detailYear, 96, "[]",
 						fmt.Sprintf(`,"alternative_titles":{"titles":[{"title":%q}]},"translations":{"translations":[]},"credits":{"cast":[]}`, query)))
 				}
 				return r2Response(200, r2Empty)
 			})
-			parsed := ParseFilename(file)
-			info, _, err := c.RecognizeFromParsed(t.Context(), parsed, file)
+			parsed := ParseFilename(tc.file)
+			info, _, err := c.RecognizeFromParsed(t.Context(), parsed, tc.file)
 			if err != nil || localized == 0 || localized > recoverySearchLimit {
 				t.Fatalf("no bounded recovery for %+v, err=%v calls=%v", parsed, err, *calls)
 			}
-			if parsed.Year == 2015 && !parsed.YearUncertain {
-				if info == nil || info.TMDBID != 42 || info.NeedsReview || localized != 1 {
-					t.Fatalf("year and independently verified alias should settle the identity: %+v", info)
+			if tc.accept {
+				// A reliable release year, or an OCR-suspect year with a typed
+				// candidate within one year of it, settles a verified exact alias.
+				if info == nil || info.TMDBID != 42 || info.NeedsReview {
+					t.Fatalf("verified alias with compatible year should settle the identity: %+v", info)
 				}
 			} else if info != nil {
-				t.Fatalf("search without reliable year must not promote this transformed evidence: %+v", info)
+				t.Fatalf("missing or distant year must not promote this transformed evidence: %+v", info)
 			}
 		})
 	}

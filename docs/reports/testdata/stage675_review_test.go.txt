@@ -1,0 +1,152 @@
+package tmdb
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestReviewStage675AIProposalVoteOrder(t *testing.T) {
+	c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/3/search/movie":
+			if req.URL.Query().Get("query") == "Discovery Title" {
+				return r2Response(200, "{\"results\":["+
+					searchRow(41, "Discovery Title", 2019, 0, "3")+","+
+					searchRow(42, "Discovery Title", 2019, 0, "900")+"]}")
+			}
+		case "/3/movie/41", "/3/movie/42":
+			id, _ := strconv.Atoi(strings.TrimPrefix(req.URL.Path, "/3/movie/"))
+			return r2Response(200, stage26Movie(id, "Discovery Title", 2019, 95, "[]", movieExtra("")))
+		}
+		return r2Response(200, r2Empty)
+	})
+	const file = "Independent.Name.2019.mkv"
+	lookup := c.NewFileRecognition(t.Context(), ParseFilename(file), file)
+	_, _, _, err := lookup.VerifyHypothesis(t.Context(), "", "Discovery Title", 2019)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, call := range *calls {
+		if strings.Contains(call, "/movie/") {
+			ids = append(ids, strings.Split(call, "?")[0])
+		}
+	}
+	if len(ids) < 2 || !strings.HasSuffix(ids[0], "/42") {
+		t.Fatalf("900-vote ID 42 should get first Details; got %v (all %v)", ids, *calls)
+	}
+}
+
+func TestReviewStage675SearchOrderIndependent(t *testing.T) {
+	for _, order := range [][]int{{42, 41, 43, 44}, {41, 42, 43, 44}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			votes := map[int]string{41: "20", 42: "1000", 43: "15", 44: "5"}
+			var rows []string
+			for _, id := range order {
+				rows = append(rows, searchRow(id, "Independent Name", 2019, 0, votes[id]))
+			}
+			c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/3/search/movie":
+					return r2Response(200, "{\"results\":["+strings.Join(rows, ",")+"]}")
+				case "/3/search/tv":
+					return r2Response(200, r2Empty)
+				}
+				id, _ := strconv.Atoi(strings.TrimPrefix(req.URL.Path, "/3/movie/"))
+				if id != 0 {
+					return r2Response(200, stage26Movie(id, "Independent Name", 2019, 95, "[]", movieExtra(votes[id])))
+				}
+				return r2Response(200, r2Empty)
+			})
+			const file = "Independent.Name.2019.mkv"
+			info, reason, err := c.RecognizeFromParsed(t.Context(), ParseFilename(file), file)
+			if err != nil || info == nil || info.TMDBID != 42 || info.NeedsReview {
+				t.Fatalf("expected ID 42 without review; got %+v reason=%q err=%v calls=%v", info, reason, err, *calls)
+			}
+		})
+	}
+}
+
+func TestReviewStage675AIProposalUnverifiedCompetitor(t *testing.T) {
+	const file = "Independent.Name.2019.mkv"
+	const aiTitle = "Discovery Title"
+	votes := map[int]string{41: "10", 42: "11", 43: "12", 44: "20"}
+	var rows []string
+	for id := 41; id <= 44; id++ {
+		rows = append(rows, searchRow(id, aiTitle, 2019, 0, votes[id]))
+	}
+	c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/3/search/movie":
+			if req.URL.Query().Get("query") == aiTitle {
+				return r2Response(200, "{\"results\":["+strings.Join(rows, ",")+"]}")
+			}
+			return r2Response(200, r2Empty)
+		case "/3/search/tv":
+			return r2Response(200, r2Empty)
+		}
+		id, _ := strconv.Atoi(strings.TrimPrefix(req.URL.Path, "/3/movie/"))
+		runtime := 95
+		extra := movieExtra(votes[id])
+		if id == 41 || id == 44 {
+			extra = strings.Replace(extra, "\"titles\":[]", "\"titles\":[{\"title\":\"Independent Name\"}]", 1)
+		}
+		return r2Response(200, stage26Movie(id, aiTitle, 2019, runtime, "[]", extra))
+	})
+	lookup := c.NewFileRecognition(t.Context(), ParseFilename(file), file)
+	info, _, reason, err := lookup.VerifyHypothesis(t.Context(), "", aiTitle, 2019)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info != nil && !info.NeedsReview {
+		t.Fatalf("auto-accepted movie:%d with near-equal competition, including oracle movie:44 that also has an independent exact alias; reason=%q calls=%v", info.TMDBID, reason, *calls)
+	}
+}
+
+func TestReviewStage675InitialUnknownStates(t *testing.T) {
+	var rows []string
+	for i, raw := range []string{"", "null", "\"bad\"", "0"} {
+		rows = append(rows, searchRow(i+1, "Independent Name", 2019, 0, raw))
+	}
+	c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+		return r2Response(200, "{\"results\":["+strings.Join(rows, ",")+"]}")
+	})
+	const file = "Independent.Name.2019.mkv"
+	r := c.NewFileRecognition(t.Context(), ParseFilename(file), file)
+	if err := r.readSearch(searchKey{kind: MediaTypeMovie, query: "Independent Name", locale: "en-US", year: 2019}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range r.order {
+		got = append(got, p.votes.state)
+	}
+	if slices.Equal(got, []string{"", "", "", "known"}) {
+		t.Fatalf("missing, null and invalid are collapsed in candidate pool: %q", got)
+	}
+}
+
+func TestReviewStage675OCRYearTypedOriginal(t *testing.T) {
+	c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/3/search/movie":
+			if strings.EqualFold(req.URL.Query().Get("query"), "Из Тьмы") {
+				return r2Response(200, "{\"results\":[{\"id\":42,\"title\":\"Из Тьмы\",\"original_title\":\"Iz Tmy\",\"release_date\":\"2010-01-01\"}]}")
+			}
+		case "/3/movie/42":
+			return r2Response(200, stage26Movie(42, "Opaque Typed Title", 2010, 96, "[]", movieExtra("100")))
+		}
+		return r2Response(200, r2Empty)
+	})
+	const file = "Iz.Tmy.2O16.D.mkv"
+	info, reason, err := c.RecognizeFromParsed(t.Context(), ParseFilename(file), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info != nil && !info.NeedsReview {
+		t.Fatalf("Search-only cleaned basename selected despite opaque typed title and distant Details year: id=%d reason=%q calls=%v", info.TMDBID, reason, *calls)
+	}
+}

@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -68,6 +69,8 @@ type recognitionCandidate struct {
 	aliases, translations titleSection
 	appendResources       string
 	checkedTitles         [2]bool
+	votes                 voteCount
+	voteSource            string
 }
 
 type observedTitle struct {
@@ -448,7 +451,9 @@ func (r *fileRecognition) readSearch(key searchKey) error {
 				cand.observed = append(cand.observed, title)
 			}
 		}
+		cand.mergeVote(row.VoteCount, "search", searchCtx)
 		cand.direct = r.prove(cand, cand.observed, false)
+		logSearchCandidate(searchCtx, key, cand, year, row.VoteCount)
 		plausibleYear := key.kind == MediaTypeTV || r.targetYear == 0 || year == 0 || abs(year-r.targetYear) <= 2
 		if plausibleYear {
 			eligible++
@@ -468,6 +473,34 @@ func (r *fileRecognition) readSearch(key searchKey) error {
 func (key searchKey) index() searchKey {
 	key.query = strings.ToLower(strings.TrimSpace(key.query))
 	return key
+}
+
+// logSearchCandidate records one typed Search row in the per-operation
+// candidate pool, including the vote_count state captured at first sight.
+func logSearchCandidate(ctx context.Context, key searchKey, cand *recognitionCandidate, year int, rowVote voteCount) {
+	logger := utils.LoggerWithTrace(ctx)
+	if !logger.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	var votes *int
+	if cand.votes.state == "known" {
+		votes = &cand.votes.n
+	}
+	logger.Debug("recognition_search_candidate", "tmdb_id", cand.key.id, "media_type", key.kind,
+		"query", utils.DiagnosticText(key.query), "search_language", key.locale, "query_year", key.year,
+		"search_title", utils.DiagnosticText(cand.display), "candidate_year", year,
+		"vote_count", votes, "vote_count_state", cmp.Or(cand.votes.state, "missing"),
+		"vote_source", cmp.Or(cand.voteSource, "none"), "row_vote_count_state", cmp.Or(rowVote.state, "missing"))
+}
+
+// addCleanedBaseQuery registers the OCR-cleaned filename title as a basename
+// query. Typed Details for a discovered ID can then match the justified
+// filename form independently of the Search locale that found the row.
+func (r *fileRecognition) addCleanedBaseQuery() {
+	base := CleanRecoveryTitle(cleanReleaseTitle(r.parsed.CleanTitle, filepath.Base(r.filename)))
+	if normalizeForCompare(base) != "" {
+		r.addQuery(titleQuery{base, "basename"})
+	}
 }
 
 func primarySearchLanguage(query string) string {

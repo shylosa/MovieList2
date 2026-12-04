@@ -28,11 +28,20 @@ def synthetic_fixtures():
             params["year"] = year
         add(f"/3/search/{kind}", params, {"results": rows})
 
+    # Factual vote_count values come from the recorded scan log for the verified
+    # leader and competitor; unverified competitors keep the field absent rather
+    # than being substituted with zero.
+    factual_votes = {524251: 1761, 583584: 17, 1377237: 917, 1477049: 2,
+                     636706: 1150, 1323140: 0, 241848: 2263, 314305: 6}
+
     def movie(id_, title, year, runtime):
-        return {"id": id_, "title": title, "original_title": title, "runtime": runtime,
+        root = {"id": id_, "title": title, "original_title": title, "runtime": runtime,
                 "release_date": f"{year}-01-01" if year else "", "overview": "Оповідь про мандрівку.",
                 "alternative_titles": {"titles": []}, "translations": {"translations": []},
                 "credits": {"cast": []}}
+        if id_ in factual_votes:
+            root["vote_count"] = factual_votes[id_]
+        return root
 
     def tv(id_, title, year, translated=None):
         return {"id": id_, "name": translated or title, "original_name": title,

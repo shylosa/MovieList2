@@ -3,6 +3,7 @@ package tmdb
 import (
 	"cmp"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -102,7 +103,15 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 						continue
 					}
 				case MediaTypeMovie:
-					if r.targetYear == 0 || p.year == 0 || abs(r.targetYear-p.year) > 1 {
+					year := r.targetYear
+					if year == 0 && r.parsed.YearUncertain && r.parsed.Year > 0 {
+						// An OCR-suspect year is not authoritative, but a typed
+						// candidate within one year of it stays compatible with
+						// the filename evidence instead of discarding an exact
+						// independent title match.
+						year = r.parsed.Year
+					}
+					if year == 0 || p.year == 0 || abs(year-p.year) > 1 {
 						continue
 					}
 					if query.source == "plural_normalization" && !r.featureWithExactYear(p) {
@@ -160,7 +169,12 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 		if a.direct.class == titleNone && a.cyrillicPage != b.cyrillicPage {
 			return cmp.Compare(b.cyrillicPage, a.cyrillicPage)
 		}
-		return cmp.Compare(r.yearClass(a.key.kind, a.searchYear), r.yearClass(b.key.kind, b.searchYear))
+		if byYear := cmp.Compare(r.yearClass(a.key.kind, a.searchYear), r.yearClass(b.key.kind, b.searchYear)); byYear != 0 {
+			return byYear
+		}
+		// Inside a comparable title/year group the Search vote_count decides
+		// who receives the bounded Details budget first.
+		return compareVotesDesc(a.votes, b.votes)
 	})
 	exact := 0
 	for _, p := range r.order {
@@ -168,14 +182,15 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 			exact++
 		}
 	}
+	slotted := make(map[*recognitionCandidate]bool, limit)
+	defer r.logCandidatePriority(pool, slotted, limit)
 	for _, p := range pool {
 		if p.key.kind == MediaTypeMovie && r.yearClass(p.key.kind, p.searchYear) == yearIncompatible &&
 			slices.ContainsFunc(r.order, func(best *recognitionCandidate) bool { return r.hasIndependentMovieEvidence(best) }) {
 			continue
 		}
 		if r.slots >= limit {
-			utils.LoggerWithTrace(p.ctx).Debug("recognition_candidate_budget", "limit", recognitionCandidateLimit,
-				"used", r.slots, "reserved", recognitionCandidateLimit-limit, "next_class", titleClasses[p.direct.class])
+			r.logCandidateBudget(pool, p, limit)
 			break
 		}
 		// Search dates only order exact candidates. An inexact filtered date
@@ -191,6 +206,7 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 			return err
 		}
 		r.slots++
+		slotted[p] = true
 		p.proof = r.candidateProof(p)
 		if p.proof.class < titleExact && appendResources != "" && p.proof.class != titleIMDb {
 			if err := r.ensureTitleEvidence(p, r.candidateProof); err != nil {
@@ -203,6 +219,75 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 		}
 	}
 	return r.ctx.Err()
+}
+
+// logCandidatePriority records the Details verification order of the Search
+// candidate pool: title class and year compatibility first, then the early
+// Search vote_count inside each comparable group.
+func (r *fileRecognition) logCandidatePriority(pool []*recognitionCandidate, slotted map[*recognitionCandidate]bool, limit int) {
+	logger := utils.LoggerWithTrace(r.ctx)
+	if !logger.Enabled(r.ctx, slog.LevelDebug) {
+		return
+	}
+	type entry struct {
+		Identity    string `json:"identity"`
+		TitleClass  string `json:"title_class"`
+		YearClass   int    `json:"year_class"`
+		Votes       *int   `json:"vote_count"`
+		VoteState   string `json:"vote_count_state"`
+		VoteSource  string `json:"vote_source"`
+		DetailsSlot bool   `json:"details_slot"`
+		Priority    string `json:"priority_reason"`
+	}
+	rows := make([]entry, 0, len(pool))
+	for i, p := range pool {
+		row := entry{Identity: p.key.String(), TitleClass: titleClasses[p.direct.class],
+			YearClass: r.yearClass(p.key.kind, p.searchYear),
+			VoteState: cmp.Or(p.votes.state, "missing"), VoteSource: cmp.Or(p.voteSource, "none"),
+			DetailsSlot: slotted[p], Priority: "vote_count_priority"}
+		if p.votes.state == "known" {
+			row.Votes = &p.votes.n
+		}
+		if i > 0 {
+			prev := pool[i-1]
+			switch {
+			case prev.direct.class != p.direct.class:
+				row.Priority = "title_class_priority"
+			case r.yearClass(prev.key.kind, prev.searchYear) != r.yearClass(p.key.kind, p.searchYear):
+				row.Priority = "year_class_priority"
+			}
+		}
+		rows = append(rows, row)
+	}
+	logger.Debug("recognition_candidate_priority", "pool_size", len(pool), "details_limit", limit,
+		"candidates", rows)
+}
+
+// logCandidateBudget shows which pool entries stay outside the Details budget
+// and whether their known Search votes could change the decision.
+func (r *fileRecognition) logCandidateBudget(pool []*recognitionCandidate, next *recognitionCandidate, limit int) {
+	type entry struct {
+		Identity   string `json:"identity"`
+		TitleClass string `json:"title_class"`
+		Votes      *int   `json:"vote_count"`
+		VoteState  string `json:"vote_count_state"`
+		VoteSource string `json:"vote_source"`
+	}
+	rows := make([]entry, 0, len(pool))
+	for _, p := range pool {
+		if p.verified() {
+			continue
+		}
+		row := entry{Identity: p.key.String(), TitleClass: titleClasses[p.direct.class],
+			VoteState: cmp.Or(p.votes.state, "missing"), VoteSource: cmp.Or(p.voteSource, "none")}
+		if p.votes.state == "known" {
+			row.Votes = &p.votes.n
+		}
+		rows = append(rows, row)
+	}
+	utils.LoggerWithTrace(r.ctx).Debug("recognition_candidate_budget", "limit", recognitionCandidateLimit,
+		"used", r.slots, "reserved", recognitionCandidateLimit-limit, "next_class", titleClasses[next.direct.class],
+		"outside_budget", rows)
 }
 
 func (r *fileRecognition) verify(p *recognitionCandidate, appendResources string) error {
@@ -221,6 +306,11 @@ func (r *fileRecognition) verify(p *recognitionCandidate, appendResources string
 			return err
 		}
 		p.movie, p.date, p.runtime, metadata = &root, root.ReleaseDate, root.Runtime, root.recognitionMetadata
+	}
+	if p.movie != nil {
+		p.mergeVote(p.movie.VoteCount, "details", p.ctx)
+	} else if p.tv != nil {
+		p.mergeVote(p.tv.VoteCount, "details", p.ctx)
 	}
 	year := extractYearFromDate(p.date)
 	p.year, p.country = mustAtoi(year), metadata.countryPolicy(year)
@@ -418,12 +508,28 @@ func (r *fileRecognition) choose() recognitionDecision {
 					reason, reviewCompetitor = "unverified_search_year_weaker", true
 				}
 			}
+			if reason == "unverified_competitor" && r.dominatesUnverified(best, other) {
+				// The typed-verified leader statistically dominates this
+				// competitor from Search vote_count alone; its Details are
+				// not required and must not block the decision.
+				var votes any
+				if other.votes.state == "known" {
+					votes = other.votes.n
+				}
+				utils.LoggerWithTrace(other.ctx).Debug("recognition_candidate_unverified",
+					"reason_code", "unverified_competitor_dominated",
+					"tmdb_id", other.key.id, "media_type", other.key.kind, "used", r.slots, "search_year", other.searchYear,
+					"vote_count", votes, "vote_count_state", other.votes.state, "vote_source", other.voteSource,
+					"winner_tmdb_id", best.key.id, "winner_vote_count", best.votes.n)
+				continue
+			}
 			utils.LoggerWithTrace(other.ctx).Debug("recognition_candidate_unverified", "reason_code", reason,
 				"tmdb_id", other.key.id, "media_type", other.key.kind, "used", r.slots, "search_year", other.searchYear,
+				"vote_count_state", cmp.Or(other.votes.state, "missing"), "vote_source", cmp.Or(other.voteSource, "none"),
 				"winner_tmdb_id", best.key.id)
 			if reason == "unverified_competitor" {
 				if len(finalists) > 1 {
-					r.logVoteDecision(finalists, recognitionDecision{}, other, "unverified_competitor")
+					r.logVoteDecision(finalists, recognitionDecision{}, []*recognitionCandidate{other}, "unverified_competitor")
 				}
 				return recognitionDecision{}
 			}

@@ -62,7 +62,10 @@ func TestFinalizationVoteCountAgainstEquivalentMovies(t *testing.T) {
 					if tc.other == "search-only title" {
 						searchTitle = "I See You"
 					}
-					rows = append(rows, fmt.Sprintf(`{"id":%d,"media_type":%q,"title":%q,"release_date":"%d-01-01","vote_count":999999}`, id, mediaType, searchTitle, year))
+					// Search rows carry no vote_count here: the Details value is
+					// the only vote source, so a missing/null Details value stays
+					// unknown and blocks the statistical selection.
+					rows = append(rows, fmt.Sprintf(`{"id":%d,"media_type":%q,"title":%q,"release_date":"%d-01-01"}`, id, mediaType, searchTitle, year))
 					extra := `,"alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}`
 					if tc.counts[i] != "" {
 						extra += `,"vote_count":` + tc.counts[i]

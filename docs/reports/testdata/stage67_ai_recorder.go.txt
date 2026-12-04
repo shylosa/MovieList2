@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -694,4 +695,241 @@ func TestStage67ReplayRecognition(t *testing.T) {
 	if err := os.WriteFile(os.Getenv("MOVIELIST_STAGE67_RESULT"), bytes, 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Stage 6/7.5 controlled scenarios: factual vote_count from the recorded log
+// for I See You / Runner / The Guest / Spaceman, and clearly synthetic values
+// for unverified competitors (never substituted with zero). The AI transport
+// replays the historical wrong select or a partial propose title.
+func TestStage675PrioritizationScenarios(t *testing.T) {
+	if os.Getenv("MOVIELIST_STAGE675_FIXTURES") != "1" {
+		t.Skip("stage 6/7.5 fixtures disabled")
+	}
+	type scenario struct {
+		name    string
+		file    string
+		rows    string         // raw /3/search/movie results for the parsed title
+		details map[int]string // typed Details bodies
+		ai      string         // AI reply row
+		oracle  int
+	}
+	row := func(id int, title string, year, votes int, withVote bool) string {
+		body := fmt.Sprintf(`{"id":%d,"title":%q,"original_title":%q,"release_date":"%d-01-01"`, id, title, title, year)
+		if withVote {
+			body += fmt.Sprintf(`,"vote_count":%d`, votes)
+		}
+		return body + "}"
+	}
+	det := func(id int, title string, year, runtime, votes int, withVote bool) string {
+		body := fmt.Sprintf(`{"id":%d,"title":"Офіційна назва","original_title":%q,"release_date":"%d-01-01","runtime":%d,"overview":"Український опис подій.","alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}`, id, title, year, runtime)
+		if withVote {
+			body += fmt.Sprintf(`,"vote_count":%d`, votes)
+		}
+		return body + "}"
+	}
+	seeYouRows := func(unverified string) string {
+		return strings.Join([]string{
+			row(524251, "I See You", 2019, 1761, true),
+			row(583584, "I See You", 2019, 17, true),
+			row(849284, "I See You", 2019, 100, true),
+			fmt.Sprintf(`{"id":881118,"title":"I See You","original_title":"I See You","release_date":"2019-01-01"%s}`, unverified),
+		}, ",")
+	}
+	scenarios := []scenario{
+		{
+			name: "I See You factual votes synthetic low unverified",
+			file: "I.See.You.2019.mkv",
+			rows: seeYouRows(`,"vote_count":5`),
+			details: map[int]string{
+				524251: det(524251, "I See You", 2019, 96, 1761, true),
+				583584: det(583584, "I See You", 2019, 78, 17, true),
+				849284: det(849284, "I See You", 2019, 9, 100, true),
+			},
+			ai:     `{"request_id":"recognition-0","action":"select","candidate":"movie:583584"}`,
+			oracle: 524251,
+		},
+		{
+			name: "I See You unverified missing votes",
+			file: "I.See.You.2019.mkv",
+			rows: seeYouRows(``),
+			details: map[int]string{
+				524251: det(524251, "I See You", 2019, 96, 1761, true),
+				583584: det(583584, "I See You", 2019, 78, 17, true),
+				849284: det(849284, "I See You", 2019, 9, 100, true),
+			},
+			ai:     `{"request_id":"recognition-0","action":"select","candidate":"movie:583584"}`,
+			oracle: 524251,
+		},
+		{
+			name: "I See You unverified competitive votes",
+			file: "I.See.You.2019.mkv",
+			rows: seeYouRows(`,"vote_count":500`),
+			details: map[int]string{
+				524251: det(524251, "I See You", 2019, 96, 1761, true),
+				583584: det(583584, "I See You", 2019, 78, 17, true),
+				849284: det(849284, "I See You", 2019, 9, 100, true),
+				881118: det(881118, "I See You", 2019, 90, 500, true),
+			},
+			ai:     `{"request_id":"recognition-0","action":"select","candidate":"movie:583584"}`,
+			oracle: 524251,
+		},
+		{
+			name: "I See You unverified synthetic zero",
+			file: "I.See.You.2019.mkv",
+			rows: seeYouRows(`,"vote_count":0`),
+			details: map[int]string{
+				524251: det(524251, "I See You", 2019, 96, 1761, true),
+				583584: det(583584, "I See You", 2019, 78, 17, true),
+				849284: det(849284, "I See You", 2019, 9, 100, true),
+			},
+			ai:     `{"request_id":"recognition-0","action":"select","candidate":"movie:583584"}`,
+			oracle: 524251,
+		},
+		{
+			name: "Runner factual votes synthetic low unverified",
+			file: "Runner.2026.mkv",
+			rows: strings.Join([]string{
+				row(1377237, "Runner", 2026, 917, true),
+				row(1477049, "Runner", 2026, 2, true),
+				row(1712475, "RUNNER", 2026, 30, true),
+				row(1760216, "Runner", 2026, 3, true),
+			}, ","),
+			details: map[int]string{
+				1377237: det(1377237, "Runner", 2026, 98, 917, true),
+				1477049: det(1477049, "Runner", 2026, 96, 2, true),
+				1712475: det(1712475, "RUNNER", 2026, 9, 30, true),
+				1760216: det(1760216, "Runner", 2026, 45, 3, true),
+			},
+			ai:     `{"request_id":"recognition-0","action":"select","candidate":"movie:1477049"}`,
+			oracle: 1377237,
+		},
+		{
+			name: "Spaceman factual votes unknown runtime competitor",
+			file: "Spaceman.2024.mkv",
+			rows: strings.Join([]string{
+				row(636706, "Spaceman", 2024, 1150, true),
+				row(1323140, "Spaceman", 2024, 0, true),
+			}, ","),
+			details: map[int]string{
+				636706:  det(636706, "Spaceman", 2024, 108, 1150, true),
+				1323140: det(1323140, "Spaceman", 2024, 0, 0, true),
+			},
+			ai:     `{"request_id":"recognition-0","action":"reject_all"}`,
+			oracle: 636706,
+		},
+		{
+			name: "The Guest factual votes control",
+			file: "The.Guest.2014.mkv",
+			rows: strings.Join([]string{
+				row(241848, "The Guest", 2014, 2263, true),
+				row(314305, "The Guest", 2014, 6, true),
+			}, ","),
+			details: map[int]string{
+				241848: det(241848, "The Guest", 2014, 101, 2263, true),
+				314305: det(314305, "The Guest", 2014, 82, 6, true),
+			},
+			ai:     `{"request_id":"recognition-0","action":"reject_all"}`,
+			oracle: 241848,
+		},
+		{
+			name: "Dom konca vremjon partial AI hypothesis",
+			file: "Dom.konca.vremjon.2013.mkv",
+			rows: ``, // discovered through the AI-proposed title instead
+			details: map[int]string{
+				207686: fmt.Sprintf(`{"id":207686,"title":"Офіційна назва","original_title":"The House at the End of Time","release_date":"2013-01-01","runtime":101,"overview":"Український опис подій.","vote_count":900,"alternative_titles":{"titles":[{"title":"Дом конца времён"}]},"translations":{"translations":[]},"credits":{"cast":[]}}`),
+			},
+			ai:     `{"request_id":"recognition-0","action":"propose","search_title":"The End of Time"}`,
+			oracle: 207686,
+		},
+	}
+	type outcome struct {
+		Case, Oracle, Identity, Reason, B1 string
+		Review, Statistical, AI            bool
+		Search, Details, GET               int
+		DetailsOrder                       []string
+		ElapsedMS                          int64
+	}
+	var outcomes []outcome
+	for _, item := range scenarios {
+		t.Run(item.name, func(t *testing.T) {
+			logs := filepath.Join(os.Getenv("MOVIELIST_STAGE671_TRACE_DIR"), strings.ReplaceAll(item.name, " ", "-"))
+			oldLogger := slog.Default()
+			utils.InitLogger(logs, utils.BuildMetadata{Mode: "offline_test"})
+			utils.SetLogLevel("DEBUG")
+			t.Cleanup(func() {
+				utils.CloseLogger()
+				utils.SetLogLevel("INFO")
+				slog.SetDefault(oldLogger)
+			})
+			a, dir := newTestAppDB(t, nil)
+			a.cfg.MediaFolderPath, a.cfg.PostersDir = dir, t.TempDir()
+			a.cfg.TMDBAPIKey, a.cfg.GeminiAPIKey = "fixture", "fixture"
+			a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
+			a.tmdbClient, a.aiClient = tmdb.NewClient(a.cfg), ai.NewClient(a.cfg)
+			o := outcome{Case: item.name, Oracle: fmt.Sprintf("movie:%d", item.oracle)}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				o.AI = true
+				payload, _ := json.Marshal([]any{json.RawMessage(item.ai)})
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, payload)
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+			a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				o.GET++
+				q, path := req.URL.Query(), req.URL.Path
+				if strings.HasPrefix(path, "/3/search/") {
+					o.Search++
+					query := q.Get("query")
+					switch {
+					case path == "/3/search/movie" && item.rows != "" && query == parsedQuery(item.file):
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[` + item.rows + `]}`))}, nil
+					case path == "/3/search/movie" && item.name == "Dom konca vremjon partial AI hypothesis" && strings.EqualFold(query, "The End of Time"):
+						domRow := `{"id":207686,"title":"The House at the End of Time","original_title":"The House at the End of Time","release_date":"2013-01-01","vote_count":900}`
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[` + domRow + `]}`))}, nil
+					default:
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[]}`))}, nil
+					}
+				}
+				if strings.HasPrefix(path, "/3/movie/") {
+					o.Details++
+					id, _ := strconv.Atoi(strings.Split(strings.TrimPrefix(path, "/3/movie/"), "/")[0])
+					o.DetailsOrder = append(o.DetailsOrder, fmt.Sprintf("%d", id))
+					if body, ok := item.details[id]; ok {
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+					}
+				}
+				return &http.Response{StatusCode: 404, Body: http.NoBody}, nil
+			}))
+			start := time.Now()
+			a.recognizeAutomaticScan(t.Context(), []string{filepath.Join(dir, item.file)})
+			o.ElapsedMS = time.Since(start).Milliseconds()
+			movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), item.file)
+			if err != nil || movie == nil {
+				t.Fatalf("missing terminal record: %v", err)
+			}
+			o.Review, o.Reason = movie.NeedsReview, movie.ReviewReason
+			if movie.TmdbID > 0 {
+				o.Identity = fmt.Sprintf("%s:%d", movie.MediaType, movie.TmdbID)
+			}
+			if hint.TMDBID > 0 {
+				o.B1 = fmt.Sprintf("%s:%d", hint.MediaType, hint.TMDBID)
+			}
+			outcomes = append(outcomes, o)
+		})
+	}
+	bytes, err := json.MarshalIndent(outcomes, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("MOVIELIST_STAGE675_RESULT"), bytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// parsedQuery derives the primary Search query from the fixture filename.
+func parsedQuery(file string) string {
+	stem := strings.TrimSuffix(file, ".mkv")
+	stem = strings.Split(stem, ".2")[0]
+	return strings.ReplaceAll(stem, ".", " ")
 }

@@ -12,15 +12,16 @@ import (
 )
 
 type RecognitionOption struct {
-	Identity string   `json:"identity"`
-	Display  string   `json:"display_title"`
-	Original string   `json:"original_title,omitempty"`
-	Year     int      `json:"year,omitempty"`
-	Runtime  int      `json:"runtime,omitempty"`
-	Titles   []string `json:"aliases_and_translations,omitempty"`
-	Source   string   `json:"evidence_source"`
-	Verified bool     `json:"typed_details_verified"`
-	Reason   string   `json:"reason"`
+	Identity  string   `json:"identity"`
+	Display   string   `json:"display_title"`
+	Original  string   `json:"original_title,omitempty"`
+	Year      int      `json:"year,omitempty"`
+	Runtime   int      `json:"runtime,omitempty"`
+	Titles    []string `json:"aliases_and_translations,omitempty"`
+	Source    string   `json:"evidence_source"`
+	Verified  bool     `json:"typed_details_verified"`
+	Reason    string   `json:"reason"`
+	VoteCount *int     `json:"vote_count,omitempty"`
 }
 
 type RecognitionEvidence struct {
@@ -87,6 +88,10 @@ func (r *fileRecognition) Evidence() RecognitionEvidence {
 				option.Source = "typed_details"
 			}
 		}
+		if p.votes.state == "known" {
+			votes := p.votes.n
+			option.VoteCount = &votes
+		}
 		e.Candidates = append(e.Candidates, option)
 	}
 	return e
@@ -109,7 +114,8 @@ func (r *fileRecognition) reviewOptions() []*recognitionCandidate {
 	}
 	slices.SortStableFunc(options, func(a, b *recognitionCandidate) int {
 		return cmp.Or(cmp.Compare(max(b.proof.class, b.direct.class), max(a.proof.class, a.direct.class)),
-			cmp.Compare(r.yearClass(a.key.kind, cmp.Or(a.year, a.searchYear)), r.yearClass(b.key.kind, cmp.Or(b.year, b.searchYear))))
+			cmp.Compare(r.yearClass(a.key.kind, cmp.Or(a.year, a.searchYear)), r.yearClass(b.key.kind, cmp.Or(b.year, b.searchYear))),
+			compareVotesDesc(a.votes, b.votes))
 	})
 	return options
 }
@@ -171,6 +177,7 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	base := cleanReleaseTitle(r.parsed.CleanTitle, filepath.Base(r.filename))
 	if normalizeForCompare(base) != "" && !r.parsed.UseParentTitle {
 		r.addQuery(titleQuery{base, "basename"})
+		r.addCleanedBaseQuery()
 		if a, b := bilingualReleaseTitles(base, filepath.Base(r.filename)); a != "" {
 			r.addQuery(titleQuery{a, "basename"})
 			r.addQuery(titleQuery{b, "basename"})
@@ -338,13 +345,25 @@ func (r *fileRecognition) verifyProposals(ctx context.Context, proposed []*recog
 				}
 			}
 			if !hypothesisMatches() {
-				reasons = append(reasons, "hypothesis_title_unverified")
+				// The AI title is only a discovery hypothesis. When the typed
+				// candidate carries sufficient independent filename evidence,
+				// a partial AI title must not reject it; the AI title alone
+				// never confirms identity either.
+				if p.proof.class >= titleTransliterated || r.strongIndependentMovieProof(p) {
+					utils.LoggerWithTrace(p.ctx).Debug("ai_hypothesis_title_mismatch", "candidate", p.key.String(),
+						"reason_code", "hypothesis_title_partial_independent_evidence",
+						"hypothesis_title", utils.DiagnosticText(title), "title_evidence", p.proof.source,
+						"title_class", titleClasses[p.proof.class])
+				} else {
+					reasons = append(reasons, "hypothesis_title_unverified")
+				}
 			}
 		}
 		utils.LoggerWithTrace(p.ctx).Debug("ai_verification_candidate", "candidate", p.key.String(),
 			"reason_codes", reasons, "year", r.parsed.Year, "year_role", r.yearRole, "candidate_year", p.year,
 			"movie_year_class", r.movieYear(p), "runtime", p.runtime, "country_priority", p.country,
 			"alias_state", p.aliases.state, "translation_state", p.translations.state,
+			"vote_count_state", cmp.Or(p.votes.state, "missing"), "vote_source", cmp.Or(p.voteSource, "none"),
 			"prior_search_title_evidence", p.direct.source, "prior_search_title_class", titleClasses[p.direct.class])
 		if len(reasons) > 0 {
 			lastRejection = reasons[0]
@@ -500,7 +519,8 @@ func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandi
 		compatible = append(compatible, ranked{p, fileClass, titleClass, yearRank})
 	}
 	compare := func(a, b ranked) int {
-		return cmp.Or(cmp.Compare(b.file, a.file), cmp.Compare(a.year, b.year), cmp.Compare(b.title, a.title))
+		return cmp.Or(cmp.Compare(b.file, a.file), cmp.Compare(a.year, b.year), cmp.Compare(b.title, a.title),
+			compareVotesDesc(b.candidate.votes, a.candidate.votes))
 	}
 	slices.SortStableFunc(compatible, compare)
 	hasRelevantTitle := slices.ContainsFunc(compatible, func(p ranked) bool {
@@ -527,8 +547,13 @@ func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandi
 			}
 		}
 		if reason != "" {
+			var votes any
+			if p.candidate.votes.state == "known" {
+				votes = p.candidate.votes.n
+			}
 			logger.Debug("ai_verification_competitor", "competitor", p.candidate.key.String(), "reason_code", reason,
-				"file_title_class", titleClasses[p.file], "hypothesis_title_class", titleClasses[p.title], "year_class", p.year)
+				"file_title_class", titleClasses[p.file], "hypothesis_title_class", titleClasses[p.title], "year_class", p.year,
+				"vote_count", votes, "vote_count_state", cmp.Or(p.candidate.votes.state, "missing"), "vote_source", cmp.Or(p.candidate.voteSource, "none"))
 		}
 	}
 	logger.Debug("ai_hypothesis_ranked", "media_type", key.kind, "query_year", key.year,

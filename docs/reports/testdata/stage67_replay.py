@@ -15,6 +15,7 @@ BASELINE = "739e2a98c2b8a8c00be0cbe743558fb158de2707"
 STAGE672_BASELINE = "977fe0ebe2cd23678f8a95b9b1ebff9f585f4782"
 STAGE673_BASELINE = "726935791bd890483243401a50bd88c26128cca8"
 STAGE674_BASELINE = "5646e717b52278310f74427f21419f6ea07ea90a"
+STAGE675_BASELINE = "d9e41e150a2d7fbb84570a74d8c3b08ea6b628af"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 
@@ -52,6 +53,7 @@ def main():
     mode.add_argument("--stabilization", action="store_true", help="Compare Stage 6/7.2 with 977fe0e")
     mode.add_argument("--quality", action="store_true", help="Compare Stage 6/7.3 with 7269357")
     mode.add_argument("--finalization", action="store_true", help="Compare Stage 6/7.4 with 5646e71")
+    mode.add_argument("--prioritization", action="store_true", help="Compare Stage 6/7.5 with d9e41e1")
     parser.add_argument("--controlled-only", action="store_true", help="Repeat only the AI and manual fixtures")
     parser.add_argument("--recorded-log", type=Path, help="Reconstruct supported AI response shapes from the latest completed scan")
     args = parser.parse_args()
@@ -62,7 +64,9 @@ def main():
         revision = STAGE673_BASELINE
     if args.finalization:
         revision = STAGE674_BASELINE
-    quality = args.quality or args.finalization
+    if args.prioritization:
+        revision = STAGE675_BASELINE
+    quality = args.quality or args.finalization or args.prioritization
     source = HERE / "recognition-performance-recovery" / "replay.py"
     spec = importlib.util.spec_from_file_location("stage261", source)
     stage261 = importlib.util.module_from_spec(spec)
@@ -140,7 +144,8 @@ def main():
         all_results["controlled_metrics"] = {label: recovery_metrics(items) for label, items in rows.items()}
     if quality:
         all_results["quality_synthetic"] = {}
-        env["MOVIELIST_STAGE674_FIXTURES"] = "1" if args.finalization else ""
+        env["MOVIELIST_STAGE674_FIXTURES"] = "1" if (args.finalization or args.prioritization) else ""
+        env["MOVIELIST_STAGE675_FIXTURES"] = "1" if args.prioritization else ""
         for label, source in (("A", baseline), ("B", REPO)):
             output = work / f"{label}-quality.json"
             env["MOVIELIST_STAGE673_RESULT"] = str(output)
@@ -149,9 +154,17 @@ def main():
                             "-run", "^TestStage673QualityRecovery$", "-count=1"],
                            cwd=source, env=env, check=True)
             all_results["quality_synthetic"][label] = replay.read(output)
+            if args.prioritization:
+                p675 = work / f"{label}-prioritization.json"
+                env["MOVIELIST_STAGE675_RESULT"] = str(p675)
+                subprocess.run(["go", "test", "-overlay", str(work / f"{label}-ai.json"), ".",
+                                "-run", "^TestStage675PrioritizationScenarios$", "-count=1"],
+                               cwd=source, env=env, check=True)
+                all_results["prioritization_scenarios"] = all_results.get("prioritization_scenarios", {})
+                all_results["prioritization_scenarios"][label] = replay.read(p675)
         if args.recorded_log:
             all_results["observed_manual_recovery"] = observed_manual_recovery(args.recorded_log)
-    if args.finalization:
+    if args.finalization or args.prioritization:
         all_results["finalization_metrics"] = {
             label: finalization_metrics(rows) for label, rows in all_results["quality_synthetic"].items()
         }
