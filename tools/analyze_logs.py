@@ -40,6 +40,8 @@ FILE_EVENTS = (
     "recognition_policy_unresolved", "recognition_credits_unavailable", "recognition_b1_decision",
     "ai_recognition_input", "ai_recognition_input_candidate", "ai_recognition_object",
     "ai_recognition_object_fields", "ai_recognition_decode_failed", "ai_recognition_slot_completed",
+    "recognition_recovery_started", "recognition_recovery_search", "recognition_recovery_completed",
+    "ai_tmdb_year_decision", "ai_hypothesis_ranked",
     "ai_verification_started", "ai_verification_candidate", "ai_verification_competitor", "ai_tmdb_search_results",
     "tmdb_search_page", "candidate_search_query", "candidate_search_locale", "candidate_search_row",
     "candidate_search_reverse_forms", "candidate_search_fallback_skipped", "candidate_search_query_skipped",
@@ -74,6 +76,9 @@ TIMELINE_FIELDS = (
     "invalid_terminal_count", "missing_terminal_count", "undelivered_terminal_count", "recovered_count",
     "type_reliability", "marker", "primary_video_count", "auxiliary_video_count", "release_folder", "episode_count",
     "schema_version", "detected_media_type", "year_source", "search_reused", "ai_year", "year_delta", "rank", "exact",
+    "search_used", "search_limit", "verification_result", "unique_candidates", "compatible_candidates",
+    "verification_candidates", "details_budget_remaining", "equivalent_outside_budget",
+    "file_title_class", "hypothesis_title_class", "year_class",
 )
 HASH = re.compile(r"[a-f0-9]{64}")
 
@@ -205,6 +210,18 @@ class RecoveryDiagnostics:
             self.counts["media_type_decisions"][f'{key(event, "media_type")}.{key(event, "type_reliability")}.{reason}'] += 1
         elif message == "ai_tmdb_propose_route":
             self.counts["propose_routes"][f'{key(event, "media_type")}.{key(event, "year_source")}'] += 1
+        elif message in ("recognition_recovery_started", "recognition_recovery_completed", "ai_tmdb_year_decision"):
+            self.counts[message][reason or "unknown"] += 1
+        elif message == "recognition_recovery_search":
+            reuse = event.get("search_reused")
+            route = "reused" if reuse is True else "executed" if reuse is False else "unknown"
+            self.counts[message][f'{key(event, "source") or "unknown"}.{route}'] += 1
+        elif message == "ai_hypothesis_ranked":
+            for field_name in ("unique_candidates", "compatible_candidates"):
+                if number(event.get(field_name)):
+                    self.counts[message][field_name] += event[field_name]
+            if event.get("equivalent_outside_budget") is True:
+                self.counts[message]["equivalent_outside_budget"] += 1
         elif message in ("ai_tmdb_typed_fallback", "ai_tmdb_year_conflict", "candidate_search_fallback_skipped",
                          "candidate_search_reverse_transliteration", "manual_exact_candidate_rejected", "candidate_search_b1_rank"):
             self.counts[message][reason or "unknown"] += 1

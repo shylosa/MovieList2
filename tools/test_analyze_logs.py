@@ -63,6 +63,12 @@ class AnalyzeLogsTest(unittest.TestCase):
             {"msg": "recognition_media_type", **scope, "media_type": "tv", "type_reliability": "strict",
              "reason_code": "episode_or_season_marker"},
             {"msg": "ai_tmdb_propose_route", **scope, "media_type": "movie", "year_source": "parsed_release"},
+            {"msg": "recognition_recovery_started", **scope, "reason_code": "clean_miss"},
+            {"msg": "recognition_recovery_search", **scope, "source": "reverse_transliteration", "search_reused": False},
+            {"msg": "recognition_recovery_search", **scope, "source": "reverse_transliteration", "search_reused": True},
+            {"msg": "recognition_recovery_completed", **scope, "reason_code": "accepted", "search_used": 1},
+            {"msg": "ai_tmdb_year_decision", **scope, "reason_code": "verified_with_year"},
+            {"msg": "ai_hypothesis_ranked", **scope, "unique_candidates": 20, "compatible_candidates": 2},
             {"msg": "candidate_search_b1_rank", **scope, "rank": 2, "reason_code": "ranked"},
             {"msg": "manual_exact_candidate_evaluated", **scope, "reason_code": "filename_year_mismatch"},
         ]
@@ -71,6 +77,12 @@ class AnalyzeLogsTest(unittest.TestCase):
         self.assertEqual(diagnostics["normalization"], {"ignored_media_type": 1, "discarded_invalid_year": 1})
         self.assertEqual(diagnostics["media_type_decisions"], {"tv.strict.episode_or_season_marker": 1})
         self.assertEqual(diagnostics["propose_routes"], {"movie.parsed_release": 1})
+        self.assertEqual(diagnostics["recognition_recovery_started"], {"clean_miss": 1})
+        self.assertEqual(diagnostics["recognition_recovery_search"], {
+            "reverse_transliteration.executed": 1, "reverse_transliteration.reused": 1})
+        self.assertEqual(diagnostics["recognition_recovery_completed"], {"accepted": 1})
+        self.assertEqual(diagnostics["ai_tmdb_year_decision"], {"verified_with_year": 1})
+        self.assertEqual(diagnostics["ai_hypothesis_ranked"], {"unique_candidates": 20, "compatible_candidates": 2})
         self.assertEqual(diagnostics["candidate_search_b1_rank"], {"ranked": 1})
         self.assertEqual(diagnostics["manual_exact_candidate_rejected"], {"filename_year_mismatch": 1})
 

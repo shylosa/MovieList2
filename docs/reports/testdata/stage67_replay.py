@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 
 BASELINE = "739e2a98c2b8a8c00be0cbe743558fb158de2707"
 STAGE672_BASELINE = "977fe0ebe2cd23678f8a95b9b1ebff9f585f4782"
+STAGE673_BASELINE = "726935791bd890483243401a50bd88c26128cca8"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 
@@ -48,12 +49,15 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--recovery", action="store_true", help="Compare recovery with the Stage 6/7 control")
     mode.add_argument("--stabilization", action="store_true", help="Compare Stage 6/7.2 with 977fe0e")
+    mode.add_argument("--quality", action="store_true", help="Compare Stage 6/7.3 with 7269357")
     parser.add_argument("--controlled-only", action="store_true", help="Repeat only the AI and manual fixtures")
     parser.add_argument("--recorded-log", type=Path, help="Reconstruct supported AI response shapes from the latest completed scan")
     args = parser.parse_args()
     revision = "3edc89d2de1a2e8c0c5e9462ee5473483e694720" if args.recovery else BASELINE
     if args.stabilization:
         revision = STAGE672_BASELINE
+    if args.quality:
+        revision = STAGE673_BASELINE
     source = HERE / "recognition-performance-recovery" / "replay.py"
     spec = importlib.util.spec_from_file_location("stage261", source)
     stage261 = importlib.util.module_from_spec(spec)
@@ -66,7 +70,7 @@ def main():
     env = os.environ | {"GOFLAGS": "", "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local", "GOWORK": "off"}
     env.setdefault("GOCACHE", str(work / "go-cache"))
     all_results = {"baseline_revision": revision}
-    if args.stabilization:
+    if args.stabilization or args.quality:
         tape = HERE / "stage672_ai_shapes.json"
         if args.recorded_log:
             tape = work / tape.name
@@ -100,6 +104,13 @@ def main():
                   "changes": [{"file": a["Path"], "oracle": a["Oracle"],
                                "A": {key: a[key] for key in fields}, "B": {key: b[key] for key in fields}}
                               for a, b in pairs if any(a[key] != b[key] for key in fields)]}
+        if args.quality and dataset == "composite":
+            result["unpaired"] = [
+                {"file": a["Path"].replace("\\", "/").rsplit("/", 1)[-1], "oracle": a["Oracle"],
+                 "missing_A": a["Missing"], "missing_B": b["Missing"]}
+                for a, b in zip(outcomes["A"], outcomes["B"], strict=True)
+                if a["Missing"] or b["Missing"]
+            ]
         all_results[dataset] = result
     all_results["controlled_ai_and_manual"] = {}
     for label, source in (("A", baseline), ("B", REPO)):
@@ -109,19 +120,31 @@ def main():
             str(source / "stage67_recorder_test.go"): str(HERE / "stage67_ai_recorder.go.txt"),
         }})
         env["MOVIELIST_STAGE67_RESULT"] = str(output)
-        env["MOVIELIST_STAGE671_FIXTURES"] = "1" if args.recovery or args.stabilization else ""
-        env["MOVIELIST_STAGE671_TRACE_DIR"] = str(work / f"{label}-traces") if args.recovery or args.stabilization else ""
+        env["MOVIELIST_STAGE671_FIXTURES"] = "1" if args.recovery or args.stabilization or args.quality else ""
+        env["MOVIELIST_STAGE671_TRACE_DIR"] = str(work / f"{label}-traces") if args.recovery or args.stabilization or args.quality else ""
         env["MOVIELIST_STAGE672_AI_RESULT"] = str(work / f"{label}-recorded-ai.json")
         subprocess.run(["go", "test", "-overlay", str(overlay), ".", "-run", "^TestStage67ReplayRecognition$", "-count=1"],
                        cwd=source, env=env, check=True)
         all_results["controlled_ai_and_manual"][label] = replay.read(output)
-        if args.stabilization:
+        if args.stabilization or args.quality:
             subprocess.run(["go", "test", "-overlay", str(overlay), ".", "-run", "^TestStage672RecordedAIShapes$", "-count=1"],
                            cwd=source, env=env, check=True)
             all_results["recorded_ai_contract"][label] = replay.read(Path(env["MOVIELIST_STAGE672_AI_RESULT"]))
-    if args.recovery or args.stabilization:
+    if args.recovery or args.stabilization or args.quality:
         rows = all_results["controlled_ai_and_manual"]
         all_results["controlled_metrics"] = {label: recovery_metrics(items) for label, items in rows.items()}
+    if args.quality:
+        all_results["quality_synthetic"] = {}
+        for label, source in (("A", baseline), ("B", REPO)):
+            output = work / f"{label}-quality.json"
+            env["MOVIELIST_STAGE673_RESULT"] = str(output)
+            env["MOVIELIST_STAGE671_TRACE_DIR"] = str(work / f"{label}-quality-traces")
+            subprocess.run(["go", "test", "-overlay", str(work / f"{label}-ai.json"), ".",
+                            "-run", "^TestStage673QualityRecovery$", "-count=1"],
+                           cwd=source, env=env, check=True)
+            all_results["quality_synthetic"][label] = replay.read(output)
+        if args.recorded_log:
+            all_results["observed_manual_recovery"] = observed_manual_recovery(args.recorded_log)
     replay.write(work / "comparison.json", all_results)
     print(json.dumps(all_results, indent=2, ensure_ascii=True))
 
@@ -191,6 +214,75 @@ def recovery_metrics(items):
             totals["known_cases_needing_manual_action"] += not known_id or row["Review"]
             totals["known_cases_needing_manual_search"] += not known_id and not known_hint and not row["ManualRank"]
     return dict(totals)
+
+
+def observed_manual_recovery(path):
+    from collections import defaultdict
+
+    rows = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row | {"line": n})
+    end = next(row for row in reversed(rows) if row["msg"] == "scan_completed")
+    units, operations = defaultdict(list), defaultdict(list)
+    for row in rows:
+        if row.get("scan_id") == end["scan_id"] and row.get("recognition_id"):
+            units[row["recognition_id"]].append(row)
+        if row.get("session_id") == end["session_id"] and row.get("operation_id") and row["line"] > end["line"]:
+            operations[row["operation_id"]].append(row)
+    units_by_file = {}
+    searches_by_file = defaultdict(list)
+    for timeline in units.values():
+        final = next((row for row in timeline if row["msg"] == "recognition_completed"), {})
+        if final.get("saved_tmdb_id") == 0 and final.get("file_key"):
+            units_by_file[final["file_key"]] = timeline
+    for history in operations.values():
+        final = next((row for row in history if row["msg"] == "candidate_search_completed"), {})
+        if final.get("file_key"):
+            searches_by_file[final["file_key"]].append(history)
+
+    def keys(timeline):
+        return [{"line": row["line"], "query": row["query"], "kind": row["endpoint_type"],
+                 "locale": row["search_language"], "year": row["query_year"]}
+                for row in timeline if row["msg"] == "tmdb_search_started"]
+
+    results = []
+    for correction in (row for history in operations.values() for row in history
+                       if row["msg"] == "manual_correction_completed" and row.get("old_tmdb_id") == 0):
+        filename = correction.get("file_key")
+        auto = units_by_file.get(filename)
+        if not auto:
+            continue
+        kind, identity = correction.get("new_media_type"), correction.get("new_tmdb_id")
+        typed = f"{kind}:{identity}"
+        manual = []
+        for history in searches_by_file[filename]:
+            if history[-1]["line"] > correction["line"]:
+                continue
+            final = next(row for row in history if row["msg"] == "candidate_search_completed")
+            relevant = [row for row in history if row.get("tmdb_id") == identity and row.get("media_type") == kind]
+            matching_attempts = {row.get("search_attempt_id") for row in relevant if row["msg"] == "candidate_search_row"}
+            query_rows = [row for row in history if row["msg"] == "tmdb_search_started"]
+            manual.append({"line": final["line"], "rank": next((row["rank"] for row in relevant
+                                                                 if row["msg"] == "candidate_search_rank"), None),
+                           "queries": keys(history),
+                           "matching_search_lines": [row["line"] for row in query_rows
+                                                     if row.get("search_attempt_id") in matching_attempts]})
+        parse = next(row for row in auto if row["msg"] == "filename_parsed")
+        results.append({"title": parse["clean_title"], "year": parse["year"], "oracle": typed,
+                        "confirmation_line": correction["line"], "manual_attempts": manual,
+                        "auto_queries": keys(auto),
+                        "auto_seen_lines": [row["line"] for row in auto if typed in (row.get("candidate_ids") or [])
+                                            or row.get("tmdb_id") == identity and row.get("media_type") == kind],
+                        "auto_decision": [{k: row[k] for k in ("line", "msg", "reason_code", "outcome", "score", "title_evidence") if k in row}
+                                          for row in auto if row["msg"] in ("recognition_policy_unresolved", "ai_verification_result")
+                                          or row["msg"] == "recognition_candidate_evaluated" and row.get("tmdb_id") == identity
+                                          and row.get("media_type") == kind]})
+    return {"scan_line": end["line"], "scan_id": end["scan_id"], "cases": results}
 
 
 if __name__ == "__main__":

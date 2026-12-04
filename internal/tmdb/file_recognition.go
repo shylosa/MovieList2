@@ -277,28 +277,13 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 				}
 				decision = r.choose()
 			}
-			if decision.winner != nil || decision.unresolved != "" {
+			if decision.unresolved != "" || decision.winner != nil && decision.review == "" {
 				return decision, nil
 			}
-			if hasLatin(query) && !utils.HasCyrillic(query) {
-				variants, _, _ := transliterationVariantsForFile(r.parsed, r.filename)
-				if len(variants) > 0 {
-					if soft := softSignTransliteration(base); soft != "" && soft != variants[0] {
-						variants = []string{variants[0], soft}
-					}
-				}
-				for _, variant := range variants {
-					if err := r.search(r.kind, titleQuery{variant, "transliteration"}, 0); err != nil {
-						return decision, err
-					}
-					if err := r.verifyCandidates(titleExact, recognitionCandidateLimit, false); err != nil {
-						return decision, err
-					}
-					decision = r.choose()
-					if decision.winner != nil || decision.unresolved != "" {
-						return decision, nil
-					}
-				}
+			var err error
+			decision, err = r.recoverTitle(decision)
+			if err != nil || decision.unresolved != "" || decision.winner != nil && decision.review == "" {
+				return decision, err
 			}
 		}
 	}
@@ -382,24 +367,25 @@ func (r *fileRecognition) search(kind MediaType, query titleQuery, year int) err
 	if kind == MediaTypeTV {
 		year = 0
 	}
-	locale := "en-US"
-	if utils.HasCyrillic(query.title) && !hasLatin(query.title) {
-		locale = "uk-UA"
-	}
+	locale := primarySearchLanguage(query.title)
 	r.addQuery(query)
 	return r.readSearch(searchKey{kind, query.title, locale, year})
 }
 
 func (r *fileRecognition) readSearch(key searchKey) error {
-	if _, searched := r.searched[key]; searched {
+	index := key.index()
+	if _, searched := r.searched[index]; searched {
 		return r.ctx.Err()
 	}
-	r.searched[key] = nil
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
 	searchCtx := newTypedSearch(r.ctx, key.kind, key.query, key.locale, key.year, r.targetYear)
 	results, err := r.client.searchTypedAutomatic(searchCtx, key.kind, key.query, key.locale, key.year)
 	if err != nil {
 		return err
 	}
+	r.searched[index] = nil
 	utils.LoggerWithTrace(searchCtx).Debug("recognition_search_page", "count", len(results), "language", key.locale)
 	if key.locale == "uk-UA" {
 		r.ukSearches = append(r.ukSearches, key)
@@ -446,7 +432,7 @@ func (r *fileRecognition) readSearch(key searchKey) error {
 		}
 		cand.eligible = cand.eligible || cand.direct.class == titleExact ||
 			(plausibleYear && (eligible <= 3 || cand.direct.class > titleNone))
-		r.searched[key] = append(r.searched[key], cand)
+		r.searched[index] = append(r.searched[index], cand)
 		if key.locale == "uk-UA" {
 			if plausibleYear && eligible <= 3 {
 				cand.cyrillicPage = len(r.ukSearches)
@@ -454,6 +440,18 @@ func (r *fileRecognition) readSearch(key searchKey) error {
 		}
 	}
 	return r.ctx.Err()
+}
+
+func (key searchKey) index() searchKey {
+	key.query = strings.ToLower(strings.TrimSpace(key.query))
+	return key
+}
+
+func primarySearchLanguage(query string) string {
+	if hasLatin(query) {
+		return "en-US"
+	}
+	return manualSearchLanguages(query)[0]
 }
 
 func (row tmdbSearchResult) titleFields(kind MediaType) ([2]string, string) {
@@ -492,7 +490,7 @@ func (r *fileRecognition) localeFallback() (searchKey, bool) {
 	bestClass := -1
 	for _, key := range r.ukSearches {
 		class := 0
-		for _, candidate := range r.searched[key] {
+		for _, candidate := range r.searched[key.index()] {
 			if !candidate.eligible || candidate.country == countryBlocked {
 				continue
 			}

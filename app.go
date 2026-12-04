@@ -80,8 +80,6 @@ var (
 	reTMDBURL              = regexp.MustCompile(`themoviedb\.org/(movie|tv)/(\d+)`)
 	reTMDBID               = regexp.MustCompile(`^\d{5,}$`) // TMDB IDs: мін. 5 цифр, щоб не сплутати з роком
 	reIMDBHint             = regexp.MustCompile(`(?i)(?:imdb\.com/title/)?(tt\d{7,10})`)
-	candidateReleaseTagRE  = regexp.MustCompile(`(?i)\b(?:mkv|mp4|avi|mov|HDTVRip|HDTV|WEB-DLRip|WEB-DL|WEBRip|HDRip|BDRip|BluRay|DVDRip|GeneralFilm|1080p|720p|2160p|x26[45]|h26[45]|HEVC)\b`)
-	candidateOCRYearTailRE = regexp.MustCompile(`(?i)\s+(?:[12]o\d{2}|[12]\d[o]\d|[12]\d\d[o])(?:\s+[a-z])?$`)
 	candidateWeakEpisodeRE = regexp.MustCompile(`(?:^|\s)\d{1,3}(?:$|\s)`)
 	candidateSpaceRE       = regexp.MustCompile(`\s{2,}`)
 )
@@ -1197,11 +1195,8 @@ func candidateSearchQueries(title, filename string, current *storage.Movie) []ca
 }
 
 func cleanCandidateFilenameTitle(value string) string {
-	cleaned := tmdb.ParseFilename(filepath.Base(value)).CleanTitle
-	cleaned = strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(cleaned)
-	cleaned = candidateReleaseTagRE.ReplaceAllString(cleaned, " ")
+	cleaned := tmdb.CleanRecoveryTitle(tmdb.ParseFilename(filepath.Base(value)).CleanTitle)
 	cleaned = candidateWeakEpisodeRE.ReplaceAllString(cleaned, " ")
-	cleaned = candidateOCRYearTailRE.ReplaceAllString(cleaned, "")
 	return strings.TrimSpace(candidateSpaceRE.ReplaceAllString(cleaned, " "))
 }
 

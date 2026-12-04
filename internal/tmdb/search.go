@@ -116,7 +116,7 @@ searchQueries:
 			reliable := false
 			for _, kind := range types {
 				if manual != nil {
-					key := searchKey{kind: kind, query: strings.ToLower(query), locale: language}
+					key := (searchKey{kind: kind, query: query, locale: language}).index()
 					if manual.seen == nil {
 						manual.seen = make(map[searchKey]bool)
 					}

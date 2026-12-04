@@ -711,7 +711,7 @@ async function repairMovieMetadata(filename) {
 }
 document.getElementById('movie-edit').onclick = () => {
     editorFilter = 'all';
-    editorActiveFilename = activeMovieFilename;
+    setEditorActiveFilename(activeMovieFilename);
     document.getElementById('search-input').value = activeMovieFilename;
     switchTab('editor', 'Редактор');
     renderFilteredMovies();
@@ -833,7 +833,8 @@ let checkedCache = new Set();
 let editorFilter = 'all';
 let editorActiveFilename = '';
 let visibleEditorMovies = [];
-let editorCandidateRequest = 0;
+let editorVariants = null;
+let updateEditorVariants = null;
 let editorPreview = null;
 
 async function loadMovies(focusFilename = '') {
@@ -1046,7 +1047,7 @@ function renderMovies(movies) {
 
 function selectEditorMovie(filename) {
     if (editorActiveFilename === filename && document.getElementById('editor-inspector').classList.contains('open')) return;
-    editorActiveFilename = filename;
+    setEditorActiveFilename(filename);
     document.querySelectorAll('#movie-list .movie-row').forEach(row => row.classList.toggle('active', row.dataset.filename === filename));
     renderEditorInspector();
     document.getElementById('editor-inspector').classList.add('open');
@@ -1055,16 +1056,23 @@ function selectEditorMovie(filename) {
 
 function closeEditorInspector() {
     inspectorMetadataPopover.hide();
-    editorActiveFilename = '';
+    setEditorActiveFilename('');
     document.getElementById('editor-inspector').classList.remove('open');
     document.querySelector('.editor-workspace').classList.remove('has-selection');
     document.querySelectorAll('#movie-list .movie-row').forEach(row => row.classList.remove('active'));
     renderEditorInspector();
 }
 
+function setEditorActiveFilename(filename) {
+    if (editorActiveFilename !== filename) {
+        editorVariants = null;
+        updateEditorVariants = null;
+    }
+    editorActiveFilename = filename;
+}
+
 function renderEditorInspector() {
     inspectorMetadataPopover.hide();
-    editorCandidateRequest++;
     const content = document.getElementById('editor-inspector-content');
     content.replaceChildren();
     content.dataset.filename = editorActiveFilename;
@@ -1160,12 +1168,18 @@ function renderEditorInspector() {
         const option = editorElement('option', '', label); option.value = value; type.appendChild(option);
     }
     type.value = mediaTypesCache[movie.filename] || 'auto';
-    type.onchange = () => cacheEditorValue(mediaTypesCache, movie.filename, type.value);
+    type.onchange = () => {
+        cacheEditorValue(mediaTypesCache, movie.filename, type.value);
+        clearEditorVariants(movie.filename);
+    };
     typeLabel.appendChild(type);
     const hintLabel = editorElement('label', '', 'Підказка для пошуку');
     const hint = editorElement('input', 'hint-input');
     hint.type = 'text'; hint.placeholder = 'Назва, IMDb ID або посилання'; hint.value = hintsCache[movie.filename] || '';
-    hint.oninput = () => cacheEditorValue(hintsCache, movie.filename, hint.value);
+    hint.oninput = () => {
+        cacheEditorValue(hintsCache, movie.filename, hint.value);
+        clearEditorVariants(movie.filename);
+    };
     hintLabel.appendChild(hint);
     fields.append(typeLabel, hintLabel);
     content.appendChild(fields);
@@ -1259,27 +1273,65 @@ function renderEditorInspector() {
     };
     const candidatesPanel = editorElement('div', 'inspector-candidates');
     content.appendChild(candidatesPanel);
-    const proposal = individualFixCandidates.get(movie.filename);
-    if (proposal) candidatesPanel.appendChild(renderEditorCandidate(movie.filename, proposal));
-    candidatesButton.onclick = async () => {
-        const filename = movie.filename;
-        const request = ++editorCandidateRequest;
-        candidatesButton.disabled = true;
-        candidatesPanel.textContent = 'Пошук варіантів…';
-        try {
-            const {candidates, warning} = await SearchTMDBVariants(candidateSearchPayload(filename, hintsCache, mediaTypesCache));
-            if (request !== editorCandidateRequest || editorActiveFilename !== filename) return;
-            candidatesPanel.replaceChildren();
-            const status = candidateStatus(candidates);
-            if (status.kind === 'empty') candidatesPanel.textContent = status.text;
-            else for (const candidate of (candidates || []).slice(0, 5)) candidatesPanel.appendChild(renderEditorCandidate(filename, candidate));
-            if (warning) candidatesPanel.appendChild(editorElement('p', '', 'Пошук TMDB завершено частково.'));
-        } catch (error) {
-            if (request === editorCandidateRequest) candidatesPanel.textContent = candidateStatus(null, error).text;
-        } finally {
-            candidatesButton.disabled = false;
+    mountEditorVariants(movie.filename, candidatesButton, candidatesPanel);
+}
+
+function clearEditorVariants(filename) {
+    if (filename !== editorActiveFilename) return;
+    editorVariants = null;
+    updateEditorVariants?.();
+}
+
+function mountEditorVariants(filename, button, panel) {
+    updateEditorVariants = () => {
+        const operation = editorVariants;
+        const busy = operation?.busy === true;
+        button.disabled = busy || !!repairingFilename;
+        button.setAttribute('aria-busy', String(busy));
+        panel.replaceChildren();
+        if (!operation) {
+            const proposal = individualFixCandidates.get(filename);
+            if (proposal) panel.appendChild(renderEditorCandidate(filename, proposal));
+            return;
         }
+        const close = editorElement('button', 'inspector-secondary', 'Закрити варіанти');
+        close.type = 'button';
+        close.onclick = () => {
+            clearEditorVariants(filename);
+            button.focus();
+        };
+        panel.appendChild(close);
+        const status = candidateStatus(operation.candidates, operation.error);
+        if (busy || status.text) {
+            const message = editorElement('p', '', busy ? 'Пошук варіантів…' : status.text);
+            message.setAttribute('role', status.kind === 'error' ? 'alert' : 'status');
+            panel.appendChild(message);
+        }
+        for (const candidate of (operation.candidates || []).slice(0, 5)) {
+            panel.appendChild(renderEditorCandidate(filename, candidate));
+        }
+        if (operation.warning) panel.appendChild(editorElement('p', '', 'Пошук TMDB завершено частково.'));
     };
+    updateEditorVariants();
+    button.onclick = () => searchEditorVariants(filename);
+}
+
+async function searchEditorVariants(filename) {
+    if (filename !== editorActiveFilename) return;
+    const operation = {busy: true};
+    editorVariants = operation;
+    updateEditorVariants?.();
+    try {
+        const {candidates, warning} = await SearchTMDBVariants(candidateSearchPayload(filename, hintsCache, mediaTypesCache));
+        Object.assign(operation, {candidates, warning});
+    } catch (error) {
+        operation.error = error;
+    } finally {
+        if (editorVariants === operation && editorActiveFilename === filename) {
+            operation.busy = false;
+            updateEditorVariants?.();
+        }
+    }
 }
 
 function renderEditorCandidate(filename, candidate, inMovieView = false) {
@@ -1316,6 +1368,7 @@ function renderEditorCandidate(filename, candidate, inMovieView = false) {
             await ConfirmTMDBCandidate(candidateConfirmPayload(filename, candidate));
             individualFixCandidates.delete(filename);
             individualFixFeedback.delete(filename);
+            clearEditorVariants(filename);
             await loadMovies(filename);
             await loadStats();
         }

@@ -6,6 +6,7 @@ import './folder-tables.test.mjs';
 import './config-editor.test.mjs';
 import './about-dialog.test.mjs';
 import './individual-fix.test.mjs';
+import './editor-variants.test.mjs';
 import { metadataValues, matchesCollectionSearch } from './metadata.js';
 import { shouldKeepEditorInspector } from './editor-state.js';
 

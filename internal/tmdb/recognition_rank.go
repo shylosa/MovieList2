@@ -3,6 +3,7 @@ package tmdb
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -83,13 +84,17 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 		if query.source == "folder_context" {
 			continue // A contradictory basename must supply its own proof.
 		}
+		recovery := query.source == "reverse_transliteration" || query.source == "plural_normalization"
 		for _, title := range titles {
 			proof := matchTitle(query.title, title.title)
 			if cross := commonScriptTitle(query.title, title.title); cross.class > proof.class {
 				proof = cross
 			}
 			proof.source, proof.query = query.source+":"+title.source, query.title
-			proof.transformed = proof.transformed || query.source == "homoglyph" || query.source == "transliteration"
+			if recovery && (proof.class != titleExact || verified && strings.HasPrefix(title.source, "search_")) {
+				continue
+			}
+			proof.transformed = proof.transformed || query.source == "homoglyph" || recovery
 			if verified && proof.class == titleExact && proof.transformed {
 				switch p.key.kind {
 				case MediaTypeTV:
@@ -98,6 +103,9 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 					}
 				case MediaTypeMovie:
 					if r.targetYear == 0 || p.year == 0 || abs(r.targetYear-p.year) > 1 {
+						continue
+					}
+					if query.source == "plural_normalization" && !r.featureWithExactYear(p) {
 						continue
 					}
 				}
@@ -331,8 +339,9 @@ func (r *fileRecognition) choose() recognitionDecision {
 			default:
 				allowed = append(allowed, p)
 			}
-		case p.proof.class < titleExact && (p.proof.class != titleStrong || p.proof.match == "transliterated_strong" || p.key.kind != MediaTypeMovie ||
-			year > yearAdjacent || runtimeRank(p.runtime) != 0):
+		case p.proof.class < titleExact && (p.proof.class != titleStrong ||
+			!r.strongIndependentMovieProof(p) && (p.proof.match == "transliterated_strong" ||
+				p.key.kind != MediaTypeMovie || year > yearAdjacent || runtimeRank(p.runtime) != 0)):
 			reason = "insufficient_title_evidence"
 		case p.country == countryBlocked:
 			reason = AutomaticCountryRejection
@@ -390,13 +399,18 @@ func (r *fileRecognition) choose() recognitionDecision {
 		}
 	}
 	reviewCompetitor := false
+	independent := r.hasIndependentMovieEvidence(best)
+	competitionFloor := best.direct.class
+	if independent {
+		competitionFloor = max(titleStrong, competitionFloor)
+	}
 	for _, other := range r.order {
 		if !other.verified() && other.eligible && (other.direct.class == titleExact ||
-			(r.slots >= recognitionCandidateLimit && (best.proof.class == titleStrong && other.direct.class >= titleStrong ||
-				best.direct.class < titleExact && other.direct.class >= best.direct.class))) {
+			best.proof.class == titleStrong && other.direct.class >= titleStrong ||
+			r.slots >= recognitionCandidateLimit && best.direct.class < titleExact && other.direct.class >= competitionFloor) {
 			reason := "unverified_competitor"
 			searchYear := r.yearClass(other.key.kind, other.searchYear)
-			if other.key.kind == best.key.kind && r.hasIndependentMovieEvidence(best) {
+			if other.key.kind == best.key.kind && independent {
 				switch {
 				case searchYear == yearIncompatible:
 					reason = "unverified_search_year_incompatible"
@@ -419,6 +433,12 @@ func (r *fileRecognition) choose() recognitionDecision {
 		}) {
 			return recognitionDecision{}
 		}
+		if r.featureWithExactYear(best) && !reviewCompetitor {
+			return recognitionDecision{winner: best}
+		}
+		if reviewCompetitor {
+			return recognitionDecision{winner: best, review: "unverified_competitor_weaker"}
+		}
 		return recognitionDecision{winner: best, review: "transliterated_title"}
 	}
 	if best.proof.class == titleStrong {
@@ -426,6 +446,9 @@ func (r *fileRecognition) choose() recognitionDecision {
 			return p != best && p.proof.class == titleStrong
 		}) {
 			return recognitionDecision{}
+		}
+		if r.strongIndependentMovieProof(best) && !reviewCompetitor {
+			return recognitionDecision{winner: best}
 		}
 		return recognitionDecision{winner: best, review: "low_verification_score"}
 	}
@@ -461,10 +484,22 @@ func (r *fileRecognition) logCompetitor(candidate, competitor *recognitionCandid
 // Search dates only discount a distant competitor when typed Details
 // already corroborate a movie with strong independent filename evidence.
 func (r *fileRecognition) hasIndependentMovieEvidence(p *recognitionCandidate) bool {
-	return p.movie != nil && p.country != countryBlocked && p.proof.class == titleExact &&
-		!p.proof.transformed && p.runtime >= 60 && r.movieYear(p) <= yearAdjacent &&
-		r.prove(p, r.candidateTitles(p)[len(p.observed):], true).class == titleExact
+	return p.movie != nil && p.country != countryBlocked && p.runtime >= 60 && r.movieYear(p) <= yearAdjacent &&
+		(r.independentAIProof(p).class >= titleTransliterated || r.strongIndependentMovieProof(p))
 }
+
+func (r *fileRecognition) featureWithExactYear(p *recognitionCandidate) bool {
+	return r.kind == MediaTypeMovie && p.movie != nil && p.runtime >= 60 && r.movieYear(p) == yearExact
+}
+
+func (r *fileRecognition) strongIndependentMovieProof(p *recognitionCandidate) bool {
+	return r.featureWithExactYear(p) && !r.dualTitle && p.proof.class == titleStrong &&
+		p.proof.score >= 0.97 && !strings.Contains(p.proof.source, ":search_") &&
+		significantRunes(normalizeForCompare(p.proof.query)) >= 10 &&
+		slices.Equal(titleNumbers.FindAllString(p.proof.query, -1), titleNumbers.FindAllString(p.proof.title, -1))
+}
+
+var titleNumbers = regexp.MustCompile(`[0-9]+`)
 
 func (r *fileRecognition) compare(a, b *recognitionCandidate, includeCountryAndRuntime bool) int {
 	if result := cmp.Compare(a.proof.class, b.proof.class); result != 0 {

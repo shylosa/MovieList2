@@ -82,6 +82,9 @@ export function shouldKeepEditorInspector(filename, movies, visibleMovies, prese
 }
 
 export function candidateStatus(candidates, error = null) {
+    if (error?.name === 'AbortError' || /\bcontext cancel(?:l)?ed\b/i.test(String(error))) {
+        return {kind: 'cancelled', text: 'Пошук скасовано'};
+    }
     if (error) return {kind: 'error', text: `Помилка пошуку: ${error}`};
     if (!candidates || candidates.length === 0) return {kind: 'empty', text: 'Нічого не знайдено'};
     return {kind: 'ready', text: ''};

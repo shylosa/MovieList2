@@ -178,51 +178,98 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	if parent, _ := r.parentTitle(); parent != "" && (len(r.queries) == 0 || r.parsed.UseParentTitle) {
 		r.addQuery(titleQuery{parent, "folder"})
 	}
-	var proposed []*recognitionCandidate
+	attempted := make(map[recognitionID]bool)
 	if selection != "" {
 		for _, candidate := range r.order {
 			if candidate.key.String() == selection {
-				proposed = append(proposed, candidate)
-				break
+				return r.verifyProposals(ctx, []*recognitionCandidate{candidate}, attempted, selection, title, year)
 			}
 		}
-	} else {
-		var err error
-		if proposed, err = r.searchHypothesis(title, r.kind, year); err != nil {
-			return nil, TMDBCandidate{}, "ai_search_failed", err
+		return nil, TMDBCandidate{}, "candidate_not_found", nil
+	}
+
+	kinds := []MediaType{r.kind}
+	if !r.parsed.StrictTV && r.parsed.ExplicitType == "" {
+		other := MediaTypeTV
+		if r.kind == MediaTypeTV {
+			other = MediaTypeMovie
 		}
-		if len(proposed) == 0 && !r.parsed.StrictTV && r.parsed.ExplicitType == "" {
-			other := MediaTypeTV
-			if r.kind == MediaTypeTV {
-				other = MediaTypeMovie
-			}
-			logger.Info("ai_tmdb_typed_fallback", "media_type", other, "reason_code", "primary_no_plausible_candidate")
-			if proposed, err = r.searchHypothesis(title, other, year); err != nil {
+		kinds = append(kinds, other)
+	}
+	var hint TMDBCandidate
+	reason := "tmdb_no_match"
+	for _, kind := range kinds {
+		if kind != r.kind {
+			logger.Info("ai_tmdb_typed_fallback", "media_type", kind, "reason_code", "primary_no_plausible_candidate")
+		}
+		keys, yearSource := r.hypothesisKeys(title, kind, year)
+		hadCandidates := false
+		var unresolvedPage []*recognitionCandidate
+		for _, key := range keys {
+			page, err := r.searchHypothesis(key, yearSource)
+			if err != nil {
 				return nil, TMDBCandidate{}, "ai_search_failed", err
 			}
+			for _, p := range r.order {
+				p.direct = r.prove(p, p.observed[:priorSearch[p]], false)
+			}
+			proposed, overflow := r.rankHypothesis(key, slices.Concat(unresolvedPage, page), title, attempted)
+			hadCandidates = hadCandidates || len(proposed) > 0 || overflow
+			var info *MovieInfo
+			var candidateHint TMDBCandidate
+			result := "tmdb_no_match"
+			switch {
+			case overflow:
+				result = "ambiguous_tmdb_hypothesis"
+				// Keep competitors from the filtered page when the fallback
+				// ranks an overlapping or narrower page.
+				unresolvedPage = page
+			case len(proposed) > 0:
+				info, candidateHint, result, err = r.verifyProposals(ctx, proposed, attempted, "", title, year)
+				if err != nil {
+					return info, candidateHint, result, err
+				}
+			}
+			if key.year > 0 {
+				fallback := "search_without_year"
+				if info != nil {
+					fallback = "verified_with_year"
+				}
+				logger.Debug("ai_tmdb_year_decision", "media_type", kind, "query_year", key.year,
+					"reason_code", fallback, "verification_result", result)
+			}
+			if info != nil || result == AutomaticCountryRejection {
+				return info, candidateHint, result, nil
+			}
+			if result != "tmdb_no_match" && result != "verification_budget_exhausted" || reason == "tmdb_no_match" {
+				reason = result
+			}
+			if candidateHint.TMDBID > 0 {
+				if hint.TMDBID > 0 && (hint.TMDBID != candidateHint.TMDBID || hint.MediaType != candidateHint.MediaType) {
+					return nil, TMDBCandidate{}, "multiple_verified_hypotheses", nil
+				}
+				hint = candidateHint
+			}
+		}
+		if hadCandidates {
+			break
 		}
 	}
-	for _, p := range r.order {
-		p.direct = r.prove(p, p.observed[:priorSearch[p]], false)
+	if reason != "filename_title_unverified" {
+		hint = TMDBCandidate{}
 	}
-	if len(proposed) == 0 {
-		if selection != "" {
-			return nil, TMDBCandidate{}, "candidate_not_found", nil
-		}
-		return nil, TMDBCandidate{}, "tmdb_no_match", nil
-	}
-	if len(proposed) > recognitionCandidateLimit {
-		for _, p := range proposed {
-			logger.Debug("ai_verification_competitor", "competitor", p.key.String(), "reason_code", "hypothesis_candidate_limit")
-		}
-		return nil, TMDBCandidate{}, "ambiguous_tmdb_hypothesis", nil
-	}
+	return nil, hint, reason, nil
+}
+
+func (r *fileRecognition) verifyProposals(ctx context.Context, proposed []*recognitionCandidate, attempted map[recognitionID]bool, selection, title string, year int) (*MovieInfo, TMDBCandidate, string, error) {
+	logger := utils.LoggerWithTrace(ctx)
 	allowed := make(map[recognitionID]bool)
 	lastRejection := ""
 	for _, p := range proposed {
 		p.ctx = utils.LogScope(ctx, nil, "details_identity", p.key.String())
 		reused := p.verified()
 		if !reused {
+			attempted[p.key] = true
 			if err := r.verify(p, "alternative_titles,translations"); err != nil {
 				if errors.Is(err, ErrNotFound) {
 					lastRejection = "candidate_not_found"
@@ -293,7 +340,7 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	}
 	decision := r.choose()
 	if p := decision.winner; p != nil && allowed[p.key] &&
-		(p.proof.class >= titleTransliterated) && decision.review != "ambiguous_exact" {
+		(p.proof.class >= titleTransliterated || r.strongIndependentMovieProof(p)) && decision.review != "ambiguous_exact" {
 		info, err := r.catalog(decision)
 		return info, TMDBCandidate{}, "", err
 	}
@@ -330,11 +377,8 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	return nil, TMDBCandidate{}, "multiple_verified_hypotheses", nil
 }
 
-func (r *fileRecognition) searchHypothesis(title string, kind MediaType, aiYear int) ([]*recognitionCandidate, error) {
-	locale := "en-US"
-	if utils.HasCyrillic(title) && !hasLatin(title) {
-		locale = "uk-UA"
-	}
+func (r *fileRecognition) hypothesisKeys(title string, kind MediaType, aiYear int) ([]searchKey, string) {
+	locale := primarySearchLanguage(title)
 	logger := utils.LoggerWithTrace(r.ctx)
 	keys := []searchKey{{kind: kind, query: title, locale: locale}}
 	year, source := 0, "none"
@@ -355,44 +399,108 @@ func (r *fileRecognition) searchHypothesis(title string, kind MediaType, aiYear 
 			keys = append([]searchKey{{kind: kind, query: title, locale: locale, year: year}}, keys...)
 		}
 	}
-	var results, proposed []*recognitionCandidate
-	for _, key := range keys {
-		_, searched := r.searched[key]
-		yearSource := source
-		if key.year == 0 {
-			yearSource = "none"
+	return keys, source
+}
+
+func (r *fileRecognition) searchHypothesis(key searchKey, yearSource string) ([]*recognitionCandidate, error) {
+	logger := utils.LoggerWithTrace(r.ctx)
+	page, searched := r.searched[key.index()]
+	if key.year == 0 {
+		yearSource = "none"
+	}
+	logger.Info("ai_tmdb_propose_route", "query", utils.DiagnosticText(key.query), "search_language", key.locale,
+		"detected_media_type", r.kind, "media_type", key.kind, "query_year", key.year, "year_source", yearSource, "search_reused", searched)
+	if !searched {
+		utils.CountRequest(r.ctx, "tmdb.ai_search")
+		logger.Info("ai_tmdb_search", "media_type", key.kind, "query_year", key.year)
+		if err := r.readSearch(key); err != nil {
+			return nil, err
 		}
-		logger.Info("ai_tmdb_propose_route", "query", utils.DiagnosticText(title), "search_language", locale,
-			"detected_media_type", r.kind, "media_type", kind, "query_year", key.year, "year_source", yearSource, "search_reused", searched)
-		if !searched {
-			utils.CountRequest(r.ctx, "tmdb.ai_search")
-			logger.Info("ai_tmdb_search", "media_type", kind, "query_year", key.year)
-			if err := r.readSearch(key); err != nil {
-				return nil, err
+		page = r.searched[key.index()]
+	}
+	logger.Debug("ai_tmdb_search_results", "query", utils.DiagnosticText(key.query), "search_language", key.locale,
+		"query_year", key.year, "media_type", key.kind, "candidate_ids", candidateIDs(page))
+	return page, r.ctx.Err()
+}
+
+func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandidate, title string, attempted map[recognitionID]bool) ([]*recognitionCandidate, bool) {
+	type ranked struct {
+		candidate   *recognitionCandidate
+		file, title int
+		year        int
+	}
+	var compatible []ranked
+	seen := make(map[recognitionID]bool, len(page))
+	logger := utils.LoggerWithTrace(r.ctx)
+	for _, p := range page {
+		if seen[p.key] {
+			continue
+		}
+		seen[p.key] = true
+		year := p.searchYear
+		fileClass := p.direct.class
+		if p.verified() {
+			year = p.year
+			fileClass = r.independentAIProof(p).class
+		}
+		yearRank := r.yearClass(key.kind, year)
+		reason := ""
+		switch {
+		case p.country == countryBlocked:
+			reason = AutomaticCountryRejection
+		case yearRank == yearIncompatible:
+			reason = "filename_year_mismatch"
+		case key.kind == MediaTypeMovie && key.year > 0 && year > 0 && abs(year-key.year) > 2:
+			reason = "search_year_mismatch"
+		case attempted[p.key] && !p.verified():
+			reason = "typed_details_already_attempted"
+		}
+		if reason != "" {
+			logger.Debug("ai_verification_competitor", "competitor", p.key.String(), "reason_code", reason)
+			continue
+		}
+		titleClass := titleNone
+		for _, t := range r.candidateTitles(p) {
+			titleClass = max(titleClass, matchTitle(title, t.title).class)
+		}
+		compatible = append(compatible, ranked{p, fileClass, titleClass, yearRank})
+	}
+	compare := func(a, b ranked) int {
+		return cmp.Or(cmp.Compare(b.file, a.file), cmp.Compare(a.year, b.year), cmp.Compare(b.title, a.title))
+	}
+	slices.SortStableFunc(compatible, compare)
+	hasRelevantTitle := slices.ContainsFunc(compatible, func(p ranked) bool {
+		return p.title >= titleStrong || p.file >= titleStrong
+	})
+	var proposed []*recognitionCandidate
+	remaining := recognitionCandidateLimit - len(attempted)
+	overflow := false
+	for _, p := range compatible {
+		reason := ""
+		switch {
+		case p.title < titleStrong && p.file < titleStrong && (hasRelevantTitle || len(compatible) > recognitionCandidateLimit):
+			reason = "insufficient_search_title_evidence"
+		case !p.candidate.verified() && remaining == 0:
+			reason = "hypothesis_candidate_limit"
+			if len(proposed) == 0 || compare(p, compatible[0]) == 0 {
+				overflow = true
+				reason = "equivalent_candidate_outside_details_budget"
+			}
+		default:
+			proposed = append(proposed, p.candidate)
+			if !p.candidate.verified() {
+				remaining--
 			}
 		}
-		ids := make([]string, 0, len(r.searched[key]))
-		for _, p := range r.searched[key] {
-			ids = append(ids, p.key.String())
-			if !slices.Contains(results, p) {
-				results = append(results, p)
-			}
-		}
-		logger.Debug("ai_tmdb_search_results", "query", utils.DiagnosticText(title), "search_language", locale,
-			"query_year", key.year, "media_type", kind, "candidate_ids", ids)
-	}
-	for _, p := range results {
-		if slices.ContainsFunc(r.candidateTitles(p), func(t observedTitle) bool {
-			return matchTitle(title, t.title).class >= titleStrong
-		}) {
-			proposed = append(proposed, p)
+		if reason != "" {
+			logger.Debug("ai_verification_competitor", "competitor", p.candidate.key.String(), "reason_code", reason,
+				"file_title_class", titleClasses[p.file], "hypothesis_title_class", titleClasses[p.title], "year_class", p.year)
 		}
 	}
-	// A small page can have a matching alias that Search did not show.
-	if len(proposed) == 0 && len(results) <= recognitionCandidateLimit {
-		return results, nil
-	}
-	return proposed, nil
+	logger.Debug("ai_hypothesis_ranked", "media_type", key.kind, "query_year", key.year,
+		"unique_candidates", len(seen), "compatible_candidates", len(compatible), "verification_candidates", candidateIDs(proposed),
+		"details_budget_remaining", remaining, "equivalent_outside_budget", overflow)
+	return proposed, overflow
 }
 
 func (r *fileRecognition) independentAIProof(p *recognitionCandidate) titleEvidence {

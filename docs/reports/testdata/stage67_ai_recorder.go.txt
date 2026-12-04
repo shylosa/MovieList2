@@ -31,6 +31,167 @@ type capturedAIAttempt struct {
 	Rows []json.RawMessage
 }
 
+// The identities come from owner confirmations. HTTP bodies below are
+// synthetic, including every alias and every competing row.
+func TestStage673QualityRecovery(t *testing.T) {
+	type result struct {
+		Case, Oracle, Identity, Reason, B1 string
+		RecoveryResult, VerificationReason string
+		Review                             bool
+		ManualRank, ManualGET              int
+		AI, Search, Details, GET           int
+		ElapsedMS                          int64
+	}
+	cases := []struct {
+		name, file, original, search, alias, locale, propose string
+		id, year, runtime, clutter                           int
+	}{
+		{"Chelovek s meshkom", "Chelovek.s.meshkom.2026.mkv", "Bagman", "Человек с мешком", "Человек с мешком", "ru-RU", "", 1137888, 2026, 93, 0},
+		{"Ebigejl", "Ebigejl.2024.mkv", "Abigail", "Эбигейл", "Эбигейл", "ru-RU", "Abigail", 1111873, 2024, 109, 19},
+		{"Abigail with year", "Ebigejl.2024.mkv", "Abigail", "", "Эбигейл", "", "Abigail", 1111873, 2024, 109, 19},
+		{"Konec tura", "Konec.tura.2015.mkv", "The End of the Tour", "Конец тура", "Конец тура", "ru-RU", "Konec tura", 249688, 2015, 106, 0},
+		{"Plennicy", "Plennicy.2013.mkv", "Prisoners", "Пленницы", "Пленницы", "ru-RU", "Plennicy", 146233, 2013, 153, 0},
+		{"Ubiystvennyiy podkast", "Ubiystvennyiy.podkast.2022.mkv", "Susie Searches", "Убийственный подкаст", "Убийственный подкаст", "ru-RU", "Deadly Podcast", 842948, 2023, 105, 0},
+		{"Uspet Do Polunochi", "Uspet.Do.Polunochi.1988.mkv", "Midnight Run", "Успеть до полуночи", "Успеть до полуночи", "ru-RU", "Midnight Run", 9013, 1988, 126, 19},
+		{"Vrag", "Vrag.2013.mkv", "Enemy", "Враг", "Враг", "ru-RU", "", 181886, 2014, 91, 0},
+		{"Taking Chance with alias", "Zabiraja.Chjensa.2009.mkv", "Taking Chance", "Забирая Чэнса", "Забирая Чэнса", "ru-RU", "Taking Chance", 25405, 2009, 77, 14},
+		{"Taking Chance without alias", "Zabiraja.Chjensa.2009.mkv", "Taking Chance", "Забирая Чэнса", "", "ru-RU", "Taking Chance", 25405, 2009, 77, 14},
+		{"The Good Shepherds", "The.Good.Shepherds.2006.mkv", "The Good Shepherd", "The Good Shepherd", "", "en-US", "The Good Shepherd", 1247, 2006, 167, 3},
+		{"Kanikuly mechty", "Kanikuly.mechty.2014.mkv", "What We Did on Our Holiday", "Каникулы мечты", "Каникулы мечты", "ru-RU", "The Rewrite", 276843, 2014, 95, 0},
+		{"Podarok", "Podarok.2015.mkv", "The Gift", "Подарок", "Подарок", "ru-RU", "Podarok", 328425, 2015, 108, 0},
+		{"Sekretnyi Agent", "Sekretnyi.Agent.2017.mkv", "Unlocked", "Секретный агент", "Секретный агент", "ru-RU", "Sekretnyy agent", 291276, 2017, 98, 0},
+		{"Odnim menshe", "Odnim.menshe.2013.mkv", "Dead Man Down", "Одним менше", "", "ru-RU", "Odnim menshe", 102362, 2013, 118, 0},
+		{"xXx State of the Union", "Tri.Iksa.2.Novy'y.Uroven'.2005.mkv", "xXx: State of the Union", "", "Три икса 2: Новый уровень", "", "xXx: State of the Union", 11679, 2005, 101, 0},
+	}
+	var outcomes []result
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			logs := filepath.Join(os.Getenv("MOVIELIST_STAGE671_TRACE_DIR"), strings.ReplaceAll(item.name, " ", "-"))
+			oldLogger := slog.Default()
+			utils.InitLogger(logs, utils.BuildMetadata{Mode: "offline_test"})
+			utils.SetLogLevel("DEBUG")
+			t.Cleanup(func() {
+				utils.CloseLogger()
+				utils.SetLogLevel("INFO")
+				slog.SetDefault(oldLogger)
+			})
+			a, dir := newTestAppDB(t, nil)
+			a.cfg.MediaFolderPath, a.cfg.PostersDir = dir, t.TempDir()
+			a.cfg.TMDBAPIKey, a.cfg.GeminiAPIKey = "fixture", "fixture"
+			a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
+			a.tmdbClient, a.aiClient = tmdb.NewClient(a.cfg), ai.NewClient(a.cfg)
+			o := result{Case: item.name, Oracle: fmt.Sprintf("movie:%d", item.id)}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				o.AI++
+				row := map[string]any{"request_id": "recognition-0", "action": "reject_all"}
+				if item.propose != "" {
+					row["action"], row["search_title"] = "propose", item.propose
+				}
+				payload, _ := json.Marshal([]any{row})
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, payload)
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+			a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				o.GET++
+				q, path := req.URL.Query(), req.URL.Path
+				body := `{"results":[]}`
+				date := fmt.Sprintf("%d-01-01", item.year)
+				switch {
+				case strings.HasPrefix(path, "/3/search/"):
+					o.Search++
+					var rows []string
+					query := q.Get("query")
+					localized := item.search != "" && strings.EqualFold(query, item.search) && q.Get("language") == item.locale
+					proposed := item.propose == item.original && strings.EqualFold(query, item.propose)
+					if path == "/3/search/movie" && (localized || proposed) {
+						display := item.original
+						if localized && item.alias != "" {
+							display = item.search
+						}
+						if proposed && q.Get("year") == "" {
+							for n := range item.clutter {
+								rows = append(rows, fmt.Sprintf(`{"id":%d,"title":%q,"release_date":"%d-01-01"}`, 800000+n, item.propose, 1970+n))
+							}
+						}
+						rows = append(rows, fmt.Sprintf(`{"id":%d,"title":%q,"original_title":%q,"release_date":%q}`, item.id, display, item.original, date))
+					}
+					body = `{"results":[` + strings.Join(rows, ",") + `]}`
+				case path == fmt.Sprintf("/3/movie/%d", item.id):
+					o.Details++
+					aliases := ""
+					if item.alias != "" {
+						aliases = fmt.Sprintf(`{"title":%q}`, item.alias)
+					}
+					body = fmt.Sprintf(`{"id":%d,"title":"Офіційна назва","original_title":%q,"release_date":%q,"runtime":%d,"overview":"Український опис подій.","alternative_titles":{"titles":[%s]},"translations":{"translations":[]},"credits":{"cast":[]}}`, item.id, item.original, date, item.runtime, aliases)
+				case path == fmt.Sprintf("/3/movie/%d/credits", item.id):
+					body = fmt.Sprintf(`{"id":%d,"cast":[]}`, item.id)
+				default:
+					t.Errorf("unexpected fixture route %s", path)
+					return nil, tmdb.ErrNotFound
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}))
+			// Manual A/B runs on a cold record. Its search cannot consume the
+			// automatic lookup's per-file context and request counters.
+			got, err := a.SearchTMDBCandidates(CandidateSearchRequest{Filename: item.file, MediaType: "auto"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, candidate := range got {
+				if fmt.Sprintf("%s:%d", candidate.MediaType, candidate.TMDBID) == o.Oracle {
+					o.ManualRank = i + 1
+					break
+				}
+			}
+			o.ManualGET, o.GET, o.Search = o.GET, 0, 0
+			start := time.Now()
+			a.recognizeAutomaticScan(t.Context(), []string{filepath.Join(dir, item.file)})
+			o.ElapsedMS = time.Since(start).Milliseconds()
+			movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), item.file)
+			if err != nil || movie == nil {
+				t.Fatalf("missing terminal record: %v", err)
+			}
+			o.Review, o.Reason = movie.NeedsReview, movie.ReviewReason
+			if movie.TmdbID > 0 {
+				o.Identity = fmt.Sprintf("%s:%d", movie.MediaType, movie.TmdbID)
+			}
+			if hint.TMDBID > 0 {
+				o.B1 = fmt.Sprintf("%s:%d", hint.MediaType, hint.TMDBID)
+			}
+			utils.CloseLogger()
+			trace, err := os.ReadFile(filepath.Join(logs, "app.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for line := range strings.SplitSeq(string(trace), "\n") {
+				var event struct {
+					Msg    string
+					Reason string `json:"reason_code"`
+				}
+				if json.Unmarshal([]byte(line), &event) != nil {
+					continue
+				}
+				switch event.Msg {
+				case "recognition_recovery_completed":
+					o.RecoveryResult = event.Reason
+				case "ai_verification_result":
+					o.VerificationReason = event.Reason
+				}
+			}
+			outcomes = append(outcomes, o)
+		})
+	}
+	bytes, err := json.MarshalIndent(outcomes, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("MOVIELIST_STAGE673_RESULT"), bytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStage672RecordedAIShapes(t *testing.T) {
 	data, err := os.ReadFile(os.Getenv("MOVIELIST_STAGE672_AI_SHAPES"))
 	if err != nil {

@@ -113,7 +113,8 @@ func TestRecognitionActionsUseIndependentEvidenceAndReuseDetails(t *testing.T) {
 		paths = append(paths, filepath.Join(dir, name))
 	}
 	result := a.recognizeAutomaticScan(t.Context(), paths)
-	if result.aiAccepted != 1 || result.unresolved != 4 || aiCalls != 1 || selectedDetails != 1 || proposalSearch != 4 || proposalFiltered != 2 {
+	// Beacon is verified with the filtered page. Only Unknown needs a search without the year.
+	if result.aiAccepted != 1 || result.unresolved != 4 || aiCalls != 1 || selectedDetails != 1 || proposalSearch != 3 || proposalFiltered != 2 {
 		t.Fatalf("scan=%+v AI=%d selected details=%d proposed search=%d with year=%d", result, aiCalls, selectedDetails, proposalSearch, proposalFiltered)
 	}
 	for i, name := range names {

@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -8,6 +9,130 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestQualityRecoveryIndependentTitle(t *testing.T) {
+	for _, tc := range []struct {
+		name, alias string
+		want        int
+	}{
+		{"confirmed by Details", `[{"title":"Человек с мешком"}]`, 1137888},
+		{"Search title alone", `[]`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/3/search/movie":
+					q := req.URL.Query()
+					if q.Get("query") == "Человек с мешком" && q.Get("language") == "ru-RU" {
+						return r2Response(200, `{"results":[{"id":1137888,"title":"Человек с мешком","release_date":"2026-01-01"}]}`)
+					}
+					return r2Response(200, r2Empty)
+				case "/3/search/tv":
+					return r2Response(200, r2Empty)
+				case "/3/movie/1137888":
+					return r2Response(200, stage26Movie(1137888, "Opaque", 2026, 91, "[]",
+						`,"alternative_titles":{"titles":`+tc.alias+`},"translations":{"translations":[]}`))
+				case "/3/movie/1137888/credits":
+					return r2Response(200, `{"id":1137888,"cast":[]}`)
+				default:
+					t.Fatalf("unexpected %s", req.URL.Path)
+					return nil, nil
+				}
+			})
+			const file = "Chelovek.s.meshkom.2026.mkv"
+			info, reason, err := c.RecognizeFromParsed(t.Context(), ParseFilename(file), file)
+			if err != nil || reason != "" || tc.want == 0 && info != nil ||
+				tc.want != 0 && (info == nil || info.TMDBID != tc.want || info.NeedsReview) {
+				t.Fatalf("result=%+v reason=%s error=%v calls=%v", info, reason, err, *calls)
+			}
+		})
+	}
+}
+
+func TestQualityRecoverySkipsErroredOrCancelledPrimary(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			return r2Response(404, `{}`)
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		if canceled {
+			cancel()
+		}
+		const file = "Chelovek.s.meshkom.2026.mkv"
+		info, _, err := c.RecognizeFromParsed(ctx, ParseFilename(file), file)
+		cancel()
+		wantCalls := 1
+		if canceled {
+			wantCalls = 0
+		}
+		if info != nil || err == nil || len(*calls) != wantCalls {
+			t.Fatalf("cancelled=%v result=%+v error=%v calls=%v", canceled, info, err, *calls)
+		}
+	}
+}
+
+func TestQualityHypothesisFiltersBeforeDetailsAndFallsBack(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		fallback, crowded bool
+	}{
+		{"verified with year", false, false},
+		{"unfiltered late compatible ID", true, false},
+		{"equivalent copies exceed budget", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var years []string
+			c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/3/search/movie":
+					year := req.URL.Query().Get("year")
+					years = append(years, year)
+					results := []string{}
+					if (year == "") != tc.crowded {
+						for i := range 19 {
+							release := 1980 + i
+							if tc.crowded {
+								release = 2009
+							}
+							results = append(results, fmt.Sprintf(`{"id":%d,"title":"Taking Chance","release_date":"%d-01-01"}`, 200+i, release))
+						}
+					}
+					release := 2009
+					if tc.fallback && year != "" && !tc.crowded {
+						release = 1999
+					}
+					results = append(results, fmt.Sprintf(`{"id":25405,"title":"Taking Chance","release_date":"%d-01-01"}`, release))
+					return r2Response(200, `{"results":[`+strings.Join(results, ",")+`]}`)
+				case "/3/movie/25405":
+					return r2Response(200, stage26Movie(25405, "Taking Chance", 2009, 77, "[]",
+						`,"alternative_titles":{"titles":[{"title":"Забирая Чэнса"}]},"translations":{"translations":[]}`))
+				case "/3/movie/25405/credits":
+					return r2Response(200, `{"id":25405,"cast":[]}`)
+				default:
+					t.Fatalf("unexpected request %s", req.URL.Path)
+					return nil, nil
+				}
+			})
+			const file = "Zabiraja.Chjensa.2009.mkv"
+			lookup := c.NewFileRecognition(t.Context(), ParseFilename(file), file)
+			wantYears := []string{"2009"}
+			if tc.fallback {
+				wantYears = append(wantYears, "")
+			}
+			info, hint, reason, err := lookup.VerifyHypothesis(t.Context(), "", "Taking Chance", 0)
+			if err != nil || hint.TMDBID > 0 || !slices.Equal(years, wantYears) {
+				t.Fatalf("result=%+v hint=%+v reason=%s err=%v calls=%v", info, hint, reason, err, *calls)
+			}
+			if tc.crowded {
+				if info != nil || reason != "ambiguous_tmdb_hypothesis" || c.RequestMetrics().DetailsCalls != 0 {
+					t.Fatalf("accepted one of equivalent titles: %+v, %s; calls=%v", info, reason, *calls)
+				}
+			} else if info == nil || info.NeedsReview || info.TMDBID != 25405 || c.RequestMetrics().DetailsCalls != 1 {
+				t.Fatalf("expected verified identity: %+v, %s; calls=%v", info, reason, *calls)
+			}
+		})
+	}
+}
 
 func TestProposeEndpointFollowsFileType(t *testing.T) {
 	for _, tc := range []struct {

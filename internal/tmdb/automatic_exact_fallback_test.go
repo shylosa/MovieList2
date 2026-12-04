@@ -42,6 +42,7 @@ func TestAutomaticExactFallback(t *testing.T) {
 		{
 			name: "ordinary_latin_regional_fallback", file: "Zhertva.obstoyatelstv.2024.mkv", query: "Жертва обстоятельств", locale: "uk-UA", endpoint: movie,
 			results: `{"results":[{"id":42,"title":"Жертва обстоятельств","release_date":"2024-01-01"}]}`,
+			aliases: `{"titles":[{"title":"Жертва обстоятельств"}]}`,
 			want:    r2Identity{MediaTypeMovie, 42}, wantDetails: 1,
 		},
 		{
@@ -71,6 +72,7 @@ func TestAutomaticExactFallback(t *testing.T) {
 		{
 			name: "soft_sign_regional_hit", file: "Centralnyj.dom.2024.mkv", query: "Центральный дом", locale: "ru-RU", endpoint: movie,
 			results: `{"results":[{"id":42,"title":"Центральный дом","release_date":"2024-01-01"}]}`,
+			aliases: `{"titles":[{"title":"Центральный дом"}]}`,
 			want:    r2Identity{MediaTypeMovie, 42}, wantDetails: 1, mustOmitYear: true,
 		},
 		{
