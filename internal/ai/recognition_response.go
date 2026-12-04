@@ -188,8 +188,16 @@ func parseRecognitionObject(row json.RawMessage, index int) RecognizedTitle {
 		value := fields[name]
 		d.fields = append(d.fields, name+":"+jsonFieldState(value))
 		if value != nil && string(value) != "null" && json.Unmarshal(value, targets[i]) != nil {
-			d.reject("invalid_field_type")
 			d.fieldErrors = append(d.fieldErrors, name+":invalid_field_type")
+			switch {
+			case name == "media_type" && item.Action == "propose":
+				d.normalized = append(d.normalized, "ignored_media_type")
+			case name == "year" && item.Action == "propose":
+				item.Year = nil
+				d.normalized = append(d.normalized, "discarded_invalid_year")
+			default:
+				d.reject("invalid_field_type")
+			}
 		}
 	}
 	validateRecognitionAction(&item, fields)
@@ -212,7 +220,7 @@ func validateRecognitionAction(item *RecognizedTitle, fields map[string]json.Raw
 			d.reject("contradictory_action_fields")
 		}
 	case "propose":
-		if title == "" || item.MediaType == "" {
+		if title == "" {
 			d.reject("missing_required_field")
 		}
 		if candidate != "" {
@@ -234,7 +242,12 @@ func validateRecognitionAction(item *RecognizedTitle, fields map[string]json.Raw
 		d.reject("invalid_action")
 	}
 	if item.Year != nil && (*item.Year < 1870 || *item.Year > time.Now().Year()+5) {
-		d.reject("invalid_year")
+		if item.Action == "propose" {
+			item.Year = nil
+			d.normalized = append(d.normalized, "discarded_invalid_year")
+		} else {
+			d.reject("invalid_year")
+		}
 	}
 	for _, name := range recognitionFields[2:] {
 		used := item.Action == "select" && name == "candidate" || item.Action == "propose" && name != "candidate"
@@ -305,7 +318,7 @@ func correlateRecognition(ctx context.Context, attempt recognitionAttempt, input
 				sameYear := other.Year == nil && first.Year == nil ||
 					other.Year != nil && first.Year != nil && *other.Year == *first.Year
 				if other.Action != first.Action || other.Candidate != first.Candidate ||
-					other.SearchTitle != first.SearchTitle || other.MediaType != first.MediaType || !sameYear {
+					other.SearchTitle != first.SearchTitle || other.Action != "propose" && other.MediaType != first.MediaType || !sameYear {
 					d.reject("conflicting_response")
 					break
 				}
@@ -320,7 +333,7 @@ func correlateRecognition(ctx context.Context, attempt recognitionAttempt, input
 		}
 		logger := utils.LoggerWithTrace(recognitionSlotContext(ctx, attempt, row.RequestID))
 		logger.Info("ai_recognition_object", "request_id", utils.DiagnosticText(row.RequestID), "object_index", d.index,
-			"action", utils.DiagnosticText(row.Action), "validation", validation, "reason_codes", d.reasons)
+			"action", utils.DiagnosticText(row.Action), "validation", validation, "reason_codes", d.reasons, "normalization", d.normalized)
 		var year any
 		if row.Year != nil {
 			year = *row.Year
@@ -386,11 +399,11 @@ func validateRecognitionIdentity(input FileRecognitionContext, row *RecognizedTi
 			}
 		}
 	case "propose":
-		if input.StrictTV && row.MediaType != "" && row.MediaType != "tv" {
-			d.reject("strict_media_type_mismatch")
-		}
-		if row.MediaType != "" && row.MediaType != "movie" && row.MediaType != "tv" {
-			d.reject("invalid_media_type")
+		if legacy := strings.TrimSpace(row.MediaType); legacy != "" {
+			d.normalized = append(d.normalized, "ignored_media_type")
+			if input.MediaType != "" && legacy != input.MediaType || input.StrictTV && legacy != "tv" {
+				d.normalized = append(d.normalized, "legacy_media_type_mismatch")
+			}
 		}
 	}
 }
@@ -401,7 +414,7 @@ func normalizeRecognitionObject(row *RecognizedTitle) {
 	case "select":
 		row.SearchTitle, row.MediaType, row.Year = "", "", nil
 	case "propose":
-		row.Candidate, row.SearchTitle = "", strings.TrimSpace(row.SearchTitle)
+		row.Candidate, row.SearchTitle, row.MediaType = "", strings.TrimSpace(row.SearchTitle), ""
 	default:
 		row.Candidate, row.SearchTitle, row.MediaType, row.Year = "", "", "", nil
 	}

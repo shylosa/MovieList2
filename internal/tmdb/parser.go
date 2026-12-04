@@ -16,7 +16,7 @@ import (
 // reSeason — детектор серіальних маркерів що go-ptn пропускає:
 // S07 (без епізоду), Season 3, сезон
 var (
-	reSeason           = regexp.MustCompile(`(?i)(?:s\d{1,3}e\d{1,4}|s\d{1,3}|e\d{1,4}|(?:season|episode|сезон|серія|серия)[ ._-]+\d{1,4}|\d{1,3}[ ._-]+(?:сезон|серія|серия))`)
+	reSeason           = regexp.MustCompile(`(?i)(?:s\d{1,3}e\d{1,4}|\d{1,3}x\d{1,4}|s\d{1,3}|e\d{1,4}|(?:season|episode|сезон|серія|серия)[ ._-]+\d{1,4}|\d{1,3}[ ._-]+(?:сезон|серія|серия))`)
 	reReleaseGroupTV   = regexp.MustCompile(`(?i)[ ._\[(-]+r[ ._-]*g[ ._-]+[\pL\pN_-]+.*$`)
 	rePunctFallback    = regexp.MustCompile(`[._]`)
 	reSpaceFallback    = regexp.MustCompile(`\s{2,}`)

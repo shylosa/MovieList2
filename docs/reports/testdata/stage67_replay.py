@@ -12,6 +12,7 @@ import tempfile
 sys.dont_write_bytecode = True
 
 BASELINE = "739e2a98c2b8a8c00be0cbe743558fb158de2707"
+STAGE672_BASELINE = "977fe0ebe2cd23678f8a95b9b1ebff9f585f4782"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 
@@ -44,10 +45,15 @@ def baseline_copy(destination, revision):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recovery", action="store_true", help="Compare recovery with the Stage 6/7 control")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--recovery", action="store_true", help="Compare recovery with the Stage 6/7 control")
+    mode.add_argument("--stabilization", action="store_true", help="Compare Stage 6/7.2 with 977fe0e")
     parser.add_argument("--controlled-only", action="store_true", help="Repeat only the AI and manual fixtures")
+    parser.add_argument("--recorded-log", type=Path, help="Reconstruct supported AI response shapes from the latest completed scan")
     args = parser.parse_args()
     revision = "3edc89d2de1a2e8c0c5e9462ee5473483e694720" if args.recovery else BASELINE
+    if args.stabilization:
+        revision = STAGE672_BASELINE
     source = HERE / "recognition-performance-recovery" / "replay.py"
     spec = importlib.util.spec_from_file_location("stage261", source)
     stage261 = importlib.util.module_from_spec(spec)
@@ -60,6 +66,14 @@ def main():
     env = os.environ | {"GOFLAGS": "", "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local", "GOWORK": "off"}
     env.setdefault("GOCACHE", str(work / "go-cache"))
     all_results = {"baseline_revision": revision}
+    if args.stabilization:
+        tape = HERE / "stage672_ai_shapes.json"
+        if args.recorded_log:
+            tape = work / tape.name
+            replay.write(tape, recorded_shapes(args.recorded_log))
+        env["MOVIELIST_STAGE672_AI_SHAPES"] = str(tape)
+        env["MOVIELIST_STAGE672_FIXTURES"] = "1"
+        all_results["recorded_ai_contract"] = {}
     for dataset in (() if args.controlled_only else ("composite", "synthetic")):
         folder = work / dataset
         folder.mkdir()
@@ -95,16 +109,56 @@ def main():
             str(source / "stage67_recorder_test.go"): str(HERE / "stage67_ai_recorder.go.txt"),
         }})
         env["MOVIELIST_STAGE67_RESULT"] = str(output)
-        env["MOVIELIST_STAGE671_FIXTURES"] = "1" if args.recovery else ""
-        env["MOVIELIST_STAGE671_TRACE_DIR"] = str(work / f"{label}-traces") if args.recovery else ""
+        env["MOVIELIST_STAGE671_FIXTURES"] = "1" if args.recovery or args.stabilization else ""
+        env["MOVIELIST_STAGE671_TRACE_DIR"] = str(work / f"{label}-traces") if args.recovery or args.stabilization else ""
+        env["MOVIELIST_STAGE672_AI_RESULT"] = str(work / f"{label}-recorded-ai.json")
         subprocess.run(["go", "test", "-overlay", str(overlay), ".", "-run", "^TestStage67ReplayRecognition$", "-count=1"],
                        cwd=source, env=env, check=True)
         all_results["controlled_ai_and_manual"][label] = replay.read(output)
-    if args.recovery:
+        if args.stabilization:
+            subprocess.run(["go", "test", "-overlay", str(overlay), ".", "-run", "^TestStage672RecordedAIShapes$", "-count=1"],
+                           cwd=source, env=env, check=True)
+            all_results["recorded_ai_contract"][label] = replay.read(Path(env["MOVIELIST_STAGE672_AI_RESULT"]))
+    if args.recovery or args.stabilization:
         rows = all_results["controlled_ai_and_manual"]
         all_results["controlled_metrics"] = {label: recovery_metrics(items) for label, items in rows.items()}
     replay.write(work / "comparison.json", all_results)
     print(json.dumps(all_results, indent=2, ensure_ascii=True))
+
+
+def recorded_shapes(path):
+    events = []
+    allowed = {"scan_completed", "ai_recognition_input", "ai_recognition_object_fields"}
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("msg") in allowed:
+            events.append((line_number, event))
+    scan = next(event for _, event in reversed(events) if event["msg"] == "scan_completed")["scan_id"]
+    batches = {}
+    for line_number, event in events:
+        if event.get("scan_id") != scan or event["msg"] == "scan_completed":
+            continue
+        attempts = batches.setdefault(event["batch_id"], {})
+        attempt = attempts.setdefault(event["api_request_id"], {"Technical": event["technical_attempt"], "Inputs": [], "Rows": []})
+        if event["msg"] == "ai_recognition_input":
+            attempt["Inputs"].append({name: event[name] for name in ("request_id", "media_type_hint", "strict_tv", "candidate_ids")})
+            continue
+        row = {}
+        for field in event["field_states"]:
+            name, kind, state = field.split(":")
+            if name not in {"request_id", "action", "candidate", "search_title", "media_type", "year"}:
+                raise ValueError(f"Unsupported field shape on line {line_number}")
+            if kind == "absent":
+                continue
+            value = None if kind == "null" else event[name]
+            if isinstance(value, str) and (value == "[redacted]" or "/" in value or "\\" in value):
+                raise ValueError(f"Redacted or path-like value on line {line_number}")
+            row[name] = value
+        attempt["Rows"].append(row)
+    return [[attempt for attempt in attempts.values()] for attempts in batches.values()]
 
 
 def recovery_metrics(items):
@@ -123,14 +177,15 @@ def recovery_metrics(items):
             verdict = "unknown" if not row["Oracle"] else "correct" if row["Oracle"] == row["Identity"] else "wrong"
             totals[f"{verdict}_{certainty}"] += 1
         if row["B1"]:
-            verdict = "unknown" if not row["Oracle"] else "correct" if row["Oracle"] == f'movie:{row["B1"]}' else "wrong"
+            typed_hint = f'{row.get("B1Type") or "movie"}:{row["B1"]}'
+            verdict = "unknown" if not row["Oracle"] else "correct" if row["Oracle"] == typed_hint else "wrong"
             totals[f"{verdict}_b1"] += 1
         if row["ManualRank"]:
             totals["manual_recall_at_5_hits"] += 1
         totals["unresolved"] += not row["Identity"] and not row["Case"].startswith("manual_")
         if row["Oracle"] and not row["Case"].startswith("manual_"):
             known_id = row["Identity"] == row["Oracle"]
-            known_hint = row["Oracle"] == f'movie:{row["B1"]}'
+            known_hint = row["Oracle"] == f'{row.get("B1Type") or "movie"}:{row["B1"]}'
             if not row["Identity"] and not known_hint and not row["ManualRank"]:
                 totals["unresolved_without_useful_candidate"] += 1
             totals["known_cases_needing_manual_action"] += not known_id or row["Review"]

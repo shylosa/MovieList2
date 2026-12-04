@@ -135,6 +135,9 @@ func (c *Client) NewFileRecognition(ctx context.Context, parsed ParsedFile, file
 	if parsed.StrictTV {
 		r.kind = MediaTypeTV
 	}
+	if parsed.ExplicitType != "" {
+		r.kind = parsed.ExplicitType
+	}
 	yearRole := "unknown"
 	switch {
 	case parsed.Year <= 0:
@@ -157,6 +160,23 @@ func (r *fileRecognition) Lookup() (*MovieInfo, string, error) {
 	}
 	utils.LoggerWithTrace(ctx).Info("filename_parsed", "filename", filepath.Base(r.filename), "clean_title", parsed.CleanTitle,
 		"year", parsed.Year, "year_role", r.yearRole, "media_type", r.kind, "strict_type", parsed.StrictTV, "imdb_id", parsed.IMDBID)
+	reason, reliability := "movie_default", "unknown"
+	switch {
+	case parsed.ExplicitType != "":
+		reason, reliability = "user_type", "explicit"
+	case parsed.StrictTV && isSeasonFolder(filepath.Base(filepath.Dir(r.filename))):
+		reason, reliability = "season_folder", "strict"
+	case parsed.StrictTV && parsed.UseParentTitle:
+		reason, reliability = "grouped_episodes", "strict"
+	case parsed.StrictTV:
+		reason, reliability = "episode_or_season_marker", "strict"
+	case r.kind == MediaTypeTV:
+		reason, reliability = "parser_tv_hint", "hint"
+	case normalizeForCompare(parsed.CleanTitle) != "" && !reOnlyDigits.MatchString(parsed.CleanTitle):
+		reason, reliability = "parsed_movie_hint", "hint"
+	}
+	utils.LoggerWithTrace(ctx).Info("recognition_media_type", "media_type", r.kind, "type_reliability", reliability, "reason_code", reason,
+		"marker", utils.DiagnosticText(reSeason.FindString(parsed.OriginalName)), "folder_title", utils.DiagnosticText(parsed.ParentDir))
 	decision, err := r.recognize()
 	if canceled := searchCancellation(ctx, err); canceled != nil {
 		return nil, "", canceled
@@ -187,7 +207,7 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 		if kind == "" {
 			kind = r.kind
 		}
-		if r.parsed.StrictTV && kind != MediaTypeTV {
+		if r.parsed.StrictTV && kind != MediaTypeTV || r.parsed.ExplicitType != "" && kind != r.parsed.ExplicitType {
 			return recognitionDecision{unresolved: "external_id_type_conflict"}, nil
 		}
 		explicit = &recognitionCandidate{key: recognitionID{kind, r.parsed.TMDBID}, ctx: r.ctx}
@@ -317,7 +337,7 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 		return decision, nil
 	}
 
-	if !r.parsed.StrictTV && normalizeForCompare(base) != "" && !r.hasVerifiedExact(r.kind) {
+	if !r.parsed.StrictTV && r.parsed.ExplicitType == "" && normalizeForCompare(base) != "" && !r.hasVerifiedExact(r.kind) {
 		other := MediaTypeTV
 		if r.kind == MediaTypeTV {
 			other = MediaTypeMovie
@@ -502,7 +522,7 @@ func (r *fileRecognition) findIMDb() (*recognitionCandidate, error) {
 	}
 	ids := make(map[recognitionID]bool)
 	for kind, list := range map[MediaType][]tmdbSearchResult{MediaTypeMovie: found.MovieResults, MediaTypeTV: found.TvResults} {
-		if r.parsed.StrictTV && kind != MediaTypeTV {
+		if r.parsed.StrictTV && kind != MediaTypeTV || r.parsed.ExplicitType != "" && kind != r.parsed.ExplicitType {
 			continue
 		}
 		for _, row := range list {

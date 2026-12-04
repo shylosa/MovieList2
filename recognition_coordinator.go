@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"movielist-app/internal/ai"
+	"movielist-app/internal/scanner"
 	"movielist-app/internal/storage"
 	"movielist-app/internal/tmdb"
 	"movielist-app/internal/utils"
@@ -110,7 +111,7 @@ type scanResult struct {
 }
 
 var (
-	groupedStrongEpisodeRE = regexp.MustCompile(`(?i)(?:^|[. _-])(?:s\d{1,2}e\d{1,3}|(?:season|episode|сезон|серія)\s*\d+)(?:$|[. _-])`)
+	groupedStrongEpisodeRE = regexp.MustCompile(`(?i)(?:^|[. _-])(?:s\d{1,2}e\d{1,3}|\d{1,3}x\d{1,4}|(?:season|episode|сезон|серія)\s*\d+)(?:$|[. _-])`)
 	groupedWeakEpisodeRE   = regexp.MustCompile(`(?:^|[. _-])(\d{1,3})(?:[. _-]|$)`)
 	groupedSpaceRE         = regexp.MustCompile(`\s+`)
 )
@@ -120,7 +121,10 @@ const groupedTVReviewReason = "grouped_tv_type_conflict"
 type groupedTVDecision struct {
 	useParentTitle bool
 	reason         string
+	episodeCount   int
 }
+
+type scanFolderEvidenceKey struct{}
 
 func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult {
 	totalFiles := len(paths)
@@ -128,7 +132,16 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 	sem := make(chan struct{}, 10) // Ліміт у 10 одночасних запитів до TMDB (rate-limit safe)
 	var wg sync.WaitGroup
 	var processedCount int32
-	groupTV := detectGroupedTV(ctx, paths)
+	folders, _ := ctx.Value(scanFolderEvidenceKey{}).(map[string]scanner.FolderEvidence)
+	var groupPaths []string
+	for _, path := range paths {
+		if folder, ok := folders[path]; ok {
+			groupPaths = append(groupPaths, folder.MainVideos...)
+		} else {
+			groupPaths = append(groupPaths, path)
+		}
+	}
+	groupTV := detectGroupedTV(ctx, groupPaths)
 
 	for _, path := range paths {
 		if ctx.Err() != nil {
@@ -179,18 +192,26 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 			)
 
 			parsed := tmdb.ParseFilename(path)
+			folder, inReleaseFolder := folders[path]
+			mainCount := len(folder.MainVideos)
+			if !inReleaseFolder {
+				mainCount = 1
+			}
+			logger.Info("recognition_folder_evidence", "primary_video_count", mainCount,
+				"auxiliary_video_count", folder.AuxiliaryCount, "release_folder", inReleaseFolder)
 			originalMediaType := parsed.MediaType
 			groupDecision, grouped := groupTV[path]
-			if grouped && groupDecision.reason == "adjacent_episode_numbers" &&
+			if grouped && groupDecision.useParentTitle && groupDecision.episodeCount > 0 &&
 				strings.EqualFold(filepath.Clean(filepath.Dir(path)), filepath.Clean(a.cfg.RootForPath(path))) {
 				grouped = false
 			}
 			if grouped {
 				parsed.MediaType = tmdb.MediaTypeTV
 				parsed.StrictTV = true
-				parsed.UseParentTitle = groupDecision.useParentTitle && groupDecision.reason == "adjacent_episode_numbers" &&
+				parsed.UseParentTitle = groupDecision.episodeCount > 0 && groupDecision.useParentTitle &&
 					isMeaningfulSeriesParent(parsed.ParentDir)
-				logger.Info("grouped_tv_applied", slog.String("reason", groupDecision.reason), slog.String("title", parsed.CleanTitle))
+				logger.Info("grouped_tv_applied", "reason", groupDecision.reason, "reason_code", groupDecision.reason, "episode_count", groupDecision.episodeCount,
+					"title", utils.DiagnosticText(parsed.CleanTitle))
 			}
 			unit.parsed = parsed
 			unit.lookup = a.tmdbClient.NewFileRecognition(fileCtx, parsed, path)
@@ -265,13 +286,21 @@ func detectGroupedTV(ctx context.Context, paths []string) map[string]groupedTVDe
 		}
 	}
 	for _, g := range groups {
+		if len(g.episodes) >= 5 {
+			for _, episodePaths := range g.episodes {
+				for _, path := range episodePaths {
+					result[path] = groupedTVDecision{useParentTitle: true, reason: "five_matching_episode_numbers", episodeCount: len(g.episodes)}
+				}
+			}
+			continue
+		}
 		for n, currentPaths := range g.episodes {
 			nextPaths, adjacent := g.episodes[n+1]
 			if !adjacent {
 				continue
 			}
 			for _, path := range append(currentPaths, nextPaths...) {
-				result[path] = groupedTVDecision{useParentTitle: true, reason: "adjacent_episode_numbers"}
+				result[path] = groupedTVDecision{useParentTitle: true, reason: "adjacent_episode_numbers", episodeCount: len(g.episodes)}
 			}
 		}
 	}
@@ -288,7 +317,8 @@ func isPlausibleWeakEpisode(base string, start, end, number int) bool {
 	if i := strings.LastIndexAny(prefix, ". _-"); i >= 0 {
 		lastToken = prefix[i+1:]
 	}
-	if lastToken == "part" || lastToken == "pt" || lastToken == "частина" || lastToken == "часть" || lastToken == "x" || lastToken == "h" {
+	switch lastToken {
+	case "part", "pt", "частина", "часть", "cd", "disc", "disk", "cut", "edition", "version", "x", "h":
 		return false
 	}
 	// Decimal audio layouts such as 5.1 and 7.1 are technical metadata. Do not
@@ -566,7 +596,7 @@ func verifyRecognitionAction(ctx context.Context, lookup *tmdb.FileRecognition, 
 	if action.Year != nil {
 		year = *action.Year
 	}
-	info, hint, reason, err := lookup.VerifyHypothesis(ctx, action.Candidate, strings.TrimSpace(action.SearchTitle), tmdb.MediaType(action.MediaType), year)
+	info, hint, reason, err := lookup.VerifyHypothesis(ctx, action.Candidate, strings.TrimSpace(action.SearchTitle), year)
 	if err != nil {
 		reason = cmp.Or(ai.BudgetReason(ctx), reason, "tmdb_verification_failed")
 		logger.Info("ai_verification_result", "action", action.Action, "outcome", "api_error", "reason_code", reason)

@@ -4,9 +4,44 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestProposeEndpointFollowsFileType(t *testing.T) {
+	for _, tc := range []struct {
+		name, filename string
+		explicit       MediaType
+		endpoints      []string
+		years          []string
+	}{
+		{"movie hint", "Zabiraja.Chjensa.2009.mkv", "", []string{"movie", "movie", "tv"}, []string{"2009", "", ""}},
+		{"strict TV episode", "Signal.1x03.2024.mkv", "", []string{"tv"}, []string{""}},
+		{"explicit movie", "Signal.2024.mkv", MediaTypeMovie, []string{"movie", "movie"}, []string{"2024", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var endpoints, years []string
+			c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+				endpoints = append(endpoints, strings.TrimPrefix(req.URL.Path, "/3/search/"))
+				query := req.URL.Query()
+				if query.Get("query") != "Відомий твір" || query.Has("first_air_date_year") {
+					t.Errorf("unexpected query %v", query)
+				}
+				years = append(years, query.Get("year"))
+				return r2Response(200, `{"results":[]}`)
+			})
+			parsed := ParseFilename(tc.filename)
+			parsed.ExplicitType = tc.explicit
+			lookup := c.NewFileRecognition(t.Context(), parsed, tc.filename)
+			info, hint, reason, err := lookup.VerifyHypothesis(t.Context(), "", "Відомий твір", 2020)
+			if err != nil || info != nil || hint.TMDBID != 0 || reason != "tmdb_no_match" ||
+				!slices.Equal(endpoints, tc.endpoints) || !slices.Equal(years, tc.years) {
+				t.Fatalf("result=%+v, hint=%+v, reason=%s, err=%v, endpoint=%v, years=%v", info, hint, reason, err, endpoints, years)
+			}
+		})
+	}
+}
 
 func TestStage261CompetitorPriorities(t *testing.T) {
 	for _, tc := range []struct {

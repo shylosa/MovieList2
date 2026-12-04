@@ -496,22 +496,19 @@ func TransliterationHintFromPath(path string) string {
 }
 
 var manualReverseSource = regexp.MustCompile(`(?i)^[a-z][a-z0-9' -]+$`)
-var manualReverseMarker = regexp.MustCompile(`\bvr|nkl|nnic|nsh|cht[yi]|[bdgklnrstv]ok\b|ovka\b|ivka\b|[a-z]{2,}ec\b|\biz [a-z]|\bv [a-z]|\bs [a-z]`)
 var manualAdjective = regexp.MustCompile(`(?i)n(?:yiy|yi)\b`)
 var manualCEnding = regexp.MustCompile(`(?i)ec\b`)
 var manualInfinitive = regexp.MustCompile(`(?i)([aeiy]t)\b`)
 var manualCHJE = regexp.MustCompile(`(?i)chje`)
+var manualTechnicalTitle = regexp.MustCompile(`(?i)^(?:tt\d{7,10}|(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?)(?:[ -]+(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?))*)$`)
 
 func manualReverseSpellings(title string) []string {
 	source := strings.TrimSpace(title)
-	if !manualReverseSource.MatchString(source) {
+	if !manualReverseSource.MatchString(source) || manualTechnicalTitle.MatchString(source) {
 		return nil
 	}
 	lower := strings.ToLower(source)
 	score, _ := isLikelySlavicTransliteration(source)
-	if score == 0 && !manualReverseMarker.MatchString(lower) {
-		return nil
-	}
 	source = manualAdjective.ReplaceAllString(source, "nyj")
 	source = manualCEnding.ReplaceAllString(source, "ets")
 	source = strings.ReplaceAll(source, "iyst", "ijst")
@@ -533,6 +530,16 @@ func manualReverseSpellings(title string) []string {
 		alternate = "\u042d" + strings.TrimPrefix(primary, "\u0415")
 	case strings.Contains(lower, "ivka"):
 		alternate = strings.ReplaceAll(primary, "\u0438\u0432\u043a\u0430", "\u0456\u0432\u043a\u0430")
+	}
+	if score == 0 {
+		// Only consider the singular of a long final word in an English
+		// title with a leading article. Keep the original query first.
+		words := strings.Fields(lower)
+		last := words[len(words)-1]
+		if len(words) >= 3 && words[0] == "the" && len(last) >= 5 && strings.HasSuffix(last, "s") &&
+			!strings.HasSuffix(last, "ss") && !strings.HasSuffix(last, "us") && !strings.HasSuffix(last, "is") {
+			alternate = source[:len(source)-1]
+		}
 	}
 	if alternate == "" || alternate == primary {
 		return []string{primary}
@@ -820,6 +827,7 @@ func mustAtoi(s string) int {
 
 type tmdbAliasResponse struct {
 	mediaType MediaType
+	id        int
 	titles    []string
 }
 
@@ -828,11 +836,15 @@ func (r *tmdbAliasResponse) UnmarshalJSON(data []byte) error {
 		Title string `json:"title"`
 	}
 	var payload struct {
+		ID      *int    `json:"id"`
 		Titles  []alias `json:"titles"`
 		Results []alias `json:"results"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return err
+	}
+	if payload.ID != nil && *payload.ID != r.id {
+		return errors.New("TMDB alternative titles identity mismatch")
 	}
 	items := payload.Titles
 	if r.mediaType == MediaTypeTV {
@@ -851,7 +863,7 @@ func (r *tmdbAliasResponse) UnmarshalJSON(data []byte) error {
 // getAlternativeTitles робить швидкий запит для отримання всіх аліасів
 func (c *Client) getAlternativeTitles(ctx context.Context, id int, mediaType MediaType) ([]string, error) {
 	url := fmt.Sprintf("%s/%s/%d/alternative_titles?api_key=%s", baseURL, mediaType, id, c.apiKey)
-	resp := tmdbAliasResponse{mediaType: mediaType}
+	resp := tmdbAliasResponse{mediaType: mediaType, id: id}
 	if err := c.doRequestWithRetry(ctx, url, &resp); err != nil {
 		return nil, err
 	}

@@ -100,11 +100,12 @@ func (a *App) emitEvent(ctx context.Context, name string, data ...interface{}) {
 	}
 }
 
-func (a *App) getDiskFiles(ctx context.Context) ([]string, error) {
+func (a *App) getDiskFiles(ctx context.Context) ([]string, map[string]scanner.FolderEvidence, error) {
 	if a.diskFileScanner != nil {
-		return a.diskFileScanner(ctx)
+		paths, err := a.diskFileScanner(ctx)
+		return paths, nil, err
 	}
-	return scanner.NewScanner(a.cfg).GetDiskFiles(ctx)
+	return scanner.NewScanner(a.cfg).GetDiskFilesWithEvidence(ctx)
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -726,7 +727,7 @@ func (a *App) RunScan() {
 		}
 
 		diskStarted := time.Now()
-		diskPaths, err := a.getDiskFiles(scanCtx)
+		diskPaths, folderEvidence, err := a.getDiskFiles(scanCtx)
 		utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "disk_walk",
 			"duration_ms", time.Since(diskStarted).Milliseconds())
 		if err != nil {
@@ -814,7 +815,7 @@ func (a *App) RunScan() {
 		a.logFront(fmt.Sprintf("📂 Файлів для обробки: %d", len(filesToProcess)))
 
 		// Автоматичне розпізнавання: TMDB → класифікація → commit → AI → TMDB-верифікація → commit.
-		recognition := a.recognizeAutomaticScan(scanCtx, filesToProcess)
+		recognition := a.recognizeAutomaticScan(context.WithValue(scanCtx, scanFolderEvidenceKey{}, folderEvidence), filesToProcess)
 
 		a.localizeScan(scanCtx, recognition.translationQueue)
 		metrics := counts.Snapshot()
@@ -1001,13 +1002,10 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result Candida
 	}
 
 	appendHint := !explicit && hint.Valid() && (filter == "" || filter == "auto" || filter == hint.MediaType)
-	reserveHint := appendHint && len(initial)+len(searched) < 5
 	fallbackReason := ""
 	switch {
 	case searchErr != nil:
 		fallbackReason = "search_error"
-	case appendHint:
-		fallbackReason = "b1_available"
 	case current != nil && current.TmdbID > 0:
 		fallbackReason = "current_identity_available"
 	case tmdb.HasReliableManualCandidate(searched, year):
@@ -1016,10 +1014,18 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result Candida
 	logger.Debug("candidate_search_b1", "b1_available", hint.Valid(), "b1_eligible", appendHint)
 	if fallbackReason == "" {
 		cleaned := cleanCandidateFilenameTitle(path)
+		source := "cleaned_filename"
+		if explicitTitle := candidateSearchTitle(request.Title, request.Filename); explicitTitle != "" && !utils.HasCyrillic(explicitTitle) {
+			cleaned, source = explicitTitle, "manual"
+		}
+		reason := "weak_primary"
+		if len(searched) == 0 {
+			reason = "empty_primary"
+		}
 		logger.Info("candidate_search_reverse_transliteration", "query", utils.DiagnosticText(cleaned),
-			"source", "cleaned_filename")
+			"source", source, "reason_code", reason)
 		more, err := a.tmdbClient.SearchManualCandidates(ctx, cleaned, year, filter, manual, true)
-		searched = tmdb.RankManualCandidates(append(searched, more...), year)
+		searched = append(searched, more...)
 		searchErr = err
 	} else {
 		logger.Debug("candidate_search_fallback_skipped", "reason_code", fallbackReason)
@@ -1027,29 +1033,33 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result Candida
 	if searchErr == nil {
 		var next []tmdb.TMDBCandidate
 		next, searchErr = a.tmdbClient.SearchManualNextPage(ctx, manual, year)
-		searched = tmdb.RankManualCandidates(append(searched, excludeCurrentCandidate(next, current)...), year)
+		searched = append(searched, next...)
 	}
-	result.Candidates = append(initial, searched...)
+	if appendHint {
+		searched = append(searched, tmdb.TMDBCandidate{
+			TMDBID: hint.TMDBID, MediaType: tmdb.MediaType(hint.MediaType), Title: hint.Title, Year: hint.Year,
+		})
+	}
+	result.Candidates = append(initial, tmdb.RankManualCandidates(excludeCurrentCandidate(searched, current), year)...)
 	if len(result.Candidates) > 5 {
 		result.Candidates = result.Candidates[:5]
 	}
-	if appendHint && (reserveHint || searchErr != nil || len(result.Candidates) < 5) {
-		duplicate := false
-		for _, candidate := range result.Candidates {
-			if candidate.TMDBID == hint.TMDBID && string(candidate.MediaType) == hint.MediaType {
-				duplicate = true
-				break
-			}
+	b1Rank := 0
+	for index, candidate := range result.Candidates {
+		rank := index + 1
+		logger.Debug("candidate_search_rank", "tmdb_id", candidate.TMDBID, "media_type", candidate.MediaType,
+			"rank", rank, "exact", candidate.Exact, "candidate_year", candidate.Year, "target_year", year)
+		if appendHint && candidate.TMDBID == hint.TMDBID && string(candidate.MediaType) == hint.MediaType {
+			b1Rank = rank
 		}
-		if !duplicate {
-			if len(result.Candidates) == 5 {
-				result.Candidates = result.Candidates[:4]
-			}
-			result.Candidates = append(result.Candidates, tmdb.TMDBCandidate{
-				TMDBID: hint.TMDBID, MediaType: tmdb.MediaType(hint.MediaType), Title: hint.Title, Year: hint.Year,
-			})
+	}
+	if appendHint {
+		rankReason := "outside_top_five"
+		if b1Rank > 0 {
+			rankReason = "ranked"
+			logger.Info("review_candidate_displayed", "tmdb_id", hint.TMDBID, "media_type", hint.MediaType, "rank", b1Rank)
 		}
-		logger.Info("review_candidate_displayed", "tmdb_id", hint.TMDBID, "media_type", hint.MediaType)
+		logger.Info("candidate_search_b1_rank", "tmdb_id", hint.TMDBID, "media_type", hint.MediaType, "rank", b1Rank, "reason_code", rankReason)
 	}
 	if ctx.Err() != nil {
 		return CandidateSearchResult{}, ctx.Err()
@@ -1546,14 +1556,20 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 		return fmt.Errorf("TMDB ID %d не знайдено", tmdbID)
 	}
 
-	// Ручна текстова назва є авторитетною: тільки exact TMDB lookup, без Gemini
-	// і без відхилення через назву/рік, отримані з filename.
+	// Text hints require an exact TMDB lookup without AI.
 	if hint != "" {
-		origParsed := tmdb.ParseFilename(filename)
+		path := filename
+		if a.cfg != nil {
+			path = a.cfg.ResolveMediaPath(filename)
+		}
+		origParsed := tmdb.ParseFilename(path)
 		searchTitle := hint
 		searchYear := origParsed.Year
 		preferredType := origParsed.MediaType
-		strictType := false
+		strictType := origParsed.StrictTV
+		if origParsed.StrictTV || origParsed.YearUncertain {
+			searchYear = 0
+		}
 		switch strings.ToLower(strings.TrimSpace(requestedMediaType)) {
 		case "movie":
 			preferredType, strictType = tmdb.MediaTypeMovie, true
@@ -1563,7 +1579,7 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 
 		logger := utils.LoggerWithTrace(ctx).With(slog.String("file", filename), slog.String("manual_title", searchTitle))
 		logger.Info("manual_title_lookup_started", slog.Int("hint_year", searchYear), slog.String("media_type", string(preferredType)), slog.Bool("strict_media_type", strictType))
-		info, err := a.tmdbClient.SearchExactTitle(ctx, searchTitle, searchYear, preferredType, strictType, filename)
+		info, err := a.tmdbClient.SearchExactTitle(ctx, searchTitle, searchYear, preferredType, strictType, path)
 		if err != nil {
 			logger.Warn("manual_title_lookup_failed", slog.Any("error", err))
 			return fmt.Errorf("ручний пошук %q: %w", searchTitle, err)
@@ -1573,6 +1589,7 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 			return fmt.Errorf("точну назву %q не знайдено в TMDB", searchTitle)
 		}
 		applyTMDBToMovie(existing, info)
+		existing.NeedsReview, existing.ReviewReason = info.NeedsReview, info.ReviewReason
 		existing.RecognitionSource = "manual_title"
 		if err := change.save(a.db, *existing); err != nil {
 			return err

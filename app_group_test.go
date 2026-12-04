@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"movielist-app/internal/tmdb"
@@ -54,13 +57,75 @@ func TestDetectGroupedTVNonAdjacentAndTechnicalNumbers(t *testing.T) {
 	}
 }
 
+func TestDetectGroupedTVFiveNonAdjacentEpisodes(t *testing.T) {
+	dir := filepath.Join("shows", "Beacon")
+	var paths []string
+	for _, number := range []string{"01", "03", "05", "07", "09"} {
+		paths = append(paths, filepath.Join(dir, "Beacon."+number+".mkv"))
+	}
+	paths = append(paths, filepath.Join(dir, "Feature.CD.1.mkv"), filepath.Join(dir, "Feature.CD.2.mkv"))
+	got := detectGroupedTV(t.Context(), paths)
+	if len(got) != 5 || got[paths[4]].reason != "five_matching_episode_numbers" || got[paths[4]].episodeCount != 5 {
+		t.Fatalf("group decisions = %+v", got)
+	}
+}
+
 func TestDetectGroupedTVStrongMarkers(t *testing.T) {
-	for _, name := range []string{"Show.S01E01.mkv", "Show Season 1.mkv", "Show Episode 3.mkv", "Шоу Сезон 1.mkv", "Шоу Серія 3.mkv"} {
+	for _, name := range []string{"Show.S01E01.mkv", "Show.1x03.mkv", "Show Season 1.mkv", "Show Episode 3.mkv", "Шоу Сезон 1.mkv", "Шоу Серія 3.mkv"} {
 		path := filepath.Join("shows", "Show", name)
 		got := detectGroupedTV(context.Background(), []string{path})
 		if decision, ok := got[path]; !ok || decision.reason != "strong_episode_marker" {
 			t.Errorf("strong marker %q not detected: %#v", name, got)
 		}
+	}
+}
+
+func TestScanInventoryGroupsEpisodesBehindOneRepresentative(t *testing.T) {
+	a, root := newTestAppDB(t, nil)
+	a.cfg.MediaFolderPath = root
+	a.cfg.TMDBAPIKey = "fixture"
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	dir := filepath.Join(root, "Beacon")
+	if err := os.MkdirAll(filepath.Join(dir, "extras"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"Beacon.01.mkv": "first", "Beacon.02.mkv": "second",
+		"Beacon.srt": "subs", filepath.Join("extras", "Unrelated.S01E01.mkv"): "extra",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths, folders, err := a.getDiskFiles(t.Context())
+	if err != nil || len(paths) != 1 || filepath.Base(paths[0]) != "Beacon.02.mkv" {
+		t.Fatalf("disk paths = %v, error = %v", paths, err)
+	}
+	evidence := folders[paths[0]]
+	if len(evidence.MainVideos) != 2 || evidence.AuxiliaryCount != 1 {
+		t.Fatalf("unexpected folder evidence: %+v", evidence)
+	}
+	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/3/search/tv":
+			if req.URL.Query().Get("query") != "Beacon" || req.URL.Query().Has("first_air_date_year") {
+				t.Errorf("unexpected TV query: %s", req.URL.RawQuery)
+			}
+			return fixtureResponse(`{"results":[{"id":91,"name":"Beacon","first_air_date":"1989-01-01"}]}`)
+		case "/3/tv/91":
+			return fixtureResponse(`{"id":91,"name":"Beacon","original_name":"Beacon","first_air_date":"1989-01-01","overview":"Український опис серіалу.","credits":{"cast":[]}}`)
+		case "/3/tv/91/credits":
+			return fixtureResponse(`{"id":91,"cast":[]}`)
+		}
+		t.Errorf("unexpected endpoint: %s", req.URL.Path)
+		return fixtureResponse(`{"results":[]}`)
+	}))
+	ctx := context.WithValue(t.Context(), scanFolderEvidenceKey{}, folders)
+	result := a.recognizeAutomaticScan(ctx, paths)
+	key := a.getFileIdentifier(paths[0])
+	got, err := a.db.GetMovieByFilename(t.Context(), key)
+	if result.tmdbAccepted != 1 || err != nil || got == nil || got.TmdbID != 91 || got.MediaType != "tv" || !strings.Contains(got.ReviewReason, groupedTVReviewReason) {
+		t.Fatalf("scan=%+v movie=%+v err=%v", result, got, err)
 	}
 }
 

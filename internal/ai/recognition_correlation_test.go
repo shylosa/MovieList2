@@ -40,10 +40,10 @@ func TestRecognitionContractCorrelation(t *testing.T) {
 	}
 	got := make([]*RecognizedTitle, len(inputs))
 	missing := correlateRecognition(t.Context(), recognitionAttempt{}, inputs, rows, got, make([]string, len(inputs)), nil)
-	if !slices.Equal(missing, []int{1, 3, 4, 7, 8, 9}) {
+	if !slices.Equal(missing, []int{1, 3, 4, 8, 9}) {
 		t.Fatalf("missing = %v", missing)
 	}
-	for i, action := range []string{"select", "", "propose", "", "", "abstain", "reject_all", "", "", ""} {
+	for i, action := range []string{"select", "", "propose", "", "", "abstain", "reject_all", "propose", "", ""} {
 		if action == "" {
 			if got[i] != nil {
 				t.Fatalf("slot %d accepted %+v", i, got[i])
@@ -64,6 +64,9 @@ func TestRecognitionResponseNormalization(t *testing.T) {
 		{"select neutral", `"action":"select","candidate":"movie:42","year":null,"search_title":"","media_type":null`, "select", ""},
 		{"select metadata", `"action":"select","candidate":"movie:42","year":2024,"media_type":"movie","extra":{"hint":null}`, "select", ""},
 		{"propose null", `"action":"propose","search_title":" Signal ","media_type":"movie","year":null,"candidate":""`, "propose", ""},
+		{"propose title only", `"action":"propose","search_title":"Signal"`, "propose", ""},
+		{"propose legacy null type", `"action":"propose","search_title":"Signal","media_type":null`, "propose", ""},
+		{"propose ignores legacy type", `"action":"propose","search_title":"Signal","media_type":"other"`, "propose", ""},
 		{"abstain neutral", `"action":"abstain","candidate":"","search_title":null`, "abstain", ""},
 		{"reject all neutral", `"action":"reject_all","candidate":null,"year":null`, "reject_all", ""},
 		{"unlisted", `"action":"select","candidate":"movie:9"`, "", "candidate_not_in_whitelist"},
@@ -71,7 +74,9 @@ func TestRecognitionResponseNormalization(t *testing.T) {
 		{"type conflict", `"action":"select","candidate":"movie:42","media_type":"tv"`, "", "contradictory_action_fields"},
 		{"abstain conflict", `"action":"abstain","candidate":"movie:42"`, "", "contradictory_action_fields"},
 		{"unknown action", `"action":"maybe"`, "", "invalid_action"},
-		{"invalid year", `"action":"propose","search_title":"Signal","media_type":"movie","year":1`, "", "invalid_year"},
+		{"discard invalid year", `"action":"propose","search_title":"Signal","media_type":"movie","year":1`, "propose", ""},
+		{"discard malformed year", `"action":"propose","search_title":"Signal","year":"unknown"`, "propose", ""},
+		{"propose contradictory candidate", `"action":"propose","search_title":"Signal","candidate":"movie:42"`, "", "contradictory_action_fields"},
 		{"invalid type", `"action":"select","candidate":42`, "", "invalid_field_type"},
 		{"missing required field", `"action":"select","candidate":null`, "", "missing_required_field"},
 		{"duplicate key", `"action":"select","candidate":"movie:42","candidate":"movie:43"`, "", "conflicting_response"},
@@ -89,7 +94,7 @@ func TestRecognitionResponseNormalization(t *testing.T) {
 				}
 			} else if got[0] == nil || got[0].Action != tc.action || got[0].Year != nil ||
 				(tc.action == "select" && (got[0].MediaType != "" || got[0].SearchTitle != "")) ||
-				(tc.action == "propose" && (got[0].Candidate != "" || got[0].SearchTitle != "Signal")) {
+				(tc.action == "propose" && (got[0].Candidate != "" || got[0].SearchTitle != "Signal" || got[0].MediaType != "")) {
 				t.Fatalf("normalized: %+v", got[0])
 			}
 		})

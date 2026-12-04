@@ -146,7 +146,7 @@ func TestStage26CountryPolicyAutomaticAndManual(t *testing.T) {
 		t.Fatalf("policy placeholder: %+v %v", row, err)
 	}
 	lookup := a.tmdbClient.NewFileRecognition(ctx, tmdb.ParseFilename(path), path)
-	_, hint, _, err := lookup.VerifyHypothesis(ctx, "", "Red Gate", tmdb.MediaTypeMovie, 2014)
+	_, hint, _, err := lookup.VerifyHypothesis(ctx, "", "Red Gate", 2014)
 	if err != nil || hint.TMDBID != 0 {
 		t.Fatalf("country policy admitted a B1: %+v, %v", hint, err)
 	}

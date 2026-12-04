@@ -121,10 +121,10 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 	switch strings.ToLower(strings.TrimSpace(mediaType)) {
 	case "movie":
 		if !parsed.StrictTV {
-			parsed.MediaType = tmdb.MediaTypeMovie
+			parsed.MediaType, parsed.ExplicitType = tmdb.MediaTypeMovie, tmdb.MediaTypeMovie
 		}
 	case "tv":
-		parsed.MediaType, parsed.StrictTV = tmdb.MediaTypeTV, true
+		parsed.MediaType, parsed.ExplicitType, parsed.StrictTV = tmdb.MediaTypeTV, tmdb.MediaTypeTV, true
 	}
 	stage, log := startRecognitionLog(stage)
 	defer log.finish(stage)

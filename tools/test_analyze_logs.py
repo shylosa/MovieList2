@@ -54,6 +54,26 @@ def legacy_scan(scan="legacy", snapshots=(), **summary):
 
 
 class AnalyzeLogsTest(unittest.TestCase):
+    def test_stabilization_decisions_and_normalization(self):
+        events = schema2()
+        scope = {k: events[6][k] for k in ("scan_id", "session_id", "log_schema_version")}
+        events[-1:-1] = [
+            {"msg": "ai_recognition_object", **scope, "validation": "valid",
+             "normalization": ["ignored_media_type", "discarded_invalid_year"]},
+            {"msg": "recognition_media_type", **scope, "media_type": "tv", "type_reliability": "strict",
+             "reason_code": "episode_or_season_marker"},
+            {"msg": "ai_tmdb_propose_route", **scope, "media_type": "movie", "year_source": "parsed_release"},
+            {"msg": "candidate_search_b1_rank", **scope, "rank": 2, "reason_code": "ranked"},
+            {"msg": "manual_exact_candidate_evaluated", **scope, "reason_code": "filename_year_mismatch"},
+        ]
+        diagnostics = analyze(self.write(events))[0]["scan"]["recognition_recovery"]
+        self.assertEqual(diagnostics["objects"], {"received": 1, "valid": 1})
+        self.assertEqual(diagnostics["normalization"], {"ignored_media_type": 1, "discarded_invalid_year": 1})
+        self.assertEqual(diagnostics["media_type_decisions"], {"tv.strict.episode_or_season_marker": 1})
+        self.assertEqual(diagnostics["propose_routes"], {"movie.parsed_release": 1})
+        self.assertEqual(diagnostics["candidate_search_b1_rank"], {"ranked": 1})
+        self.assertEqual(diagnostics["manual_exact_candidate_rejected"], {"filename_year_mismatch": 1})
+
     def test_recognition_v2_keeps_contract_actions_and_http_separate(self):
         events = schema2()
         scope = {k: events[6][k] for k in ("scan_id", "session_id", "log_schema_version", "batch_id", "ai_operation")}

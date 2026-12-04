@@ -33,7 +33,8 @@ type ParsedFile struct {
 	Year           int // 0 якщо не знайдено
 	YearUncertain  bool
 	StrictTV       bool
-	UseParentTitle bool // підтверджена групова ознака епізодного basename
+	ExplicitType   MediaType // явний вибір користувача для пошуку
+	UseParentTitle bool      // підтверджена групова ознака епізодного basename
 	MediaType      MediaType
 	TitleLang      TitleLanguage
 	IMDBID         string // IMDb ID (tt1234567) якщо знайдено

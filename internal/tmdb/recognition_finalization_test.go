@@ -43,7 +43,13 @@ func TestManualReverseSpellings(t *testing.T) {
 		{"Vorovka knig", "Воровка книг"},
 		{"Vremya Ubivat", "Время Убиват"},
 		{"Genialnyj plan", "Гениальный план"},
-		{"Inception", ""},
+		{"Uspet Do Polunochi", "Успеть До Полуночи"},
+		{"The Good Shepherds", "The Good Shepherd"},
+		{"tt1234567", ""},
+		{"https://example.com/movie/42", ""},
+		{"{tmdb-movie-42}", ""},
+		{"1080p x264", ""},
+		{"1234", ""},
 	} {
 		got := manualReverseSpellings(tc.title)
 		if len(got) > 2 || (tc.spelling == "" && len(got) != 0) || (tc.spelling != "" && !slices.Contains(got, tc.spelling)) {

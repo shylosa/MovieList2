@@ -63,7 +63,7 @@ func TestGetLargestVideoInDirReturnsWalkError(t *testing.T) {
 	s := NewScanner(&config.Config{})
 	missing := filepath.Join(t.TempDir(), "missing")
 
-	_, err := s.getLargestVideoInDir(context.Background(), missing)
+	_, _, err := s.getLargestVideoInDir(context.Background(), missing)
 	if err == nil {
 		t.Fatal("getLargestVideoInDir() error = nil, want walk error")
 	}

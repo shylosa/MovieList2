@@ -14,9 +14,165 @@ import (
 	"time"
 
 	"movielist-app/internal/ai"
+	"movielist-app/internal/config"
+	"movielist-app/internal/storage"
 	"movielist-app/internal/tmdb"
 	"movielist-app/internal/utils"
 )
+
+type capturedAIAttempt struct {
+	Technical bool
+	Inputs    []struct {
+		RequestID string   `json:"request_id"`
+		Type      string   `json:"media_type_hint"`
+		StrictTV  bool     `json:"strict_tv"`
+		IDs       []string `json:"candidate_ids"`
+	}
+	Rows []json.RawMessage
+}
+
+func TestStage672RecordedAIShapes(t *testing.T) {
+	data, err := os.ReadFile(os.Getenv("MOVIELIST_STAGE672_AI_SHAPES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batches [][]capturedAIAttempt
+	if err := json.Unmarshal(data, &batches); err != nil {
+		t.Fatal(err)
+	}
+	type totals struct{ Inference, Technical, Received, ValidSlots, ProposeSlots, EnteredVerification int }
+	replay := func(batches [][]capturedAIAttempt, isolated bool) totals {
+		var count totals
+		var missingTape *tmdb.Client
+		if isolated {
+			missingTape = tmdb.NewClient(&config.Config{TMDBAPIKey: "fixture"})
+			defer missingTape.Close()
+			missingTape.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				count.EnteredVerification++
+				return &http.Response{StatusCode: 404, Body: http.NoBody}, nil
+			}))
+		}
+		for _, attempts := range batches {
+			var inputs []ai.FileRecognitionContext
+			for _, input := range attempts[0].Inputs {
+				prepared := ai.FileRecognitionContext{RequestID: input.RequestID,
+					RecognitionEvidence: tmdb.RecognitionEvidence{MediaType: input.Type, StrictTV: input.StrictTV}}
+				for _, id := range input.IDs {
+					prepared.Candidates = append(prepared.Candidates, tmdb.RecognitionOption{Identity: id})
+				}
+				inputs = append(inputs, prepared)
+			}
+			for index, attempt := range attempts {
+				if index > 0 && !attempt.Technical {
+					t.Fatal("capture order lost")
+				}
+			}
+			var requests int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				index := requests
+				requests++
+				if index >= len(attempts) {
+					t.Error("missing captured AI attempt")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var envelope struct {
+					Contents []struct{ Parts []struct{ Text string } }
+				}
+				if err := json.NewDecoder(req.Body).Decode(&envelope); err != nil || len(envelope.Contents) != 1 || len(envelope.Contents[0].Parts) != 1 {
+					t.Error("invalid prompt envelope")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, payload, _ := strings.Cut(envelope.Contents[0].Parts[0].Text, "Input JSON:\n")
+				var submitted []ai.FileRecognitionContext
+				if err := json.Unmarshal([]byte(payload), &submitted); err != nil || len(submitted) != len(attempts[index].Inputs) {
+					t.Errorf("submitted slots differ from captured attempt %d", index)
+				} else {
+					for i, item := range submitted {
+						if item.RequestID != attempts[index].Inputs[i].RequestID {
+							t.Errorf("slot %d differs from captured attempt %d", i, index)
+						}
+					}
+				}
+				raw, _ := json.Marshal(attempts[index].Rows)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, raw)
+			}))
+			t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+			models := []string{"gemini-3.1-flash-lite", "gemini-2.5-flash"}
+			if isolated {
+				models = models[:1]
+			}
+			client := ai.NewClient(&config.Config{GeminiAPIKey: "fixture", GeminiModels: models})
+			result, err := client.RecognizeBulk(t.Context(), inputs)
+			server.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			count.Inference += requests
+			count.Technical += requests - 1
+			for _, attempt := range attempts[:requests] {
+				count.Received += len(attempt.Rows)
+			}
+			for i, row := range result {
+				if row != nil {
+					count.ValidSlots++
+					if row.Action == "propose" {
+						count.ProposeSlots++
+						if isolated {
+							const file = "unrecorded-tmdb-fixture.mkv"
+							parsed := tmdb.ParsedFile{MediaType: tmdb.MediaType(inputs[i].MediaType), StrictTV: inputs[i].StrictTV}
+							lookup := missingTape.NewFileRecognition(t.Context(), parsed, file)
+							_, _, _, err := verifyRecognitionAction(t.Context(), lookup, file, row)
+							if err == nil {
+								t.Fatal("missing TMDB response was treated as a recorded result")
+							}
+						}
+					}
+				}
+			}
+		}
+		return count
+	}
+	// Independently feed all 26 formerly rejected objects so that rows from
+	// a technical subset are covered even if the improved pipeline skips it.
+	var rejected [][]capturedAIAttempt
+	for _, attempts := range batches {
+		for _, attempt := range attempts {
+			only := capturedAIAttempt{}
+			for _, raw := range attempt.Rows {
+				var shape map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &shape); err != nil {
+					t.Fatal(err)
+				}
+				if string(shape["action"]) != `"propose"` || shape["media_type"] != nil {
+					continue
+				}
+				var id string
+				if err := json.Unmarshal(shape["request_id"], &id); err != nil {
+					t.Fatal(err)
+				}
+				for _, input := range attempt.Inputs {
+					if input.RequestID == id {
+						only.Inputs = append(only.Inputs, input)
+						only.Rows = append(only.Rows, raw)
+					}
+				}
+			}
+			if len(only.Rows) > 0 {
+				rejected = append(rejected, []capturedAIAttempt{only})
+			}
+		}
+	}
+	output, err := json.Marshal(map[string]totals{"batches": replay(batches, false), "formerly_rejected": replay(rejected, true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("MOVIELIST_STAGE672_AI_RESULT"), output, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestStage67ReplayRecognition(t *testing.T) {
 	type observation struct {
@@ -28,6 +184,9 @@ func TestStage67ReplayRecognition(t *testing.T) {
 		ElapsedMS                int64
 		ManualRank               int
 		ManualSearch             int
+		VerificationStarted      int
+		ManualConfirmed          int
+		B1Type, ManualIdentity   string
 	}
 	var observations []observation
 	type fixture struct {
@@ -61,6 +220,17 @@ func TestStage67ReplayRecognition(t *testing.T) {
 			fixture{"manual_failed_search", "Inception.2024.mkv", "", "", "", 0},
 		)
 	}
+	if os.Getenv("MOVIELIST_STAGE672_FIXTURES") == "1" {
+		cases = append(cases,
+			fixture{"propose_title_only", "Zabiraja.Chjensa.2009.mkv", "Taking Chance", "Забирая Чэнса", "movie:25405", 25405},
+			fixture{"manual_wrong_b1", "Zabiraja.Chjensa.2009.mkv", "", "", "movie:25405", 25405},
+			fixture{"manual_b1_api_error", "Zabiraja.Chjensa.2009.mkv", "", "", "movie:25405", 25405},
+			fixture{"manual_usp_translit", "Uspet.Do.Polunochi.1988.mkv", "", "", "movie:9013", 9013},
+			fixture{"manual_title_usp", "Uspet.Do.Polunochi.1988.mkv", "Успеть до полуночи", "", "movie:9013", 9013},
+			fixture{"manual_title_good_shepherd", "Lozhnoe.iskushenie.2006.mkv", "Ложное искушение", "", "movie:1247", 1247},
+			fixture{"manual_title_vrag", "Vrag.2013.mkv", "Враг", "", "movie:181886", 181886},
+		)
+	}
 	for _, item := range cases {
 		t.Run(item.name, func(t *testing.T) {
 			o := observation{Case: item.name, Oracle: item.oracle}
@@ -84,6 +254,16 @@ func TestStage67ReplayRecognition(t *testing.T) {
 			a.cfg.TMDBAPIKey, a.cfg.GeminiAPIKey = "fixture", "fixture"
 			a.cfg.GeminiModels = []string{"gemini-2.5-flash", "gemini-2.5-pro"}
 			a.tmdbClient, a.aiClient = tmdb.NewClient(a.cfg), ai.NewClient(a.cfg)
+			if item.name == "manual_wrong_b1" || item.name == "manual_b1_api_error" {
+				hint := storage.ReviewCandidate{TMDBID: 26320, MediaType: "movie", Title: "Taking Woodstock", Year: 2009}
+				if item.name == "manual_b1_api_error" {
+					hint.TMDBID, hint.Title = 25405, "Taking Chance"
+				}
+				if _, err := a.db.SaveUnconfirmedRecognition(t.Context(), []storage.Movie{buildUnresolvedMovie(item.filename, item.filename)}, nil,
+					map[string]storage.ReviewCandidate{item.filename: hint}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			year := 2024
 			if item.id == 25405 {
 				year = 2009
@@ -97,6 +277,12 @@ func TestStage67ReplayRecognition(t *testing.T) {
 				year = 2014
 			case 381283:
 				year = 2017
+			case 9013:
+				year = 1988
+			case 1247:
+				year = 2006
+			case 181886:
+				year = 2013
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				o.AI++
@@ -138,6 +324,10 @@ func TestStage67ReplayRecognition(t *testing.T) {
 						row["year"] = nil
 					}
 				}
+				if item.name == "propose_title_only" {
+					delete(row, "media_type")
+					delete(row, "year")
+				}
 				payload, _ := json.Marshal([]any{row})
 				o.OutputBytes += len(payload)
 				w.Header().Set("Content-Type", "application/json")
@@ -152,6 +342,19 @@ func TestStage67ReplayRecognition(t *testing.T) {
 					o.Search++
 					query := req.URL.Query().Get("query")
 					switch {
+					case item.name == "manual_b1_api_error":
+						return &http.Response{StatusCode: 404, Body: http.NoBody}, nil
+					case item.name == "manual_wrong_b1" && req.URL.Path == "/3/search/movie" && query == "Забирая Чэнса":
+						body = `{"results":[{"id":25405,"title":"Забирая Чэнса","original_title":"Taking Chance","release_date":"2009-01-01"}]}`
+					case item.name == "manual_usp_translit" && req.URL.Path == "/3/search/movie" && strings.EqualFold(query, "Успеть до полуночи"):
+						body = `{"results":[{"id":9013,"title":"Успеть до полуночи","original_title":"Midnight Run","release_date":"1988-01-01"}]}`
+					case strings.HasPrefix(item.name, "manual_title_") && req.URL.Path == "/3/search/movie":
+						lang := req.URL.Query().Get("language")
+						if item.name == "manual_title_vrag" {
+							body = `{"results":[{"id":1653817,"title":"Враг","release_date":"2027-01-01"},{"id":181886,"title":"Enemy","original_title":"Enemy","release_date":"2013-01-01"}]}`
+						} else if lang == "ru-RU" {
+							body = fmt.Sprintf(`{"results":[{"id":%d,"title":%q,"release_date":"%d-01-01"}]}`, item.id, item.proposed, year)
+						}
 					case selected && req.URL.Path == "/3/search/movie":
 						body = fmt.Sprintf(`{"results":[{"id":%d,"title":%q,"release_date":"%d-01-01"},{"id":%d,"title":%q,"release_date":"%d-01-01"}]}`,
 							item.id, item.proposed, year, item.id+1000000, item.proposed, year)
@@ -176,6 +379,12 @@ func TestStage67ReplayRecognition(t *testing.T) {
 					case req.URL.Path == "/3/search/movie" && item.name == "taking_chance_no_file_alias" && o.AI > 0 && query == "Забирая Чэнса":
 						body = `{"results":[{"id":25405,"title":"Забирая Чэнса","original_title":"Taking Chance","release_date":"2009-01-01"}]}`
 					}
+				} else if strings.HasPrefix(item.name, "manual_title_") && strings.HasSuffix(req.URL.Path, "/alternative_titles") {
+					body = `{"id":181886,"titles":[]}`
+				} else if item.name == "manual_title_vrag" && req.URL.Path == "/3/movie/181886/translations" {
+					body = `{"id":181886,"translations":[{"data":{"title":"Враг"}}]}`
+				} else if item.name == "manual_title_vrag" && req.URL.Path == "/3/movie/1653817" {
+					body = `{"id":1653817,"title":"Враг","original_title":"Other Work","release_date":"2027-01-01","overview":"Опис українською.","credits":{"cast":[]}}`
 				} else if selected && (req.URL.Path == fmt.Sprintf("/3/movie/%d", item.id) ||
 					req.URL.Path == fmt.Sprintf("/3/movie/%d", item.id+1000000) ||
 					req.URL.Path == fmt.Sprintf("/3/movie/%d", item.id+2000000)) {
@@ -205,6 +414,14 @@ func TestStage67ReplayRecognition(t *testing.T) {
 			if !strings.HasPrefix(item.name, "manual_") {
 				a.recognizeAutomaticScan(t.Context(), []string{filepath.Join(dir, item.filename)})
 			}
+			if strings.HasPrefix(item.name, "manual_title_") {
+				before := o.Search
+				if err := a.updateMovie(t.Context(), item.filename, item.proposed); err == nil {
+					o.ManualConfirmed++
+				}
+				o.ManualSearch = o.Search - before
+				o.Search = before
+			}
 			movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), item.filename)
 			if err != nil {
 				t.Fatal(err)
@@ -216,7 +433,12 @@ func TestStage67ReplayRecognition(t *testing.T) {
 				}
 			}
 			o.B1 = hint.TMDBID
-			if strings.HasPrefix(item.name, "manual_") || item.name == "taking_chance_no_file_alias" || item.name == "banshees_b1" {
+			o.B1Type = hint.MediaType
+			if strings.HasPrefix(item.name, "manual_title_") {
+				o.ManualIdentity = o.Identity
+			}
+			if strings.HasPrefix(item.name, "manual_") && !strings.HasPrefix(item.name, "manual_title_") ||
+				item.name == "taking_chance_no_file_alias" || item.name == "banshees_b1" {
 				before := o.Search
 				got, err := a.SearchTMDBCandidates(CandidateSearchRequest{Filename: item.filename, MediaType: "auto"})
 				if err != nil {
@@ -239,8 +461,13 @@ func TestStage67ReplayRecognition(t *testing.T) {
 				}
 				for line := range strings.SplitSeq(string(data), "\n") {
 					var event struct{ Msg, Validation string }
-					if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "ai_recognition_slot" && event.Validation == "invalid" {
-						o.Rejected++
+					if json.Unmarshal([]byte(line), &event) == nil {
+						if event.Msg == "ai_recognition_slot" && event.Validation == "invalid" {
+							o.Rejected++
+						}
+						if event.Msg == "ai_verification_started" {
+							o.VerificationStarted++
+						}
 					}
 				}
 			}

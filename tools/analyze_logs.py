@@ -47,6 +47,9 @@ FILE_EVENTS = (
     "candidate_search_cascade_completed", "candidate_search_completed", "candidate_confirmed",
     "review_candidate_formed", "review_candidate_saved", "review_candidate_replaced", "review_candidate_loaded",
     "review_candidate_displayed", "review_candidate_confirmed", "review_candidate_cleared",
+    "recognition_media_type", "recognition_folder_evidence", "grouped_tv_applied", "ai_recognition_contract",
+    "ai_tmdb_propose_route", "ai_tmdb_typed_fallback", "ai_tmdb_year_conflict",
+    "manual_exact_candidate_rejected", "candidate_search_rank", "candidate_search_b1_rank",
 )
 TIMELINE_FIELDS = (
     "msg", "time", "trace_id", "search_attempt_id", "recognition_id", "batch_id", "api_request_id",
@@ -69,6 +72,8 @@ TIMELINE_FIELDS = (
     "strong_threshold", "prior_search_title_evidence", "prior_search_title_class", "source", "endpoint_type",
     "lang", "page", "total_pages", "total_results", "count", "forms", "transformations", "partial",
     "invalid_terminal_count", "missing_terminal_count", "undelivered_terminal_count", "recovered_count",
+    "type_reliability", "marker", "primary_video_count", "auxiliary_video_count", "release_folder", "episode_count",
+    "schema_version", "detected_media_type", "year_source", "search_reused", "ai_year", "year_delta", "rank", "exact",
 )
 HASH = re.compile(r"[a-f0-9]{64}")
 
@@ -167,6 +172,9 @@ class RecoveryDiagnostics:
             if message == "ai_recognition_object":
                 self.counts["objects"]["received"] += 1
                 self.counts["objects"][validation or "unknown"] += 1
+                normalization = event.get("normalization")
+                if isinstance(normalization, list):
+                    self.counts["normalization"].update({item for item in normalization if isinstance(item, str)})
             reasons = event.get("reason_codes")
             if isinstance(reasons, list):
                 self.counts["validation_reasons"].update({r for r in reasons if isinstance(r, str)})
@@ -193,6 +201,15 @@ class RecoveryDiagnostics:
                 self.requests.add(request)
         elif message == "ai_missing_slots_fallback":
             self.counts["technical_fallback"]["subsets"] += 1
+        elif message == "recognition_media_type":
+            self.counts["media_type_decisions"][f'{key(event, "media_type")}.{key(event, "type_reliability")}.{reason}'] += 1
+        elif message == "ai_tmdb_propose_route":
+            self.counts["propose_routes"][f'{key(event, "media_type")}.{key(event, "year_source")}'] += 1
+        elif message in ("ai_tmdb_typed_fallback", "ai_tmdb_year_conflict", "candidate_search_fallback_skipped",
+                         "candidate_search_reverse_transliteration", "manual_exact_candidate_rejected", "candidate_search_b1_rank"):
+            self.counts[message][reason or "unknown"] += 1
+        elif message == "manual_exact_candidate_evaluated" and reason == "filename_year_mismatch":
+            self.counts["manual_exact_candidate_rejected"][reason] += 1
         elif message == "ai_verification_result":
             action, outcome = key(event, "action"), key(event, "outcome")
             if action and outcome:

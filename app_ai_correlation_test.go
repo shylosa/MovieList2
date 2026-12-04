@@ -58,7 +58,7 @@ func fixtureResponse(body string) (*http.Response, error) {
 
 func TestRecognitionActionsUseIndependentEvidenceAndReuseDetails(t *testing.T) {
 	names := []string{"Signal.2024.mkv", "Beacon.2024.mkv", "Unknown.2024.mkv", "Wrong.2024.mkv", "Abstain.2024.mkv"}
-	aiCalls, selectedDetails, proposalSearch := 0, 0, 0
+	aiCalls, selectedDetails, proposalSearch, proposalFiltered := 0, 0, 0, 0
 	a, dir := newRecognitionFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		aiCalls++
 		var output []ai.RecognizedTitle
@@ -91,6 +91,9 @@ func TestRecognitionActionsUseIndependentEvidenceAndReuseDetails(t *testing.T) {
 				return fixtureResponse(`{"results":[{"id":42,"title":"Unknown Work","release_date":"2024-01-01"}]}`)
 			case "Harbor":
 				proposalSearch++
+				if r.URL.Query().Get("year") == "2024" {
+					proposalFiltered++
+				}
 				return fixtureResponse(`{"results":[{"id":43,"title":"Harbor","release_date":"2024-01-01"}]}`)
 			case "Unknown Work":
 				t.Error("select repeated Search")
@@ -110,8 +113,8 @@ func TestRecognitionActionsUseIndependentEvidenceAndReuseDetails(t *testing.T) {
 		paths = append(paths, filepath.Join(dir, name))
 	}
 	result := a.recognizeAutomaticScan(t.Context(), paths)
-	if result.aiAccepted != 1 || result.unresolved != 4 || aiCalls != 1 || selectedDetails != 1 || proposalSearch != 2 {
-		t.Fatalf("scan=%+v AI=%d selected details=%d proposed search=%d", result, aiCalls, selectedDetails, proposalSearch)
+	if result.aiAccepted != 1 || result.unresolved != 4 || aiCalls != 1 || selectedDetails != 1 || proposalSearch != 4 || proposalFiltered != 2 {
+		t.Fatalf("scan=%+v AI=%d selected details=%d proposed search=%d with year=%d", result, aiCalls, selectedDetails, proposalSearch, proposalFiltered)
 	}
 	for i, name := range names {
 		movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), name)

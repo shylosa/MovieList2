@@ -129,12 +129,15 @@ func TestReviewCandidateTakingChance(t *testing.T) {
 					t.Fatalf("prior candidate lost: %+v", candidate)
 				}
 				return
-			case "invalid_action", "other_year", "other_type", "tmdb_missing":
+			case "invalid_action", "tmdb_missing":
 				assertNullReviewCandidate(t, a.cfg.DBPath, key)
 				return
 			}
 			if candidate.TMDBID != candidateID || candidate.MediaType != "movie" || candidate.Year != 2009 {
 				t.Fatalf("unexpected persisted candidate: %+v", candidate)
+			}
+			if scenario == "other_year" || scenario == "other_type" {
+				return
 			}
 			// Close all App resources and open the same SQLite file from a new App.
 			a.shutdown(t.Context())
@@ -163,7 +166,7 @@ func TestReviewCandidateTakingChance(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 			}))
 			list, err := restarted.SearchTMDBCandidates(CandidateSearchRequest{Filename: key, MediaType: "auto"})
-			if err != nil || len(list) != 1 || list[0].TMDBID != candidateID || searchRequests != 2 || calls.Load() != 1 {
+			if err != nil || len(list) != 1 || list[0].TMDBID != candidateID || searchRequests != 14 || calls.Load() != 1 {
 				t.Fatalf("manual list after restart: %+v searches=%d AI=%d err=%v", list, searchRequests, calls.Load(), err)
 			}
 			if scenario == "unrelated" {
