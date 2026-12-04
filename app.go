@@ -81,6 +81,7 @@ var (
 	reTMDBID               = regexp.MustCompile(`^\d{5,}$`) // TMDB IDs: мін. 5 цифр, щоб не сплутати з роком
 	reIMDBHint             = regexp.MustCompile(`(?i)(?:imdb\.com/title/)?(tt\d{7,10})`)
 	candidateReleaseTagRE  = regexp.MustCompile(`(?i)\b(?:mkv|mp4|avi|mov|HDTVRip|HDTV|WEB-DLRip|WEB-DL|WEBRip|HDRip|BDRip|BluRay|DVDRip|GeneralFilm|1080p|720p|2160p|x26[45]|h26[45]|HEVC)\b`)
+	candidateOCRYearTailRE = regexp.MustCompile(`(?i)\s+(?:[12]o\d{2}|[12]\d[o]\d|[12]\d\d[o])(?:\s+[a-z])?$`)
 	candidateWeakEpisodeRE = regexp.MustCompile(`(?:^|\s)\d{1,3}(?:$|\s)`)
 	candidateSpaceRE       = regexp.MustCompile(`\s{2,}`)
 )
@@ -912,14 +913,35 @@ func (a *App) SearchTMDBCandidates(request CandidateSearchRequest) ([]tmdb.TMDBC
 	return result.Candidates, err
 }
 
-func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (CandidateSearchResult, error) {
+func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result CandidateSearchResult, resultErr error) {
 	ctx := utils.WithOperation(a.ctx, "candidate_search", "file_key", utils.FileKey(request.Filename))
-	result := CandidateSearchResult{Candidates: make([]tmdb.TMDBCandidate, 0, 5)}
+	result = CandidateSearchResult{Candidates: make([]tmdb.TMDBCandidate, 0, 5)}
+	logger := utils.LoggerWithTrace(ctx)
+	manual := &tmdb.ManualSearch{}
+	reason := ""
+	defer func() {
+		if len(result.Candidates) == 0 {
+			switch {
+			case errors.Is(resultErr, context.Canceled):
+				reason = "cancelled"
+			case errors.Is(resultErr, context.DeadlineExceeded):
+				reason = "deadline"
+			case resultErr != nil && reason == "":
+				reason = "api_error"
+			case reason == "":
+				reason = manual.EmptyReason()
+			}
+		}
+		logger.Info("candidate_search_completed", "count", len(result.Candidates), "partial", result.Warning != "",
+			"reason_code", reason)
+	}()
 	if strings.TrimSpace(request.Filename) == "" {
+		reason = "missing_filename"
 		return result, fmt.Errorf("filename required")
 	}
 	filter := strings.ToLower(strings.TrimSpace(request.MediaType))
 	if filter != "" && filter != "auto" && filter != "movie" && filter != "tv" {
+		reason = "invalid_media_type"
 		return result, fmt.Errorf("invalid media_type")
 	}
 	path := request.Filename
@@ -929,7 +951,11 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (CandidateSearc
 	parsed := tmdb.ParseFilename(path)
 	current, hint, err := a.db.GetMovieAndReviewCandidate(ctx, request.Filename)
 	if err != nil {
+		reason = "storage_error"
 		return result, err
+	}
+	if hint.Valid() {
+		logger.Info("review_candidate_loaded", "tmdb_id", hint.TMDBID, "media_type", hint.MediaType)
 	}
 	explicit := strings.TrimSpace(request.Title) != ""
 	if explicit {
@@ -939,9 +965,12 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (CandidateSearc
 			if id > 0 && !strings.Contains(request.Title, "themoviedb.org/") && (filter == "tv" || filter == "movie") {
 				kind = tmdb.MediaType(filter)
 			}
+			logger.Debug("candidate_search_query", "source", "explicit_id", "tmdb_id", id, "media_type", kind)
 			candidate, err := a.tmdbClient.LookupManualCandidate(ctx, imdb, kind, id)
 			if err == nil && candidate.TMDBID > 0 {
 				result.Candidates = append(result.Candidates, candidate)
+			} else if err == nil {
+				reason = "typed_id_not_found"
 			}
 			return result, err
 		}
@@ -951,18 +980,21 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (CandidateSearc
 	if parsed.StrictTV || parsed.YearUncertain {
 		year = 0
 	}
-	manual := &tmdb.ManualSearch{}
 	initial := currentReviewCandidate(current)
-	logger := utils.LoggerWithTrace(ctx)
 	var searched []tmdb.TMDBCandidate
 	var searchErr error
 	for _, query := range queries {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		logger.Info("candidate_search_query", "source", query.source, "query", query.title)
+		logger.Info("candidate_search_query", "source", query.source, "query", utils.DiagnosticText(query.title))
 		searched, searchErr = a.tmdbClient.SearchManualCandidates(ctx, query.title, year, filter, manual, false)
+		before := len(searched)
 		searched = excludeCurrentCandidate(searched, current)
+		if len(searched) < before {
+			logger.Debug("candidate_search_filtered", "reason_code", "current_identity_duplicate", "count", before-len(searched),
+				"tmdb_id", current.TmdbID, "media_type", current.MediaType)
+		}
 		if searchErr != nil || len(searched) > 0 {
 			break
 		}
@@ -970,9 +1002,27 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (CandidateSearc
 
 	appendHint := !explicit && hint.Valid() && (filter == "" || filter == "auto" || filter == hint.MediaType)
 	reserveHint := appendHint && len(initial)+len(searched) < 5
-	if searchErr == nil && !appendHint && len(searched) == 0 && (current == nil || current.TmdbID <= 0) {
-		logger.Info("candidate_search_reverse_transliteration")
-		searched, searchErr = a.tmdbClient.SearchManualCandidates(ctx, cleanCandidateFilenameTitle(path), year, filter, manual, true)
+	fallbackReason := ""
+	switch {
+	case searchErr != nil:
+		fallbackReason = "search_error"
+	case appendHint:
+		fallbackReason = "b1_available"
+	case current != nil && current.TmdbID > 0:
+		fallbackReason = "current_identity_available"
+	case tmdb.HasReliableManualCandidate(searched, year):
+		fallbackReason = "reliable_candidate"
+	}
+	logger.Debug("candidate_search_b1", "b1_available", hint.Valid(), "b1_eligible", appendHint)
+	if fallbackReason == "" {
+		cleaned := cleanCandidateFilenameTitle(path)
+		logger.Info("candidate_search_reverse_transliteration", "query", utils.DiagnosticText(cleaned),
+			"source", "cleaned_filename")
+		more, err := a.tmdbClient.SearchManualCandidates(ctx, cleaned, year, filter, manual, true)
+		searched = tmdb.RankManualCandidates(append(searched, more...), year)
+		searchErr = err
+	} else {
+		logger.Debug("candidate_search_fallback_skipped", "reason_code", fallbackReason)
 	}
 	if searchErr == nil {
 		var next []tmdb.TMDBCandidate
@@ -998,8 +1048,8 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (CandidateSearc
 			result.Candidates = append(result.Candidates, tmdb.TMDBCandidate{
 				TMDBID: hint.TMDBID, MediaType: tmdb.MediaType(hint.MediaType), Title: hint.Title, Year: hint.Year,
 			})
-			logger.Info("review_candidate_displayed", "tmdb_id", hint.TMDBID, "media_type", hint.MediaType)
 		}
+		logger.Info("review_candidate_displayed", "tmdb_id", hint.TMDBID, "media_type", hint.MediaType)
 	}
 	if ctx.Err() != nil {
 		return CandidateSearchResult{}, ctx.Err()
@@ -1010,7 +1060,6 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (CandidateSearc
 		}
 		result.Warning = "TMDB search incomplete"
 	}
-	logger.Info("candidate_search_completed", "count", len(result.Candidates), "partial", searchErr != nil)
 	return result, nil
 }
 
@@ -1142,6 +1191,7 @@ func cleanCandidateFilenameTitle(value string) string {
 	cleaned = strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(cleaned)
 	cleaned = candidateReleaseTagRE.ReplaceAllString(cleaned, " ")
 	cleaned = candidateWeakEpisodeRE.ReplaceAllString(cleaned, " ")
+	cleaned = candidateOCRYearTailRE.ReplaceAllString(cleaned, "")
 	return strings.TrimSpace(candidateSpaceRE.ReplaceAllString(cleaned, " "))
 }
 
@@ -1190,7 +1240,7 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr e
 	if info == nil || info.TMDBID <= 0 {
 		return fmt.Errorf("TMDB %s/%d not found", mediaType, request.TMDBID)
 	}
-	existing, err := a.db.GetMovieByFilename(ctx, request.Filename)
+	existing, priorHint, err := a.db.GetMovieAndReviewCandidate(ctx, request.Filename)
 	if err != nil {
 		return err
 	}
@@ -1203,6 +1253,9 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr e
 	existing.RecognitionSource = "manual_id"
 	if err := change.save(a.db, *existing); err != nil {
 		return err
+	}
+	if priorHint.Valid() && priorHint.TMDBID == request.TMDBID && priorHint.MediaType == string(mediaType) {
+		utils.LoggerWithTrace(ctx).Info("review_candidate_confirmed", "tmdb_id", priorHint.TMDBID, "media_type", priorHint.MediaType)
 	}
 	utils.LoggerWithTrace(ctx).Info("candidate_confirmed",
 		slog.String("file", request.Filename), slog.Int("tmdb_id", request.TMDBID), slog.String("media_type", string(mediaType)),

@@ -1381,6 +1381,9 @@ function renderCandidatePopover(popover, details) {
 const fixOutcomeText = {
     accepted: 'Розпізнано.',
     candidate: 'Знайдено кандидата. Перевірте його у «Варіантах».',
+    confirmed: 'Запис підтверджено.',
+    accepted_with_review: 'Знайдено запис TMDB. Перевірте запропонований збіг.',
+    candidate_available: 'Знайдено варіант TMDB. Підтвердіть вибір.',
     confirmation_required: 'Знайдено інший запис TMDB. Підтвердіть вибір.',
     unchanged: 'Поточний запис TMDB збережено.',
     unresolved: 'Не вдалося розпізнати файл.',
@@ -1401,7 +1404,7 @@ async function runIndividualFix(filename, request) {
         const result = await FixIndividual(request);
         individualFixFeedback.set(filename, fixOutcomeText[result.outcome] || fixOutcomeText.error);
         if (result.candidate) individualFixCandidates.set(filename, result.candidate);
-        else if (result.outcome === 'accepted') individualFixCandidates.delete(filename);
+        else if (result.movie?.tmdb_id > 0) individualFixCandidates.delete(filename);
         if (result.movie?.filename === filename) {
             allMovies = allMovies.map(item => {
                 if (item.filename !== filename) return item;

@@ -3,6 +3,7 @@ package tmdb
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,7 @@ type RecognitionOption struct {
 }
 
 type RecognitionEvidence struct {
+	Reason             string              `json:"-"`
 	OriginalFile       string              `json:"original_file"`
 	CleanTitle         string              `json:"parsed_title"`
 	ParentDir          string              `json:"parent_folder,omitempty"`
@@ -114,12 +116,23 @@ func (r *fileRecognition) reviewOptions() []*recognitionCandidate {
 
 func (r *fileRecognition) ReviewHint() TMDBCandidate {
 	options := r.reviewOptions()
-	if len(options) == 0 || !r.plausibleHint(options[0]) ||
-		(len(options) > 1 && max(options[0].proof.class, options[0].direct.class) ==
-			max(options[1].proof.class, options[1].direct.class)) {
+	if len(options) == 0 {
+		utils.LoggerWithTrace(r.ctx).Debug("recognition_b1_decision", "reason_code", "no_eligible_candidate")
+		return TMDBCandidate{}
+	}
+	if !r.plausibleHint(options[0]) {
+		utils.LoggerWithTrace(r.ctx).Debug("recognition_b1_decision", "reason_code", "insufficient_candidate_evidence",
+			"candidate", options[0].key.String())
+		return TMDBCandidate{}
+	}
+	if len(options) > 1 && max(options[0].proof.class, options[0].direct.class) ==
+		max(options[1].proof.class, options[1].direct.class) {
+		utils.LoggerWithTrace(r.ctx).Debug("recognition_b1_decision", "reason_code", "equivalent_candidates",
+			"candidate", options[0].key.String(), "competitor", options[1].key.String())
 		return TMDBCandidate{}
 	}
 	p := options[0]
+	utils.LoggerWithTrace(r.ctx).Debug("recognition_b1_decision", "reason_code", "formed", "candidate", p.key.String())
 	return hintFor(p)
 }
 
@@ -145,9 +158,15 @@ func hintFor(p *recognitionCandidate) TMDBCandidate {
 // rows retrieved using the AI title can discover IDs but cannot prove the file.
 func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title string, kind MediaType, year int) (*MovieInfo, TMDBCandidate, string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, TMDBCandidate{}, "", err
+		return nil, TMDBCandidate{}, "verification_cancelled", err
 	}
 	r.ctx = ctx
+	logger := utils.LoggerWithTrace(ctx)
+	priorSearch := make(map[*recognitionCandidate]int, len(r.order))
+	for _, p := range r.order {
+		priorSearch[p] = len(p.observed)
+	}
+
 	base := cleanReleaseTitle(r.parsed.CleanTitle, filepath.Base(r.filename))
 	if normalizeForCompare(base) != "" && !r.parsed.UseParentTitle {
 		r.addQuery(titleQuery{base, "basename"})
@@ -185,14 +204,18 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 				utils.CountRequest(ctx, "tmdb.ai_search")
 				utils.LoggerWithTrace(ctx).Info("ai_tmdb_search", "media_type", kind, "query_year", key.year)
 				if err := r.readSearch(key); err != nil {
-					return nil, TMDBCandidate{}, "", err
+					return nil, TMDBCandidate{}, "ai_search_failed", err
 				}
 			}
+			ids := make([]string, 0, len(r.searched[key]))
 			for _, p := range r.searched[key] {
+				ids = append(ids, p.key.String())
 				if !slices.Contains(results, p) {
 					results = append(results, p)
 				}
 			}
+			logger.Debug("ai_tmdb_search_results", "query", utils.DiagnosticText(key.query), "search_language", key.locale,
+				"query_year", key.year, "media_type", key.kind, "candidate_ids", ids)
 		}
 		for _, p := range results {
 			if slices.ContainsFunc(r.candidateTitles(p), func(t observedTitle) bool {
@@ -207,45 +230,92 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 			proposed = results
 		}
 	}
+	for _, p := range r.order {
+		p.direct = r.prove(p, p.observed[:priorSearch[p]], false)
+	}
 	if len(proposed) == 0 {
-		return nil, r.ReviewHint(), "tmdb_no_match", nil
+		if selection != "" {
+			return nil, TMDBCandidate{}, "candidate_not_found", nil
+		}
+		return nil, TMDBCandidate{}, "tmdb_no_match", nil
 	}
 	if len(proposed) > recognitionCandidateLimit {
+		for _, p := range proposed {
+			logger.Debug("ai_verification_competitor", "competitor", p.key.String(), "reason_code", "hypothesis_candidate_limit")
+		}
 		return nil, TMDBCandidate{}, "ambiguous_tmdb_hypothesis", nil
 	}
 	allowed := make(map[recognitionID]bool)
+	lastRejection := ""
 	for _, p := range proposed {
-		if r.parsed.StrictTV && p.key.kind != MediaTypeTV {
-			continue
-		}
-		p.ctx = utils.LogScope(ctx, nil, "tmdb_id", p.key.id, "media_type", p.key.kind)
-		if !p.verified() {
+		p.ctx = utils.LogScope(ctx, nil, "details_identity", p.key.String())
+		reused := p.verified()
+		if !reused {
 			if err := r.verify(p, "alternative_titles,translations"); err != nil {
-				return nil, TMDBCandidate{}, "", err
+				if errors.Is(err, ErrNotFound) {
+					lastRejection = "candidate_not_found"
+					utils.LoggerWithTrace(p.ctx).Info("ai_verification_candidate", "reason_codes", []string{lastRejection})
+					continue
+				}
+				return nil, TMDBCandidate{}, "typed_details_failed", err
 			}
 		} else {
 			utils.LoggerWithTrace(p.ctx).Info("ai_typed_details_reused")
 		}
-		titles := r.candidateTitles(p)[len(p.observed):]
-		if title != "" && !slices.ContainsFunc(titles, func(t observedTitle) bool {
-			return matchTitle(title, t.title).class >= titleStrong
-		}) {
-			continue
+		hypothesisMatches := func() bool {
+			return title == "" || slices.ContainsFunc(r.candidateTitles(p)[len(p.observed):], func(t observedTitle) bool {
+				return matchTitle(title, t.title).class >= titleStrong
+			})
 		}
-		if p.country == countryBlocked || r.movieYear(p) == yearIncompatible ||
-			(year > 0 && p.key.kind == MediaTypeMovie && p.year > 0 && abs(year-p.year) > 2) {
+		var reasons []string
+		if r.parsed.StrictTV && p.key.kind != MediaTypeTV {
+			reasons = append(reasons, "strict_media_type_mismatch")
+		}
+		if p.country == countryBlocked {
+			reasons = append(reasons, AutomaticCountryRejection)
+		}
+		if r.movieYear(p) == yearIncompatible {
+			reasons = append(reasons, "filename_year_mismatch")
+		}
+		if year > 0 && p.key.kind == MediaTypeMovie && p.year > 0 && abs(year-p.year) > 2 {
+			reasons = append(reasons, "hypothesis_year_mismatch")
+		}
+		if len(reasons) == 0 {
+			p.proof = r.independentAIProof(p)
+			if reused && (p.proof.class < titleTransliterated || !hypothesisMatches()) {
+				if err := r.ensureTitleEvidence(p, r.independentAIProof); err != nil {
+					if ctx.Err() != nil {
+						return nil, TMDBCandidate{}, "title_metadata_failed", ctx.Err()
+					}
+					utils.LoggerWithTrace(p.ctx).Debug("ai_title_metadata_unavailable", "reason_code", "title_metadata_failed")
+				}
+			}
+			if !hypothesisMatches() {
+				reasons = append(reasons, "hypothesis_title_unverified")
+			}
+		}
+		utils.LoggerWithTrace(p.ctx).Debug("ai_verification_candidate", "candidate", p.key.String(),
+			"reason_codes", reasons, "year", r.parsed.Year, "year_role", r.yearRole, "candidate_year", p.year,
+			"movie_year_class", r.movieYear(p), "runtime", p.runtime, "country_priority", p.country,
+			"alias_state", p.aliases.state, "translation_state", p.translations.state,
+			"prior_search_title_evidence", p.direct.source, "prior_search_title_class", titleClasses[p.direct.class])
+		if len(reasons) > 0 {
+			lastRejection = reasons[0]
 			continue
 		}
 		allowed[p.key] = true
 	}
 	if len(allowed) == 0 {
-		return nil, TMDBCandidate{}, "ai_tmdb_verification_failed", nil
+		if len(proposed) > 1 {
+			lastRejection = "all_hypothesis_candidates_rejected"
+		}
+		return nil, TMDBCandidate{}, lastRejection, nil
 	}
 
 	// Re-evaluate every observed competitor using only pre-AI file queries.
 	for _, p := range r.order {
 		if p.verified() {
-			p.proof = r.prove(p, r.candidateTitles(p)[len(p.observed):], true)
+			p.proof = r.independentAIProof(p)
 		}
 	}
 	decision := r.choose()
@@ -254,20 +324,77 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 		info, err := r.catalog(decision)
 		return info, TMDBCandidate{}, "", err
 	}
+	if decision.unresolved != "" {
+		return nil, TMDBCandidate{}, decision.unresolved, nil
+	}
 	if len(allowed) == 1 {
 		for _, p := range proposed {
 			if !allowed[p.key] {
 				continue
 			}
-			competing := slices.ContainsFunc(r.reviewOptions(), func(other *recognitionCandidate) bool {
-				return other != p && max(other.proof.class, other.direct.class) >= max(p.proof.class, p.direct.class)
-			})
-			if !competing && r.plausibleHint(p) {
+			if selection != "" && r.plausibleAISelection(p) {
+				info, err := r.catalog(recognitionDecision{winner: p, review: "ai_selected_ambiguous"})
+				return info, TMDBCandidate{}, "ai_selected_ambiguous", err
+			}
+			for _, other := range r.reviewOptions() {
+				if other != p && max(other.proof.class, other.direct.class) >= max(p.proof.class, p.direct.class) {
+					logger.Debug("ai_verification_competitor", "candidate", p.key.String(), "competitor", other.key.String(),
+						"reason_code", "b1_competitor_equal_or_stronger")
+					return nil, TMDBCandidate{}, "b1_competitor_equal_or_stronger", nil
+				}
+			}
+			if r.plausibleHint(p) {
 				return nil, hintFor(p), "filename_title_unverified", nil
 			}
+			return nil, TMDBCandidate{}, "insufficient_independent_evidence", nil
 		}
 	}
-	return nil, TMDBCandidate{}, "ambiguous_filename_evidence", nil
+	for _, p := range proposed {
+		if allowed[p.key] {
+			logger.Debug("ai_verification_competitor", "competitor", p.key.String(), "reason_code", "multiple_verified_hypotheses")
+		}
+	}
+	return nil, TMDBCandidate{}, "multiple_verified_hypotheses", nil
+}
+
+func (r *fileRecognition) independentAIProof(p *recognitionCandidate) titleEvidence {
+	return r.prove(p, r.candidateTitles(p)[len(p.observed):], true)
+}
+
+func (r *fileRecognition) plausibleAISelection(p *recognitionCandidate) bool {
+	if p.proof.class < titleTransliterated || r.dualTitle ||
+		p.key.kind == MediaTypeMovie && (r.movieYear(p) > yearUnknown ||
+			p.proof.class == titleTransliterated && (r.movieYear(p) > yearAdjacent || p.runtime < 60)) {
+		return false
+	}
+	equivalent, contradicted := false, false
+	for _, other := range r.order {
+		if other == p || r.parsed.StrictTV && other.key.kind != MediaTypeTV {
+			continue
+		}
+		reason := ""
+		if other.verified() && other.proof.class >= titleTransliterated && r.movieYear(other) != yearIncompatible {
+			switch {
+			case r.featureOutranksShort(other, p) || r.compare(other, p, true) > 0 ||
+				other.country == countryBlocked && r.compare(other, p, false) >= 0:
+				contradicted, reason = true, "stronger_verified_competitor"
+			case r.compare(other, p, true) == 0:
+				equivalent, reason = true, "equivalent_verified_competitor"
+			}
+		} else if !other.verified() && other.eligible && other.direct.class >= p.proof.class &&
+			r.yearClass(other.key.kind, other.searchYear) != yearIncompatible {
+			if other.direct.class > p.proof.class {
+				contradicted, reason = true, "stronger_unverified_competitor"
+			} else {
+				equivalent, reason = true, "equivalent_unverified_competitor"
+			}
+		}
+		if reason != "" {
+			utils.LoggerWithTrace(r.ctx).Debug("ai_verification_competitor", "candidate", p.key.String(),
+				"competitor", other.key.String(), "reason_code", reason)
+		}
+	}
+	return equivalent && !contradicted
 }
 
 // LookupManualCandidate resolves an explicit hint without catalog enrichment.

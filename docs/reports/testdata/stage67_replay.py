@@ -1,4 +1,5 @@
 """Replay Stage 6/7 against the control revision without external HTTP."""
+import argparse
 import importlib.util
 import json
 import os
@@ -15,9 +16,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 
 
-def baseline_copy(destination):
+def baseline_copy(destination, revision):
     changed = set(subprocess.check_output(
-        ["git", "diff", "--name-only", BASELINE], cwd=REPO, text=True,
+        ["git", "diff", "--name-only", revision], cwd=REPO, text=True,
     ).splitlines())
     untracked = {line[3:] for line in subprocess.check_output(
         ["git", "status", "--porcelain=v1", "--untracked-files=all"], cwd=REPO, text=True,
@@ -36,12 +37,17 @@ def baseline_copy(destination):
         if relative == "frontend/dist/index.html":
             target.write_text("<!doctype html>", encoding="utf-8")
         elif relative in changed:
-            target.write_bytes(subprocess.check_output(["git", "show", f"{BASELINE}:{relative}"], cwd=REPO))
+            target.write_bytes(subprocess.check_output(["git", "show", f"{revision}:{relative}"], cwd=REPO))
         else:
             shutil.copyfile(REPO / relative, target)
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recovery", action="store_true", help="Compare recovery with the Stage 6/7 control")
+    parser.add_argument("--controlled-only", action="store_true", help="Repeat only the AI and manual fixtures")
+    args = parser.parse_args()
+    revision = "3edc89d2de1a2e8c0c5e9462ee5473483e694720" if args.recovery else BASELINE
     source = HERE / "recognition-performance-recovery" / "replay.py"
     spec = importlib.util.spec_from_file_location("stage261", source)
     stage261 = importlib.util.module_from_spec(spec)
@@ -50,11 +56,11 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="movielist-stage67-"))
     print(f"Offline replay output: {work}", flush=True)
     baseline = work / "A"
-    baseline_copy(baseline)
+    baseline_copy(baseline, revision)
     env = os.environ | {"GOFLAGS": "", "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local", "GOWORK": "off"}
     env.setdefault("GOCACHE", str(work / "go-cache"))
-    all_results = {}
-    for dataset in ("composite", "synthetic"):
+    all_results = {"baseline_revision": revision}
+    for dataset in (() if args.controlled_only else ("composite", "synthetic")):
         folder = work / dataset
         folder.mkdir()
         cases, responses, source_counts = replay.fixtures(dataset)
@@ -89,11 +95,47 @@ def main():
             str(source / "stage67_recorder_test.go"): str(HERE / "stage67_ai_recorder.go.txt"),
         }})
         env["MOVIELIST_STAGE67_RESULT"] = str(output)
+        env["MOVIELIST_STAGE671_FIXTURES"] = "1" if args.recovery else ""
+        env["MOVIELIST_STAGE671_TRACE_DIR"] = str(work / f"{label}-traces") if args.recovery else ""
         subprocess.run(["go", "test", "-overlay", str(overlay), ".", "-run", "^TestStage67ReplayRecognition$", "-count=1"],
                        cwd=source, env=env, check=True)
         all_results["controlled_ai_and_manual"][label] = replay.read(output)
+    if args.recovery:
+        rows = all_results["controlled_ai_and_manual"]
+        all_results["controlled_metrics"] = {label: recovery_metrics(items) for label, items in rows.items()}
     replay.write(work / "comparison.json", all_results)
     print(json.dumps(all_results, indent=2, ensure_ascii=True))
+
+
+def recovery_metrics(items):
+    from collections import Counter
+    totals = Counter()
+    for row in items:
+        totals["inference"] += row["AI"]
+        totals["search_gets"] += row["Search"] + row["ManualSearch"]
+        totals["details_gets"] += row["Details"]
+        totals["tmdb_gets"] += row["TMDB"]
+        totals["elapsed_ms"] += row["ElapsedMS"]
+        totals["validations_rejected"] += row["Rejected"]
+        if row["Identity"]:
+            totals["ai_accepted"] += row["AI"] > 0
+            certainty = "review" if row["Review"] else "confirmed"
+            verdict = "unknown" if not row["Oracle"] else "correct" if row["Oracle"] == row["Identity"] else "wrong"
+            totals[f"{verdict}_{certainty}"] += 1
+        if row["B1"]:
+            verdict = "unknown" if not row["Oracle"] else "correct" if row["Oracle"] == f'movie:{row["B1"]}' else "wrong"
+            totals[f"{verdict}_b1"] += 1
+        if row["ManualRank"]:
+            totals["manual_recall_at_5_hits"] += 1
+        totals["unresolved"] += not row["Identity"] and not row["Case"].startswith("manual_")
+        if row["Oracle"] and not row["Case"].startswith("manual_"):
+            known_id = row["Identity"] == row["Oracle"]
+            known_hint = row["Oracle"] == f'movie:{row["B1"]}'
+            if not row["Identity"] and not known_hint and not row["ManualRank"]:
+                totals["unresolved_without_useful_candidate"] += 1
+            totals["known_cases_needing_manual_action"] += not known_id or row["Review"]
+            totals["known_cases_needing_manual_search"] += not known_id and not known_hint and not row["ManualRank"]
+    return dict(totals)
 
 
 if __name__ == "__main__":

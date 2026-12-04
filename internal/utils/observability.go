@@ -18,6 +18,11 @@ import (
 )
 
 type logScopeKey struct{}
+type apiRequestIDKey struct{}
+
+func WithAPIRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, apiRequestIDKey{}, id)
+}
 
 type logScope struct {
 	attrs   []any
@@ -89,8 +94,12 @@ func LogRequest(ctx context.Context, provider, category string, started time.Tim
 	case err != nil:
 		outcome, level = "error", slog.LevelWarn
 	}
+	id, _ := ctx.Value(apiRequestIDKey{}).(string)
+	if id == "" {
+		id = NewLogID()
+	}
 	fields := []any{
-		"api_request_id", NewLogID(), "provider", provider, "category", category,
+		"api_request_id", id, "provider", provider, "category", category,
 		"duration_ms", time.Since(started).Milliseconds(), "outcome", outcome,
 	}
 	if status != 0 {

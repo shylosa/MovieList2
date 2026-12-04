@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"movielist-app/internal/ai"
+	"movielist-app/internal/storage"
 	"movielist-app/internal/tmdb"
 )
 
@@ -126,5 +127,59 @@ func TestRecognitionActionsUseIndependentEvidenceAndReuseDetails(t *testing.T) {
 		if err != nil || movie == nil || movie.TmdbID != wantID || hint.TMDBID != wantHint {
 			t.Fatalf("%s movie=%+v hint=%+v err=%v", name, movie, hint, err)
 		}
+	}
+}
+
+func TestIndividualAndBulkSelectWithReview(t *testing.T) {
+	for _, bulk := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bulk=%t", bulk), func(t *testing.T) {
+			const filename = "Signal.2024.mkv"
+			calls := 0
+			a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				input := readRecognitionInput(t, r)
+				if len(input) != 1 || len(input[0].Candidates) != 2 || !input[0].Candidates[0].Verified {
+					t.Errorf("missing typed alternatives: %+v", input)
+				}
+				fakeInference(w, []map[string]any{{"request_id": "recognition-0", "action": "select",
+					"candidate": "movie:42", "year": nil}})
+			})
+			a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/3/search/movie":
+					if r.URL.Query().Get("query") == "Signal" {
+						return fixtureResponse(`{"results":[
+							{"id":42,"title":"Signal","release_date":"2024-01-01"},
+							{"id":43,"title":"Signal","release_date":"2024-01-01"}]}`)
+					}
+				case "/3/movie/42", "/3/movie/43":
+					id := filepath.Base(r.URL.Path)
+					return fixtureResponse(fmt.Sprintf(`{"id":%s,"title":"Сигнал","original_title":"Signal","runtime":90,
+						"release_date":"2024-01-01","overview":"Достатній український опис.","credits":{"cast":[]},
+						"alternative_titles":{"titles":[]},"translations":{"translations":[]}}`, id))
+				default:
+					if !strings.HasPrefix(r.URL.Path, "/3/search/") {
+						t.Errorf("unexpected GET: %s", r.URL.Path)
+					}
+				}
+				return fixtureResponse(`{"results":[]}`)
+			}))
+			if err := a.db.SaveMovie(t.Context(), storage.Movie{Filename: filename, NeedsReview: true}); err != nil {
+				t.Fatal(err)
+			}
+			if bulk {
+				a.FixSelected([]FixRequest{{Filename: filename}})
+			} else {
+				result := a.FixIndividual(FixRequest{Filename: filename})
+				if result.Outcome != "accepted_with_review" || result.Movie == nil || !result.Movie.NeedsReview {
+					t.Fatalf("individual outcome: %+v", result)
+				}
+			}
+			movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), filename)
+			if err != nil || movie == nil || movie.TmdbID != 42 || !movie.NeedsReview ||
+				movie.ReviewReason != "ai_selected_ambiguous" || hint.Valid() || calls != 1 {
+				t.Fatalf("committed result: %+v hint=%+v AI=%d err=%v", movie, hint, calls, err)
+			}
+		})
 	}
 }

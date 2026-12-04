@@ -18,9 +18,37 @@ import (
 
 // ManualSearch holds the best unconsumed second page for one Variants operation.
 type ManualSearch struct {
-	next     searchKey
-	strength int
-	reliable bool
+	next           searchKey
+	strength       int
+	reliable       bool
+	seen           map[searchKey]bool
+	executed, rows int
+}
+
+func (s *ManualSearch) EmptyReason() string {
+	switch {
+	case s.rows > 0:
+		return "candidates_filtered"
+	case s.executed > 0:
+		return "tmdb_zero_results"
+	case len(s.seen) > 0:
+		return "query_not_executed"
+	default:
+		return "query_not_formed"
+	}
+}
+
+func HasReliableManualCandidate(candidates []TMDBCandidate, year int) bool {
+	for _, candidate := range candidates {
+		if reliableManualCandidate(candidate, year) {
+			return true
+		}
+	}
+	return false
+}
+
+func reliableManualCandidate(candidate TMDBCandidate, year int) bool {
+	return candidate.Exact && (year <= 0 || candidate.Year > 0 && abs(candidate.Year-year) <= 1)
 }
 
 // SearchCandidates returns at most five deterministic lightweight candidates.
@@ -60,6 +88,16 @@ func (c *Client) SearchManualCandidates(ctx context.Context, title string, year 
 	queries := []string{title}
 	if reverse {
 		queries = manualReverseSpellings(title)
+		score, markers := isLikelySlavicTransliteration(title)
+		diagnostics := make([]string, 0, len(queries))
+		for _, query := range queries {
+			diagnostics = append(diagnostics, utils.DiagnosticText(query))
+		}
+		logger.Debug("candidate_search_reverse_forms", "query", utils.DiagnosticText(title), "score", score,
+			"transformations", markers, "forms", diagnostics)
+		if len(queries) == 0 {
+			logger.Debug("candidate_search_fallback_skipped", "reason_code", "transliteration_gate")
+		}
 	} else if manual == nil {
 		queries = append(queries, transliterationVariants(title)...)
 		if len(queries) > 1 {
@@ -80,9 +118,28 @@ searchQueries:
 		for _, language := range languages {
 			reliable := false
 			for _, kind := range types {
+				if manual != nil {
+					key := searchKey{kind: kind, query: strings.ToLower(query), locale: language}
+					if manual.seen == nil {
+						manual.seen = make(map[searchKey]bool)
+					}
+					if manual.seen[key] {
+						logger.Debug("candidate_search_query_skipped", "reason_code", "duplicate_query",
+							"query", utils.DiagnosticText(query), "lang", language, "media_type", kind)
+						continue
+					}
+					manual.seen[key] = true
+				}
+				if err := ctx.Err(); err != nil {
+					return out, err
+				}
 				searchCtx := newTypedSearch(ctx, kind, query, language, 0, year)
 				page, err := c.readTypedPage(searchCtx, kind, query, language, 0, false, 1)
-				logger.Info("candidate_search_locale", "query", query, "lang", language,
+				if manual != nil {
+					manual.executed++
+					manual.rows += len(page.Results)
+				}
+				logger.Info("candidate_search_locale", "query", utils.DiagnosticText(query), "lang", language,
 					"media_type", kind, "count", len(page.Results), "success", err == nil)
 				if err != nil {
 					searchErr, stopReason = err, "search_error"
@@ -93,11 +150,12 @@ searchQueries:
 				}
 				strength := 0
 				for _, row := range page.Results {
-					candidate, ok := manualCandidate(kind, row, queryNorms)
-					if !ok {
+					candidate, reason := manualCandidate(kind, row, queryNorms)
+					logManualRow(searchCtx, kind, row.ID, reason)
+					if reason != "" {
 						continue
 					}
-					reliable = reliable || candidate.Exact && (year <= 0 || candidate.Year > 0 && abs(candidate.Year-year) <= 1)
+					reliable = reliable || reliableManualCandidate(candidate, year)
 					strength = max(strength, matchTitle(query, candidate.Title).class, matchTitle(query, candidate.OriginalTitle).class)
 					out = append(out, candidate)
 				}
@@ -115,41 +173,60 @@ searchQueries:
 		}
 	}
 	unique := RankManualCandidates(out, year)
-	logger.Info("candidate_search_cascade_completed", "query", title, "reason", stopReason, "count", len(unique))
+	logger.Info("candidate_search_cascade_completed", "query", utils.DiagnosticText(title), "reason", stopReason, "count", len(unique))
 	return unique, searchErr
 }
 
-func manualCandidate(kind MediaType, result tmdbSearchResult, queries map[string]bool) (TMDBCandidate, bool) {
+func logManualRow(ctx context.Context, kind MediaType, id int, reason string) {
+	utils.LoggerWithTrace(ctx).Debug("candidate_search_row", "tmdb_id", id, "media_type", kind, "reason_code", reason)
+}
+
+func manualCandidate(kind MediaType, result tmdbSearchResult, queries map[string]bool) (TMDBCandidate, string) {
+	if result.ID <= 0 {
+		return TMDBCandidate{}, "invalid_tmdb_id"
+	}
 	if result.MediaType != "" && result.MediaType != string(kind) {
-		return TMDBCandidate{}, false
+		return TMDBCandidate{}, "typed_search_result_mismatch"
 	}
 	titles, date := result.titleFields(kind)
 	if coalesce(titles[0], titles[1]) == "" {
-		return TMDBCandidate{}, false
+		return TMDBCandidate{}, "missing_title"
 	}
 	return TMDBCandidate{
 		TMDBID: result.ID, Title: coalesce(titles[0], titles[1]), OriginalTitle: titles[1],
 		Year: mustAtoi(extractYearFromDate(date)), MediaType: kind, Popularity: result.Popularity,
 		Exact: queries[normalizeForCompare(titles[0])] || queries[normalizeForCompare(titles[1])],
-	}, true
+	}, ""
 }
 
 func (c *Client) SearchManualNextPage(ctx context.Context, manual *ManualSearch, year int) ([]TMDBCandidate, error) {
 	key := manual.next
 	manual.next = searchKey{}
 	if manual.reliable || key.query == "" || ctx.Err() != nil {
+		reason := "no_second_page"
+		if manual.reliable {
+			reason = "reliable_candidate"
+		}
+		if ctx.Err() != nil {
+			reason = "context_done"
+		}
+		utils.LoggerWithTrace(ctx).Debug("candidate_search_pagination_skipped", "reason_code", reason)
 		return nil, ctx.Err()
 	}
 	ctx = newTypedSearch(ctx, key.kind, key.query, key.locale, 0, year)
 	utils.LoggerWithTrace(ctx).Info("candidate_search_pagination", "page", 2, "media_type", key.kind)
 	page, err := c.readTypedPage(ctx, key.kind, key.query, key.locale, 0, false, 2)
+	manual.executed++
+	manual.rows += len(page.Results)
 	if err != nil {
 		return nil, err
 	}
 	norms := map[string]bool{normalizeForCompare(key.query): true}
 	var out []TMDBCandidate
 	for _, row := range page.Results {
-		if candidate, ok := manualCandidate(key.kind, row, norms); ok {
+		candidate, reason := manualCandidate(key.kind, row, norms)
+		logManualRow(ctx, key.kind, row.ID, reason)
+		if reason == "" {
 			out = append(out, candidate)
 		}
 	}
@@ -213,6 +290,7 @@ type tmdbSearchResult struct {
 // tmdbSearchResponse is shared by typed /search/movie and /search/tv responses.
 type tmdbSearchResponse struct {
 	Results        []tmdbSearchResult `json:"results"`
+	TotalResults   *int               `json:"total_results"`
 	TotalPages     int                `json:"total_pages"`
 	skipInvalidIDs bool
 }
@@ -231,14 +309,14 @@ func (r *tmdbSearchResponse) UnmarshalJSON(data []byte) error {
 			return errors.New("invalid TMDB search result ID")
 		}
 	}
-	r.Results, r.TotalPages = fresh.Results, fresh.TotalPages
+	r.Results, r.TotalPages, r.TotalResults = fresh.Results, fresh.TotalPages, fresh.TotalResults
 	return nil
 }
 
 func newTypedSearch(ctx context.Context, mediaType MediaType, query, language string, queryYear, targetYear int) context.Context {
 	ctx = utils.LogScope(ctx, nil, "search_attempt_id", utils.NewLogID())
 	utils.CountRequest(ctx, "tmdb.logical_search")
-	utils.LoggerWithTrace(ctx).Info("tmdb_search_started", "query", query, "search_language", language,
+	utils.LoggerWithTrace(ctx).Info("tmdb_search_started", "query", utils.DiagnosticText(query), "search_language", language,
 		"query_year", queryYear, "target_year", targetYear, "endpoint_type", mediaType)
 	return ctx
 }
@@ -279,6 +357,15 @@ func (c *Client) readTypedPage(ctx context.Context, mediaType MediaType, query, 
 	}
 	if err != nil {
 		return tmdbSearchResponse{}, err
+	}
+	if utils.LoggerWithTrace(ctx).Enabled(ctx, slog.LevelDebug) {
+		var total any
+		if resp.TotalResults != nil {
+			total = *resp.TotalResults
+		}
+		utils.LoggerWithTrace(ctx).Debug("tmdb_search_page", "query", utils.DiagnosticText(query),
+			"endpoint_type", mediaType, "search_language", language, "page", page,
+			"count", len(resp.Results), "total_results", total, "total_pages", resp.TotalPages)
 	}
 	return resp, nil
 }

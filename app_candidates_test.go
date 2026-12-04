@@ -592,3 +592,40 @@ func TestBackfillMissingRatingsPreservesReviewAndDoesNotRepeat(t *testing.T) {
 		t.Fatalf("requests=%d, want 1", requests)
 	}
 }
+
+func TestVariantsReverseFallbackAfterWeakResults(t *testing.T) {
+	a, _ := newTestAppDB(t, nil)
+	a.ctx = t.Context()
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+	calls := make(map[string]int)
+	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		query := req.URL.Query().Get("query")
+		key := req.URL.Path + " " + query + " " + req.URL.Query().Get("language")
+		calls[key]++
+		switch query {
+		case "Genialnyj plan":
+			return fixtureResponse(`{"results":[{"id":41,"title":"Weak","release_date":"2026-01-01"}]}`)
+		case "Гениалный план":
+			return fixtureResponse(`{"results":[]}`)
+		case "Гениальный план":
+			return fixtureResponse(`{"results":[{"id":42,"title":"Гениальный план","release_date":"2026-01-01"}]}`)
+		default:
+			t.Errorf("unexpected query %q", query)
+			return fixtureResponse(`{"results":[]}`)
+		}
+	}))
+	result, err := a.SearchTMDBVariants(CandidateSearchRequest{Filename: "Genialnyj.plan.2026.mkv", MediaType: "movie"})
+	if err != nil || len(result.Candidates) != 2 || result.Candidates[0].TMDBID != 42 ||
+		result.Candidates[1].TMDBID != 41 || len(calls) != 5 {
+		t.Fatalf("result=%+v requests=%v error=%v", result, calls, err)
+	}
+	for request, count := range calls {
+		if count != 1 {
+			t.Errorf("duplicate %s, count=%d", request, count)
+		}
+	}
+	if got := cleanCandidateFilenameTitle("Iz.Tmy.2O16.D.avi"); got != "Iz Tmy" {
+		t.Fatalf("technical year tail remained: %q", got)
+	}
+}

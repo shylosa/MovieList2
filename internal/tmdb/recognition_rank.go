@@ -88,7 +88,7 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 			if cross := commonScriptTitle(query.title, title.title); cross.class > proof.class {
 				proof = cross
 			}
-			proof.source = query.source + ":" + title.source
+			proof.source, proof.query = query.source+":"+title.source, query.title
 			proof.transformed = proof.transformed || query.source == "homoglyph" || query.source == "transliteration"
 			if verified && proof.class == titleExact && proof.transformed {
 				switch p.key.kind {
@@ -185,7 +185,7 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 		r.slots++
 		p.proof = r.candidateProof(p)
 		if p.proof.class < titleExact && appendResources != "" && p.proof.class != titleIMDb {
-			if err := r.ensureTitleEvidence(p); err != nil {
+			if err := r.ensureTitleEvidence(p, r.candidateProof); err != nil {
 				return err
 			}
 		}
@@ -224,20 +224,21 @@ func (r *fileRecognition) verify(p *recognitionCandidate, appendResources string
 	return nil
 }
 
-func (r *fileRecognition) ensureTitleEvidence(p *recognitionCandidate) error {
-	for _, item := range []struct {
+func (r *fileRecognition) ensureTitleEvidence(p *recognitionCandidate, proof func(*recognitionCandidate) titleEvidence) error {
+	for i, item := range []struct {
 		resource string
 		section  *titleSection
 	}{{"alternative_titles", &p.aliases}, {"translations", &p.translations}} {
-		if item.section.state == titleSectionValid {
+		if item.section.state == titleSectionValid || p.checkedTitles[i] {
 			continue
 		}
+		p.checkedTitles[i] = true
 		section, err := r.client.loadTitleSection(p.ctx, p.key, item.resource)
 		if err != nil {
 			return err
 		}
 		*item.section = section
-		p.proof = r.candidateProof(p)
+		p.proof = proof(p)
 		if p.proof.class == titleExact {
 			break
 		}
@@ -315,12 +316,20 @@ func (r *fileRecognition) choose() recognitionDecision {
 		case year == yearIncompatible:
 			reason = "year_mismatch"
 		case p.proof.class == titleTransliterated:
-			if p.key.kind == MediaTypeMovie && year <= yearAdjacent && p.runtime >= 60 && !strings.Contains(p.proof.source, ":search_") {
-				if p.country == countryBlocked {
-					blocked = append(blocked, p)
-				} else {
-					allowed = append(allowed, p)
-				}
+			switch {
+			case p.key.kind != MediaTypeMovie:
+				reason = "transliterated_requires_movie"
+			case year > yearAdjacent:
+				reason = "transliterated_requires_release_year"
+			case p.runtime < 60:
+				reason = "transliterated_requires_feature_runtime"
+			case strings.Contains(p.proof.source, ":search_"):
+				reason = "transliterated_search_title_only"
+			case p.country == countryBlocked:
+				reason = AutomaticCountryRejection
+				blocked = append(blocked, p)
+			default:
+				allowed = append(allowed, p)
 			}
 		case p.proof.class < titleExact && (p.proof.class != titleStrong || p.proof.match == "transliterated_strong" || p.key.kind != MediaTypeMovie ||
 			year > yearAdjacent || runtimeRank(p.runtime) != 0):
@@ -336,7 +345,8 @@ func (r *fileRecognition) choose() recognitionDecision {
 
 	byType := make(map[MediaType][]*recognitionCandidate, 2)
 	for _, p := range allowed {
-		if slices.ContainsFunc(allowed, func(other *recognitionCandidate) bool { return r.featureOutranksShort(other, p) }) {
+		if i := slices.IndexFunc(allowed, func(other *recognitionCandidate) bool { return r.featureOutranksShort(other, p) }); i >= 0 {
+			r.logCompetitor(p, allowed[i], "feature_outranks_short")
 			continue
 		}
 		finalists := byType[p.key.kind]
@@ -347,9 +357,14 @@ func (r *fileRecognition) choose() recognitionDecision {
 		best := finalists[0]
 		switch c := r.compare(p, best, true); {
 		case c > 0:
+			for _, other := range finalists {
+				r.logCompetitor(other, p, "lower_typed_rank")
+			}
 			byType[p.key.kind] = append(finalists[:0], p)
 		case c == 0:
 			byType[p.key.kind] = append(finalists, p)
+		default:
+			r.logCompetitor(p, best, "lower_typed_rank")
 		}
 	}
 	finalists, tv := byType[MediaTypeMovie], byType[MediaTypeTV]
@@ -370,6 +385,7 @@ func (r *fileRecognition) choose() recognitionDecision {
 	best := finalists[0]
 	for _, denied := range blocked {
 		if !r.featureOutranksShort(best, denied) && r.compare(best, denied, false) <= 0 {
+			r.logCompetitor(best, denied, "blocked_country_competitor")
 			return recognitionDecision{unresolved: AutomaticCountryRejection}
 		}
 	}
@@ -424,6 +440,9 @@ func (r *fileRecognition) choose() recognitionDecision {
 		var ok bool
 		best, ok = r.newest(finalists)
 		if !ok {
+			for _, other := range finalists[1:] {
+				r.logCompetitor(finalists[0], other, "equivalent_exact_competitor")
+			}
 			return recognitionDecision{}
 		}
 	}
@@ -432,6 +451,11 @@ func (r *fileRecognition) choose() recognitionDecision {
 		review = "unverified_competitor_weaker"
 	}
 	return recognitionDecision{winner: best, review: review}
+}
+
+func (r *fileRecognition) logCompetitor(candidate, competitor *recognitionCandidate, reason string) {
+	utils.LoggerWithTrace(r.ctx).Debug("recognition_competitor", "candidate", candidate.key.String(),
+		"competitor", competitor.key.String(), "reason_code", reason)
 }
 
 // Search dates only discount a distant competitor when typed Details

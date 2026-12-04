@@ -121,6 +121,22 @@ func safeLogAttr(_ []string, a slog.Attr) slog.Attr {
 	return a
 }
 
+// DiagnosticText is for allowlisted fields from model output and search inputs.
+func DiagnosticText(value string) string {
+	if strings.ContainsAny(value, "/\\") {
+		return "[redacted]"
+	}
+	value = safeLogText(value)
+	const limit = 240
+	if len(value) > limit {
+		runes := []rune(value)
+		if len(runes) > limit {
+			return string(runes[:limit])
+		}
+	}
+	return value
+}
+
 func safeLogText(value string) string {
 	lower := strings.ToLower(value)
 	if strings.Contains(value, "://") || strings.Contains(value, ":\\") || strings.Contains(value, "\\\\") ||

@@ -32,9 +32,13 @@ type aiBatch struct {
 	ctx         context.Context
 	started     time.Time
 	inputs      int
+	recognition bool
 	attempts    int
 	received    int
 	valid       int
+	invalid     int
+	missing     int
+	recovered   int
 	undelivered int
 }
 
@@ -49,6 +53,7 @@ func startAIBatch(ctx context.Context, operation string, size int) *aiBatch {
 
 func startRecognitionBatch(ctx context.Context, operation string, inputs []FileRecognitionContext) *aiBatch {
 	batch := startAIBatch(ctx, operation, len(inputs))
+	batch.recognition = true
 	members, _ := ctx.Value(recognitionMembersKey{}).(map[string]RecognitionLogMember)
 	logger := utils.LoggerWithTrace(batch.ctx)
 	for _, input := range inputs {
@@ -89,9 +94,14 @@ func (b *aiBatch) finish(err error) {
 	if reason == "" && errors.Is(err, context.DeadlineExceeded) {
 		reason = "provider_timeout"
 	}
-	utils.LoggerWithTrace(b.ctx).Info("ai_batch_completed", "outcome", outcome, "input_count", b.inputs,
+	fields := []any{"outcome", outcome, "input_count", b.inputs,
 		"received_count", b.received, "valid_count", b.valid, "api_calls", b.attempts,
-		"duration_ms", time.Since(b.started).Milliseconds(), "reason_code", reason, "undelivered_count", b.undelivered)
+		"duration_ms", time.Since(b.started).Milliseconds(), "reason_code", reason, "undelivered_count", b.undelivered}
+	if b.recognition {
+		fields = append(fields, "invalid_terminal_count", b.invalid, "missing_terminal_count", b.missing,
+			"undelivered_terminal_count", b.undelivered-b.invalid-b.missing, "recovered_count", b.recovered)
+	}
+	utils.LoggerWithTrace(b.ctx).Info("ai_batch_completed", fields...)
 }
 
 func noteChatResults(ctx context.Context, count int) {

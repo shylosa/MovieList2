@@ -36,7 +36,17 @@ FILE_EVENTS = (
     "gemini_merge_post_verify_rejected", "gemini_merge_tmdb_accepted", "ai_semantic_retry_filename_unverified",
     "recognition_candidate_evaluated", "recognition_candidate_selected", "recognition_candidate_budget",
     "recognition_candidate_unverified", "recognition_details_verified", "recognition_root_reused",
-    "recognition_policy_unresolved", "recognition_credits_unavailable",
+    "recognition_competitor", "recognition_search_row_rejected", "ai_title_metadata_unavailable", "ai_stage_deadline",
+    "recognition_policy_unresolved", "recognition_credits_unavailable", "recognition_b1_decision",
+    "ai_recognition_input", "ai_recognition_input_candidate", "ai_recognition_object",
+    "ai_recognition_object_fields", "ai_recognition_decode_failed", "ai_recognition_slot_completed",
+    "ai_verification_started", "ai_verification_candidate", "ai_verification_competitor", "ai_tmdb_search_results",
+    "tmdb_search_page", "candidate_search_query", "candidate_search_locale", "candidate_search_row",
+    "candidate_search_reverse_forms", "candidate_search_fallback_skipped", "candidate_search_query_skipped",
+    "candidate_search_pagination_skipped", "candidate_search_filtered", "candidate_search_b1",
+    "candidate_search_cascade_completed", "candidate_search_completed", "candidate_confirmed",
+    "review_candidate_formed", "review_candidate_saved", "review_candidate_replaced", "review_candidate_loaded",
+    "review_candidate_displayed", "review_candidate_confirmed", "review_candidate_cleared",
 )
 TIMELINE_FIELDS = (
     "msg", "time", "trace_id", "search_attempt_id", "recognition_id", "batch_id", "api_request_id",
@@ -50,7 +60,15 @@ TIMELINE_FIELDS = (
     "production_countries", "country_priority", "strict_type", "append_to_response",
     "limit", "used", "reserved", "next_class", "alias_state", "translation_state",
     "model_timeout_ms", "batch_remaining_ms", "stage_remaining_ms", "thinking_or_reasoning",
-    "undelivered_count", "search_year", "winner_tmdb_id",
+    "undelivered_count", "search_year", "winner_tmdb_id", "saved_tmdb_id", "saved_media_type", "saved_needs_review",
+    "request_id", "object_index", "action", "validation", "reason_codes", "candidate", "candidate_ids", "candidate_count", "details_identity",
+    "search_title", "field_states", "field_errors", "normalization", "contract", "prompt_version", "technical_attempt",
+    "json_error_type", "json_error_offset", "json_structure", "clean_title", "transliterated_hint", "folder_title", "strict_tv",
+    "media_type_hint", "ai_reason", "display_title", "original_title", "titles", "verified",
+    "whitelist_validated", "b1_available", "b1_eligible", "competitor", "title_match", "transformed",
+    "strong_threshold", "prior_search_title_evidence", "prior_search_title_class", "source", "endpoint_type",
+    "lang", "page", "total_pages", "total_results", "count", "forms", "transformations", "partial",
+    "invalid_terminal_count", "missing_terminal_count", "undelivered_terminal_count", "recovered_count",
 )
 HASH = re.compile(r"[a-f0-9]{64}")
 
@@ -134,6 +152,95 @@ def duration_ms(scan):
 
 
 @dataclass
+class RecoveryDiagnostics:
+    counts: dict = field(default_factory=lambda: defaultdict(Counter))
+    batches: dict = field(default_factory=dict)
+    terminal: dict = field(default_factory=dict)
+    requests: set = field(default_factory=set)
+
+    def add(self, event):
+        message = event["msg"]
+        batch_id = key(event, "batch_id")
+        reason = key(event, "reason_code")
+        validation = key(event, "validation")
+        if message in ("ai_recognition_object", "ai_recognition_decode_failed"):
+            if message == "ai_recognition_object":
+                self.counts["objects"]["received"] += 1
+                self.counts["objects"][validation or "unknown"] += 1
+            reasons = event.get("reason_codes")
+            if isinstance(reasons, list):
+                self.counts["validation_reasons"].update({r for r in reasons if isinstance(r, str)})
+            if reason:
+                self.counts["validation_reasons"][reason] += 1
+        elif message == "ai_batch_started" and event.get("ai_operation") == "recognition":
+            self.batches.setdefault(batch_id, {})["requested"] = event.get("input_count")
+        elif message == "ai_batch_completed" and event.get("ai_operation") == "recognition":
+            batch = self.batches.setdefault(batch_id, {})
+            batch["completed"] = True
+            for name in ("received_count", "recovered_count", "valid_count", "invalid_terminal_count",
+                         "missing_terminal_count", "undelivered_terminal_count"):
+                if number(event.get(name)):
+                    batch[name] = event[name]
+        elif message == "ai_recognition_slot_completed":
+            slots = self.terminal.setdefault(batch_id, {})
+            slot = key(event, "request_id")
+            if not slot or slot in slots:
+                self.counts["reconciliation_issues"]["duplicate_or_missing_slot_id"] += 1
+            slots[slot] = validation or "unknown"
+        elif message == "api_request_completed" and event.get("ai_operation") == "recognition":
+            request = key(event, "api_request_id")
+            if request:
+                self.requests.add(request)
+        elif message == "ai_missing_slots_fallback":
+            self.counts["technical_fallback"]["subsets"] += 1
+        elif message == "ai_verification_result":
+            action, outcome = key(event, "action"), key(event, "outcome")
+            if action and outcome:
+                self.counts["verification_outcomes"][f"{action}.{outcome}"] += 1
+            if reason and outcome not in ("accepted", "accepted_with_review"):
+                self.counts["verification_rejections"][reason] += 1
+        elif message == "candidate_search_completed" and event.get("count") == 0:
+            self.counts["empty_variants"][reason or "unknown"] += 1
+        elif message.startswith("review_candidate_"):
+            self.counts["b1"][message.removeprefix("review_candidate_")] += 1
+        if reason and ("deadline" in reason or "timeout" in reason or reason == "cancelled"):
+            if message in ("ai_batch_completed", "recognition_completed", "ai_recognition_slot_completed",
+                           "api_request_completed", "candidate_search_completed", "ai_stage_deadline"):
+                self.counts["budget_outcomes"][f"{message}.{reason}"] += 1
+
+    def report(self):
+        counts = {kind: dict(values) for kind, values in self.counts.items()}
+        if not self.batches:
+            return counts
+        logical = Counter()
+        coverage = Counter()
+        for batch_id, batch in self.batches.items():
+            requested = batch.get("requested")
+            if number(requested):
+                logical["requested"] += requested
+                coverage["requested"] += 1
+            for name in ("received_count", "recovered_count"):
+                if name in batch:
+                    logical[name] += batch[name]
+                    coverage[name] += 1
+            if batch_id not in self.terminal:
+                continue
+            for state in self.terminal[batch_id].values():
+                logical[state] += 1
+            coverage["terminal_batches"] += 1
+            if batch.get("completed"):
+                observed = Counter(self.terminal[batch_id].values())
+                expected = {"valid": batch.get("valid_count"), "invalid": batch.get("invalid_terminal_count"),
+                            "missing": batch.get("missing_terminal_count"),
+                            "undelivered": batch.get("undelivered_terminal_count")}
+                if len(self.terminal[batch_id]) != requested or any(observed[state] != count for state, count in expected.items()):
+                    coverage["reconciliation_failures"] += 1
+        counts.update(logical_slots=dict(logical), slot_coverage=dict(coverage),
+                      logical_batches=len(self.batches), physical_inference=len(self.requests))
+        return counts
+
+
+@dataclass
 class Scan:
     scan_id: str
     session_id: str
@@ -160,6 +267,7 @@ class Scan:
     batches: dict = field(default_factory=dict)
     fallback: Counter = field(default_factory=Counter)
     recognition_v2: Counter = field(default_factory=Counter)
+    recovery: RecoveryDiagnostics = field(default_factory=RecoveryDiagnostics)
     ai_request_reasons: Counter = field(default_factory=Counter)
     anomalies: Counter = field(default_factory=Counter)
 
@@ -167,6 +275,7 @@ class Scan:
         return self.batches.setdefault(batch_id, {"requests": 0, "members": set()})
 
     def add(self, line, event):
+        self.recovery.add(event)
         message = event["msg"]
         unit = key(event, "recognition_id")
         batch = key(event, "batch_id")
@@ -463,6 +572,7 @@ class Scan:
             "tmdb_appended_resources": dict(self.tmdb_appended) or None,
             "http_retries": dict(self.retries), "ai_requests": ai, "ai_batches": dict(batch_groups),
             "ai_provider_fallbacks": dict(self.fallback),
+            "recognition_recovery": self.recovery.report(),
             "recognition_v2": ({
                 **self.recognition_v2,
                 "physical_inferences": batch_groups["recognition"]["observed_api_calls"],
@@ -586,6 +696,8 @@ def analyze(path, selected_id=None, selected_file=None):
     operations = defaultdict(Counter)
     matched_traces, matched_units, matched_batches = set(), set(), set()
     matched_operations = set()
+    matched_slots = set()
+    recovery_operations = RecoveryDiagnostics()
     wanted = selected_file.lower() if selected_file and re.fullmatch(r"[a-fA-F0-9]{64}", selected_file) else (
         file_key(selected_file) if selected_file else None)
     for line, event, scope in scoped_records(path, errors):
@@ -624,6 +736,8 @@ def analyze(path, selected_id=None, selected_file=None):
             if result != "failed" or event.get("persistence") == "committed":
                 for file in keys:
                     snapshots.pop((session, file), None)
+        if operation and not scan_id:
+            recovery_operations.add(event)
         if operation and not scan_id and message == "api_request_completed":
             operations[(session, operation, key(event, "operation"))][
                 key(event, "provider") + "." + key(event, "category")] += 1
@@ -636,6 +750,8 @@ def analyze(path, selected_id=None, selected_file=None):
                 matched_units.add((scope, unit))
             if batch := key(event, "batch_id"):
                 matched_batches.add((scope, batch))
+                if request := key(event, "request_id"):
+                    matched_slots.add((scope, batch, request))
     candidates = [scan for scan in scans.values() if selected_id is None or scan.scan_id == selected_id]
     if selected_id and len(candidates) != 1:
         raise ValueError("scan_id absent or ambiguous")
@@ -658,6 +774,10 @@ def analyze(path, selected_id=None, selected_file=None):
         for line, event, scope in scoped_records(path):
             if event["msg"] not in FILE_EVENTS or (scope.scan_id and not in_selection(scope)):
                 continue
+            batch = key(event, "batch_id")
+            request = key(event, "request_id")
+            if batch and request and (scope, batch, request) not in matched_slots:
+                continue
             if wanted in file_keys(event, scope.schema) or (
                 (scope, key(event, "recognition_id")) in matched_units
                 or (scope, key(event, "batch_id")) in matched_batches
@@ -671,6 +791,7 @@ def analyze(path, selected_id=None, selected_file=None):
         "scans": [{"scan_id": scan.scan_id, "session_id": scan.session_id or None,
                    "started": bool(scan.start), "end_event_seen": bool(scan.end)} for scan in scans.values()],
         "log_anomalies": dict(errors), "manual_corrections": manual,
+        "recognition_recovery_other_operations": recovery_operations.report(),
         "manual_correction_scopes": manual_report(manual, selected, scans),
         "other_operations": [{"session_id": session, "operation_id": operation, "operation": kind, "http": dict(counts)}
                              for (session, operation, kind), counts in operations.items()

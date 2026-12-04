@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -236,7 +237,12 @@ func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) (res
 	observation.thinking = thinkingSetting(config.ThinkingConfig)
 	defer func() {
 		finishModelAttempt(ctx, &result, &requestErr)
-		observation.finish(requestErr)
+		var malformed *recognitionPayloadError
+		if errors.As(requestErr, &malformed) {
+			observation.finish(nil)
+		} else {
+			observation.finish(requestErr)
+		}
 	}()
 	resp, err := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), config)
 	observation.geminiResponse(resp, err)
@@ -255,8 +261,7 @@ func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) (res
 	}
 
 	raw := resp.Text()
-	utils.LoggerWithTrace(ctx).Info("ai_recognition_payload", "response_bytes", len(raw))
-	results, err := parseRecognizeResponse(raw)
+	results, err := decodeRecognition(ctx, raw)
 	if err == nil {
 		count := len(results)
 		observation.results = &count

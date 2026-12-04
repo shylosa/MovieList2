@@ -8,10 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"movielist-app/internal/config"
+	"movielist-app/internal/tmdb"
 	"movielist-app/internal/utils"
 )
 
@@ -95,5 +99,119 @@ func TestObservabilityGrokUsage(t *testing.T) {
 func TestObservabilityRateLimitReason(t *testing.T) {
 	if reason := aiFailureReason(errors.New("groq: HTTP 429"), http.StatusTooManyRequests); reason != "rate_limited" {
 		t.Fatalf("provider HTTP 429 recorded as %q", reason)
+	}
+}
+
+func TestRecognitionPartialRecoveryProductionJSONL(t *testing.T) {
+	previous := slog.Default()
+	logDir := t.TempDir()
+	utils.InitLogger(logDir, utils.BuildMetadata{Mode: "test"})
+	utils.SetLogLevel("DEBUG")
+	utils.SetLogSecrets("fixture-private-token")
+	t.Cleanup(func() {
+		utils.CloseLogger()
+		utils.SetLogSecrets()
+		utils.SetLogLevel("INFO")
+		slog.SetDefault(previous)
+	})
+	c := &Client{cfg: &config.Config{GroqAPIKey: "fixture"}}
+	var calls int
+	c.groqHTTPClient = &http.Client{Transport: groqTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		payload := `[
+			{"request_id":"r0","action":"select","candidate":"movie:42","year":null},
+			{"request_id":"r1","action":"select","candidate":"movie:7","search_title":"C:\\Private\\name.mkv","year":"fixture-private-token"},
+			{"request_id":"r2","action":"abstain","candidate":""},
+			{"request_id":"r3","action":"reject_all","note":"fixture-private-token"},
+			{"request_id":"r4","action":"abstain"},
+			{"request_id":"r5","action":"abstain"},
+			{"request_id":"r6","action":"abstain"},
+			{"request_id":"r7","action":"abstain"},
+			{"request_id":"r8","action":"abstain"},
+			{"request_id":"intruder","action":"select","candidate":"movie:42"}
+		]`
+		if calls > 1 {
+			var wire groqChatRequest
+			if err := json.NewDecoder(req.Body).Decode(&wire); err != nil || len(wire.Messages) != 1 {
+				t.Fatalf("fallback prompt envelope: %v", err)
+			}
+			content := strings.TrimPrefix(wire.Messages[0].Content, recognitionPrompt)
+			var subset []FileRecognitionContext
+			if err := json.Unmarshal([]byte(content), &subset); err != nil || calls != 2 ||
+				len(subset) != 2 || subset[0].RequestID != "r1" || subset[1].RequestID != "r9" {
+				t.Fatalf("unexpected recovery request %d: %+v %v", calls, subset, err)
+			}
+			payload = `[{"request_id":"r1","action":"select","candidate":"movie:42"},{"request_id":"r9","action":"guess"}]`
+		}
+		data := fmt.Sprintf(`{"choices":[{"message":{"content":%q}}]}`, payload)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	var inputs []FileRecognitionContext
+	members := make(map[string]RecognitionLogMember)
+	for i := 0; i < 10; i++ {
+		id := fmt.Sprintf("r%d", i)
+		input := FileRecognitionContext{RequestID: id, RecognitionEvidence: tmdb.RecognitionEvidence{
+			OriginalFile: "fixture.mkv", CleanTitle: "Signal", Candidates: []tmdb.RecognitionOption{{Identity: "movie:42"}},
+		}}
+		inputs = append(inputs, input)
+		members[id] = RecognitionLogMember{Filename: "source:fixture/" + id + ".mkv", RecognitionID: "unit-" + id}
+	}
+	ctx := WithRecognitionMembers(WithGroqModelSelection(t.Context(),
+		[]string{"openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"}), members)
+	results, err := c.RecognizeBulk(ctx, inputs)
+	if err != nil || calls != 2 || len(results) != 10 || results[0] == nil || results[1] == nil ||
+		results[2].Action != "abstain" || results[3].Action != "reject_all" || results[9] != nil {
+		t.Fatalf("calls=%d results=%+v error=%v", calls, results, err)
+	}
+	utils.CloseLogger()
+	raw, err := os.ReadFile(filepath.Join(logDir, "app.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(raw)
+	for _, forbidden := range []string{"fixture-private-token", "Private", "source:fixture/", recognitionPrompt} {
+		if strings.Contains(log, forbidden) {
+			t.Fatalf("unsafe log field")
+		}
+	}
+	var invalid, neutral, terminal map[string]any
+	var requestIDs []any
+	for line := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		switch event["msg"] {
+		case "api_request_completed":
+			requestIDs = append(requestIDs, event["api_request_id"])
+		case "ai_recognition_object_fields":
+			if event["request_id"] == "r1" && event["validation"] == "invalid" {
+				invalid = event
+			}
+			if event["request_id"] == "r0" {
+				neutral = event
+			}
+		case "ai_batch_completed":
+			terminal = event
+		}
+	}
+	if len(requestIDs) != 2 || invalid == nil || invalid["api_request_id"] != requestIDs[0] ||
+		invalid["member_file_key"] != utils.FileKey(members["r1"].Filename) || invalid["search_title"] != "[redacted]" {
+		t.Fatalf("invalid correlation/redaction: %+v request IDs: %v", invalid, requestIDs)
+	}
+	for _, reason := range []string{"invalid_field_type", "contradictory_action_fields", "candidate_not_in_whitelist"} {
+		if !slices.Contains(invalid["reason_codes"].([]any), any(reason)) {
+			t.Errorf("missing %s in %v", reason, invalid)
+		}
+	}
+	for _, field := range []string{"year:null:null", "search_title:absent:absent", "candidate:string:nonempty"} {
+		if !slices.Contains(neutral["field_states"].([]any), any(field)) {
+			t.Errorf("missing %s in %v", field, neutral)
+		}
+	}
+	if terminal["valid_count"] != float64(9) || terminal["invalid_terminal_count"] != float64(1) ||
+		terminal["missing_terminal_count"] != float64(0) || terminal["undelivered_terminal_count"] != float64(0) ||
+		terminal["recovered_count"] != float64(1) {
+		t.Fatalf("terminal reconciliation: %+v", terminal)
 	}
 }

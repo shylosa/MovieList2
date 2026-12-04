@@ -4,15 +4,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"movielist-app/internal/ai"
 	"movielist-app/internal/tmdb"
+	"movielist-app/internal/utils"
 )
 
 func TestStage67ReplayRecognition(t *testing.T) {
@@ -21,15 +24,18 @@ func TestStage67ReplayRecognition(t *testing.T) {
 		Review                   bool
 		B1, AI, Search, Details  int
 		PromptBytes, OutputBytes int
+		TMDB, Rejected           int
+		ElapsedMS                int64
 		ManualRank               int
 		ManualSearch             int
 	}
 	var observations []observation
-	for _, item := range []struct {
+	type fixture struct {
 		name, filename, proposed, alias string
 		oracle                          string
 		id                              int
-	}{
+	}
+	cases := []fixture{
 		{"verified_file_alias", "Beacon.2024.mkv", "Harbor", "Beacon", "movie:41", 41},
 		{"taking_chance_no_file_alias", "Zabiraja.Chjensa.2009.mkv", "Taking Chance", "", "movie:25405", 25405},
 		{"taking_chance_shared_script", "Zabiraja.Chjensa.2009.mkv", "Taking Chance", "Забирая Чэнса", "movie:25405", 25405},
@@ -38,9 +44,41 @@ func TestStage67ReplayRecognition(t *testing.T) {
 		{"abstain", "Mystery.2024.mkv", "", "", "", 0},
 		{"manual_page_two", "Signal.2024.mkv", "", "", "movie:43", 43},
 		{"manual_susie", "Ubiystvennyiy.podkast.2022.mkv", "", "", "movie:842948", 842948},
-	} {
+	}
+	if os.Getenv("MOVIELIST_STAGE671_FIXTURES") == "1" {
+		cases = append(cases,
+			fixture{"select_i_see_you", "I.See.You.2019.mkv", "I See You", "", "movie:524251", 524251},
+			fixture{"select_spaceman", "Spaceman.2024.mkv", "Spaceman", "", "movie:636706", 636706},
+			fixture{"select_the_guest", "The.Guest.2014.mkv", "The Guest", "", "movie:241848", 241848},
+			fixture{"select_mother", "mother!.2017.mkv", "mother", "", "movie:381283", 381283},
+			fixture{"select_shape", "Beacon.2024.mkv", "Beacon", "", "movie:93", 93},
+			fixture{"select_wrong_verified", "Wrong.2024.mkv", "Wrong", "", "movie:1000094", 94},
+			fixture{"select_conflicting", "Wrong.2024.mkv", "Wrong", "", "", 91},
+			fixture{"select_technical_recovery", "Focus.2024.mkv", "Focus", "", "movie:92", 92},
+			fixture{"manual_iz_tmy", "Iz.Tmy.2O16.D.avi", "", "", "", 0},
+			fixture{"manual_guarding_stars", "Guarding.Stars.2025.mkv", "Guarding Stars", "", "movie:1551025", 1551025},
+			fixture{"manual_masterplan", "Genialnyj.plan.2026.mkv", "", "", "movie:1561726", 1561726},
+			fixture{"manual_failed_search", "Inception.2024.mkv", "", "", "", 0},
+		)
+	}
+	for _, item := range cases {
 		t.Run(item.name, func(t *testing.T) {
 			o := observation{Case: item.name, Oracle: item.oracle}
+			started := time.Now()
+			traceFile := ""
+			if dir := os.Getenv("MOVIELIST_STAGE671_TRACE_DIR"); dir != "" {
+				traceDir := filepath.Join(dir, item.name)
+				previous := slog.Default()
+				utils.InitLogger(traceDir, utils.BuildMetadata{Mode: "offline_test"})
+				utils.SetLogLevel("DEBUG")
+				t.Cleanup(func() {
+					utils.CloseLogger()
+					utils.SetLogLevel("INFO")
+					slog.SetDefault(previous)
+				})
+				traceFile = filepath.Join(traceDir, "app.jsonl")
+			}
+			selected := strings.HasPrefix(item.name, "select_")
 			a, dir := newTestAppDB(t, nil)
 			a.cfg.MediaFolderPath, a.cfg.PostersDir = dir, t.TempDir()
 			a.cfg.TMDBAPIKey, a.cfg.GeminiAPIKey = "fixture", "fixture"
@@ -51,6 +89,14 @@ func TestStage67ReplayRecognition(t *testing.T) {
 				year = 2009
 			} else if item.id == 674324 {
 				year = 2022
+			}
+			switch item.id {
+			case 524251:
+				year = 2019
+			case 241848:
+				year = 2014
+			case 381283:
+				year = 2017
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				o.AI++
@@ -76,6 +122,22 @@ func TestStage67ReplayRecognition(t *testing.T) {
 						row["status"], row["confidence"] = "resolved", 0.98
 					}
 				}
+				if selected {
+					delete(row, "search_title")
+					delete(row, "media_type")
+					delete(row, "year")
+					row["action"], row["candidate"] = "select", fmt.Sprintf("movie:%d", item.id)
+					switch item.name {
+					case "select_conflicting":
+						row["search_title"] = "Another Work"
+					case "select_technical_recovery":
+						if o.AI == 1 {
+							row["candidate"] = "movie:999"
+						}
+					case "select_shape":
+						row["year"] = nil
+					}
+				}
 				payload, _ := json.Marshal([]any{row})
 				o.OutputBytes += len(payload)
 				w.Header().Set("Content-Type", "application/json")
@@ -84,11 +146,24 @@ func TestStage67ReplayRecognition(t *testing.T) {
 			t.Cleanup(server.Close)
 			t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
 			a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				o.TMDB++
 				body := `{"results":[]}`
 				if strings.HasPrefix(req.URL.Path, "/3/search/") {
 					o.Search++
 					query := req.URL.Query().Get("query")
 					switch {
+					case selected && req.URL.Path == "/3/search/movie":
+						body = fmt.Sprintf(`{"results":[{"id":%d,"title":%q,"release_date":"%d-01-01"},{"id":%d,"title":%q,"release_date":"%d-01-01"}]}`,
+							item.id, item.proposed, year, item.id+1000000, item.proposed, year)
+						if item.name == "select_wrong_verified" {
+							body = strings.TrimSuffix(body, "]}") + fmt.Sprintf(`,{"id":%d,"title":%q,"release_date":"%d-01-01"}]}`,
+								item.id+2000000, item.proposed, year)
+						}
+					case item.name == "manual_masterplan" && req.URL.Path == "/3/search/movie":
+						body = `{"results":[{"id":99,"title":"Weak","release_date":"2026-01-01"}]}`
+						if query == "Гениальный план" {
+							body = `{"results":[{"id":1561726,"title":"Гениальный план","original_title":"Masterplan","release_date":"2026-01-01"}]}`
+						}
 					case req.URL.Path == "/3/search/movie" && query != "" && query == item.proposed:
 						body = fmt.Sprintf(`{"results":[{"id":%d,"title":%q,"original_title":%q,"release_date":"%d-01-01"}]}`, item.id, item.proposed, item.proposed, year)
 					case req.URL.Path == "/3/search/movie" && item.name == "manual_page_two":
@@ -101,6 +176,17 @@ func TestStage67ReplayRecognition(t *testing.T) {
 					case req.URL.Path == "/3/search/movie" && item.name == "taking_chance_no_file_alias" && o.AI > 0 && query == "Забирая Чэнса":
 						body = `{"results":[{"id":25405,"title":"Забирая Чэнса","original_title":"Taking Chance","release_date":"2009-01-01"}]}`
 					}
+				} else if selected && (req.URL.Path == fmt.Sprintf("/3/movie/%d", item.id) ||
+					req.URL.Path == fmt.Sprintf("/3/movie/%d", item.id+1000000) ||
+					req.URL.Path == fmt.Sprintf("/3/movie/%d", item.id+2000000)) {
+					o.Details++
+					var id int
+					fmt.Sscanf(req.URL.Path, "/3/movie/%d", &id)
+					title := item.proposed
+					if item.name == "select_wrong_verified" && id == item.id {
+						title = "Unrelated Work"
+					}
+					body = fmt.Sprintf(`{"id":%d,"title":%q,"original_title":%q,"release_date":"%d-01-01","runtime":90,"overview":"Повний український опис.","alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}}`, id, title, title, year)
 				} else if strings.HasSuffix(req.URL.Path, "/credits") {
 					body = fmt.Sprintf(`{"id":%d,"cast":[]}`, item.id)
 				} else if req.URL.Path == fmt.Sprintf("/3/movie/%d", item.id) {
@@ -145,6 +231,20 @@ func TestStage67ReplayRecognition(t *testing.T) {
 				o.ManualSearch = o.Search - before
 				o.Search = before
 			}
+			if traceFile != "" {
+				utils.CloseLogger()
+				data, err := os.ReadFile(traceFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for line := range strings.SplitSeq(string(data), "\n") {
+					var event struct{ Msg, Validation string }
+					if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "ai_recognition_slot" && event.Validation == "invalid" {
+						o.Rejected++
+					}
+				}
+			}
+			o.ElapsedMS = time.Since(started).Milliseconds()
 			observations = append(observations, o)
 		})
 	}

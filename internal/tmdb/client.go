@@ -496,7 +496,7 @@ func TransliterationHintFromPath(path string) string {
 }
 
 var manualReverseSource = regexp.MustCompile(`(?i)^[a-z][a-z0-9' -]+$`)
-var manualReverseMarker = regexp.MustCompile(`\bvr|nkl|nnic|[bdgklnrstv]ok\b|ovka\b|ivka\b|[a-z]{2,}ec\b|\biz [a-z]|\bv [a-z]|\bs [a-z]`)
+var manualReverseMarker = regexp.MustCompile(`\bvr|nkl|nnic|nsh|cht[yi]|[bdgklnrstv]ok\b|ovka\b|ivka\b|[a-z]{2,}ec\b|\biz [a-z]|\bv [a-z]|\bs [a-z]`)
 var manualAdjective = regexp.MustCompile(`(?i)n(?:yiy|yi)\b`)
 var manualCEnding = regexp.MustCompile(`(?i)ec\b`)
 var manualInfinitive = regexp.MustCompile(`(?i)([aeiy]t)\b`)

@@ -41,10 +41,12 @@ assert.equal(context.fixingFilename, movieA.filename);
 await context.runIndividualFix(movieA.filename, {filename: movieA.filename});
 assert.equal(bridgeCalls, 1);
 selected = movieB.filename;
-finish({outcome: 'accepted', movie: {...movieA, tmdb_id: 42}});
+finish({outcome: 'accepted_with_review', movie: {...movieA, tmdb_id: 42, needs_review: true}});
 await pending;
 assert.equal(context.fixingFilename, '');
 assert.equal(context.allMovies[0].tmdb_id, 42);
+assert.equal(context.allMovies[0].needs_review, true);
+assert.equal(context.individualFixFeedback.get(movieA.filename), 'Знайдено запис TMDB. Перевірте запропонований збіг.');
 assert.equal(context.allMovies[1], movieB);
 assert.equal(refreshed.at(-1), movieB.filename);
 assert.equal(list.scrollTop, 80);
@@ -56,4 +58,9 @@ for (const outcome of ['candidate', 'unresolved', 'busy', 'timeout', 'cancelled'
     assert.notEqual(context.individualFixFeedback.get(movieA.filename), 'Розпізнано.');
     assert.equal(context.fixingFilename, '');
 }
+const suggested = context.runIndividualFix(movieA.filename, {filename: movieA.filename});
+const hint = {tmdb_id: 21, media_type: 'movie'};
+finish({outcome: 'candidate_available', candidate: hint});
+await suggested;
+assert.equal(context.individualFixCandidates.get(movieA.filename), hint);
 console.log('individual fix interaction tests passed');

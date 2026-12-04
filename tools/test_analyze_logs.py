@@ -76,6 +76,55 @@ class AnalyzeLogsTest(unittest.TestCase):
         self.assertEqual(scan["ai_requests"][0]["usage"]["total_tokens"],
                          {"sum": None, "known": 0, "unknown": 1})
 
+    def test_recovery_counts_slots_once_and_links_file_timeline(self):
+        events = schema2()
+        scope = {k: events[6][k] for k in ("scan_id", "session_id", "log_schema_version", "batch_id", "ai_operation")}
+        events[6]["input_count"] = 4
+        events[9].update(input_count=4, valid_count=1, received_count=3, invalid_terminal_count=1,
+                         missing_terminal_count=1, undelivered_terminal_count=1, recovered_count=1, api_calls=2)
+
+        def event(msg, **extra):
+            return {"msg": msg, **scope, **extra}
+
+        events[9:9] = [
+            event("ai_batch_member", member_file_key=file_key("other.mkv"), request_id="recognition-1"),
+            event("ai_recognition_object", request_id="recognition-0", validation="invalid",
+                  reason_codes=["invalid_field_type", "contradictory_action_fields"]),
+            event("ai_recognition_object", request_id="recognition-0", validation="valid"),
+            event("ai_recognition_object", request_id="recognition-1", validation="invalid",
+                  reason_codes=["invalid_action"]),
+            event("ai_missing_slots_fallback", undelivered_count=3),
+            event("api_request_completed", provider="groq", model="model", category="generation",
+                  api_request_id="second", outcome="success"),
+            event("ai_recognition_slot_completed", request_id="recognition-0", validation="valid"),
+            event("ai_recognition_slot_completed", request_id="recognition-1", validation="invalid"),
+            event("ai_recognition_slot_completed", request_id="recognition-2", validation="missing"),
+            event("ai_recognition_slot_completed", request_id="recognition-3", validation="undelivered",
+                  reason_code="batch_deadline"),
+        ]
+        events += [
+            {**event("candidate_search_completed", count=0, reason_code="tmdb_zero_results"),
+             "scan_id": None, "operation_id": "variants", "file_key": file_key("source:one/Example.mkv")},
+            {**event("review_candidate_displayed"),
+             "scan_id": None, "operation_id": "variants", "file_key": file_key("source:one/Example.mkv")},
+        ]
+        report, _ = analyze(self.write(events), selected_file="source:one/Example.mkv")
+        recovery = report["scan"]["recognition_recovery"]
+        self.assertEqual(recovery["logical_slots"], {"requested": 4, "received_count": 3, "recovered_count": 1,
+                                                     "valid": 1, "invalid": 1, "missing": 1, "undelivered": 1})
+        self.assertEqual(recovery["physical_inference"], 2)
+        self.assertEqual(recovery["logical_batches"], 1)
+        self.assertEqual(recovery["validation_reasons"], {"invalid_field_type": 1, "contradictory_action_fields": 1,
+                                                           "invalid_action": 1})
+        self.assertEqual(recovery["objects"], {"received": 3, "invalid": 2, "valid": 1})
+        self.assertEqual(recovery["slot_coverage"]["terminal_batches"], 1)
+        self.assertNotIn("reconciliation_failures", recovery["slot_coverage"])
+        other = report["recognition_recovery_other_operations"]
+        self.assertEqual(other["empty_variants"], {"tmdb_zero_results": 1})
+        self.assertEqual(other["b1"], {"displayed": 1})
+        self.assertEqual({row["request_id"] for row in report["file"]["timeline"] if "request_id" in row},
+                         {"recognition-0"})
+
     def test_ai_attempt_timeout_and_batch_deadline_stay_separate(self):
         events = schema2()
         events[8].update(outcome="timeout", reason_code="provider_timeout", usage=None,

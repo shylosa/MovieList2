@@ -453,6 +453,7 @@ func (a *App) recognizeAIBatch(ctx, stage context.Context, paths []string, clien
 		}
 		requestID := fmt.Sprintf("recognition-%d", len(input))
 		evidence := unit.lookup.Evidence()
+		evidence.Reason = unit.aiReason
 		input = append(input, ai.FileRecognitionContext{RequestID: requestID, RecognitionEvidence: evidence})
 		pending, filenames = append(pending, unit), append(filenames, name)
 		members[requestID] = ai.RecognitionLogMember{Filename: name, RecognitionID: unit.id}
@@ -462,6 +463,7 @@ func (a *App) recognizeAIBatch(ctx, stage context.Context, paths []string, clien
 		placeholder := buildUnresolvedMovie(name, path)
 		movies, guards[name] = append(movies, placeholder), true
 		if hint := reviewHint(unit.lookup.ReviewHint()); hint.Valid() {
+			utils.LoggerWithTrace(unit.ctx).Info("review_candidate_formed", "tmdb_id", hint.TMDBID, "media_type", hint.MediaType)
 			_, prior, err := a.db.GetMovieAndReviewCandidate(stage, name)
 			if err == nil && !prior.Valid() {
 				hints[name] = hint
@@ -509,6 +511,16 @@ func (a *App) recognizeAIBatch(ctx, stage context.Context, paths []string, clien
 		}
 		var candidateUpdate map[string]storage.ReviewCandidate
 		if candidate.Valid() {
+			_, prior, err := a.db.GetMovieAndReviewCandidate(stage, name)
+			if err != nil {
+				utils.LoggerWithTrace(unit.ctx).Warn("review_candidate_read_failed", "error", err)
+				continue
+			}
+			if prior.Valid() {
+				utils.LoggerWithTrace(unit.ctx).Info("review_candidate_preserved", "tmdb_id", prior.TMDBID,
+					"media_type", prior.MediaType, "reason_code", "prior_hint_available")
+				continue
+			}
 			candidateUpdate = map[string]storage.ReviewCandidate{name: candidate}
 		}
 		saved, err := a.commitRecognitionBatch(stage, []storage.Movie{movie}, "gemini_queue", guards, candidateUpdate)
@@ -542,7 +554,12 @@ func reviewHint(hint tmdb.TMDBCandidate) storage.ReviewCandidate {
 
 func verifyRecognitionAction(ctx context.Context, lookup *tmdb.FileRecognition, name string, action *ai.RecognizedTitle) (storage.Movie, storage.ReviewCandidate, string, error) {
 	movie := storage.Movie{Filename: name}
+	logger := utils.LoggerWithTrace(ctx)
+	logger.Info("ai_verification_started", "request_id", action.RequestID, "action", action.Action,
+		"candidate", action.Candidate, "search_title", utils.DiagnosticText(action.SearchTitle),
+		"media_type_hint", action.MediaType, "whitelist_validated", action.Action == "select")
 	if action.Action == "reject_all" || action.Action == "abstain" {
+		logger.Info("ai_verification_result", "action", action.Action, "outcome", "unresolved", "reason_code", action.Action)
 		return movie, storage.ReviewCandidate{}, action.Action, nil
 	}
 	year := 0
@@ -551,7 +568,9 @@ func verifyRecognitionAction(ctx context.Context, lookup *tmdb.FileRecognition, 
 	}
 	info, hint, reason, err := lookup.VerifyHypothesis(ctx, action.Candidate, strings.TrimSpace(action.SearchTitle), tmdb.MediaType(action.MediaType), year)
 	if err != nil {
-		return movie, storage.ReviewCandidate{}, "tmdb_verification_failed", err
+		reason = cmp.Or(ai.BudgetReason(ctx), reason, "tmdb_verification_failed")
+		logger.Info("ai_verification_result", "action", action.Action, "outcome", "api_error", "reason_code", reason)
+		return movie, storage.ReviewCandidate{}, reason, err
 	}
 	if info != nil {
 		movie = movieFromTMDB(name, info)
@@ -560,7 +579,7 @@ func verifyRecognitionAction(ctx context.Context, lookup *tmdb.FileRecognition, 
 	candidate := reviewHint(hint)
 	if candidate.Valid() {
 		movie = buildUnresolvedMovie(name, name)
-		candidate.Log(ctx, name, "formed")
+		logger.Info("review_candidate_formed", "tmdb_id", candidate.TMDBID, "media_type", candidate.MediaType)
 	}
 	state := "unresolved"
 	if candidate.Valid() {
@@ -570,7 +589,8 @@ func verifyRecognitionAction(ctx context.Context, lookup *tmdb.FileRecognition, 
 	} else if movie.TmdbID > 0 {
 		state = "accepted"
 	}
-	utils.LoggerWithTrace(ctx).Info("ai_verification_result", "action", action.Action, "outcome", state, "reason_code", reason)
+	logger.Info("ai_verification_result", "action", action.Action, "outcome", state, "reason_code", reason,
+		"tmdb_id", movie.TmdbID, "media_type", movie.MediaType, "b1_available", candidate.Valid())
 	return movie, candidate, reason, nil
 }
 

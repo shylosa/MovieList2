@@ -31,11 +31,11 @@ type titleQuery struct {
 }
 
 type titleEvidence struct {
-	class         int
-	score         float64
-	title, source string
-	transformed   bool
-	match         string
+	class                int
+	score                float64
+	title, source, query string
+	transformed          bool
+	match                string
 }
 
 const (
@@ -67,6 +67,7 @@ type recognitionCandidate struct {
 	runtime, country      int
 	aliases, translations titleSection
 	appendResources       string
+	checkedTitles         [2]bool
 }
 
 type observedTitle struct {
@@ -386,8 +387,18 @@ func (r *fileRecognition) readSearch(key searchKey) error {
 	eligible := 0
 	for _, row := range results {
 		titles, date := row.titleFields(key.kind)
-		if row.ID <= 0 || (row.MediaType != "" && MediaType(row.MediaType) != key.kind) ||
-			(normalizeForCompare(titles[0]) == "" && normalizeForCompare(titles[1]) == "") {
+		reason := ""
+		switch {
+		case row.ID <= 0:
+			reason = "invalid_tmdb_id"
+		case row.MediaType != "" && MediaType(row.MediaType) != key.kind:
+			reason = "typed_search_result_mismatch"
+		case normalizeForCompare(titles[0]) == "" && normalizeForCompare(titles[1]) == "":
+			reason = "missing_title"
+		}
+		if reason != "" {
+			utils.LoggerWithTrace(searchCtx).Debug("recognition_search_row_rejected", "tmdb_id", row.ID,
+				"media_type", key.kind, "reason_code", reason)
 			continue
 		}
 		id := recognitionID{key.kind, row.ID}
@@ -547,6 +558,10 @@ func correctMixedWord(word string) string {
 func (r *fileRecognition) logDecision(p *recognitionCandidate, reason string) {
 	utils.LoggerWithTrace(p.ctx).Debug("recognition_candidate_evaluated",
 		slog.Int("tmdb_id", p.key.id), "media_type", p.key.kind, "title_evidence", p.proof.source,
-		"title_class", titleClasses[p.proof.class], "movie_year_class", r.movieYear(p), "runtime", p.runtime,
+		"title_class", titleClasses[p.proof.class], "title_match", p.proof.match, "transformed", p.proof.transformed,
+		"score", p.proof.score, "strong_threshold", 0.95, "title", utils.DiagnosticText(p.proof.title),
+		"query", utils.DiagnosticText(p.proof.query),
+		"year", r.parsed.Year, "year_role", r.yearRole, "candidate_year", p.year,
+		"movie_year_class", r.movieYear(p), "runtime", p.runtime,
 		"flpr", runtimeClass(p.runtime), "country_priority", p.country, "reason_code", reason)
 }

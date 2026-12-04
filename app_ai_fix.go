@@ -67,7 +67,10 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 			result.Outcome = "error"
 		}
 	}
-	movie, err := a.db.GetMovieByFilename(a.ctx, request.Filename)
+	movie, hint, err := a.db.GetMovieAndReviewCandidate(a.ctx, request.Filename)
+	if err != nil && (result.Outcome == "accepted" || result.Outcome == "candidate") {
+		result.Outcome = "error"
+	}
 	if err == nil && movie != nil {
 		if result.Outcome == "accepted" && movie.TmdbID <= 0 {
 			result.Outcome = "unresolved"
@@ -79,6 +82,22 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 			if updated, err := a.db.GetMovieByFilename(a.ctx, request.Filename); err == nil && updated != nil {
 				movie = updated
 			}
+		}
+		if result.Outcome == "accepted" {
+			result.Outcome = "confirmed"
+			if movie.NeedsReview {
+				result.Outcome = "accepted_with_review"
+			}
+		}
+		if result.Outcome == "candidate" {
+			result.Outcome = "unresolved"
+			if movie.TmdbID == 0 && hint.Valid() {
+				result.Outcome = "candidate_available"
+			}
+		}
+		if movie.TmdbID == 0 && hint.Valid() {
+			result.Candidate = &tmdb.TMDBCandidate{TMDBID: hint.TMDBID, MediaType: tmdb.MediaType(hint.MediaType),
+				Title: hint.Title, Year: hint.Year}
 		}
 		movie.FileLabel = utils.DisplayFileLabel(movie.Filename)
 		movie.FilePath = a.cfg.ResolveMediaPath(movie.Filename)
@@ -120,29 +139,37 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 	outcome := "unresolved"
 	movie := buildUnresolvedMovie(filename, path)
 	candidate := reviewHint(lookup.ReviewHint())
+	if storedHint.Valid() {
+		candidate = storedHint
+	} else if candidate.Valid() {
+		utils.LoggerWithTrace(unit.ctx).Info("review_candidate_formed", "tmdb_id", candidate.TMDBID, "media_type", candidate.MediaType)
+	}
 	if info != nil {
 		movie = movieFromTMDB(filename, info)
 	} else if reason == "" && a.aiClient != nil {
 		const requestID = "recognition-0"
 		callCtx := ai.WithRecognitionMembers(unit.ctx, map[string]ai.RecognitionLogMember{requestID: {Filename: filename, RecognitionID: unit.id}})
 		unit.aiStarted = true
-		responses, err := a.aiClient.RecognizeBulk(callCtx, []ai.FileRecognitionContext{{RequestID: requestID, RecognitionEvidence: lookup.Evidence()}})
-		if err != nil {
+		evidence := lookup.Evidence()
+		evidence.Reason = "manual_ai_queue"
+		responses, err := a.aiClient.RecognizeBulk(callCtx, []ai.FileRecognitionContext{{RequestID: requestID, RecognitionEvidence: evidence}})
+		switch {
+		case len(responses) > 0 && responses[0] != nil:
+			verified, proposed, rejection, err := verifyRecognitionAction(unit.ctx, lookup, filename, responses[0])
+			if err != nil {
+				return IndividualFixResult{}, err
+			}
+			reason = rejection
+			if verified.TmdbID > 0 {
+				movie = verified
+			}
+			if proposed.Valid() && !storedHint.Valid() {
+				candidate = proposed
+			}
+		case err != nil:
 			return IndividualFixResult{}, err
-		}
-		if len(responses) == 0 || responses[0] == nil {
-			return IndividualFixResult{}, fmt.Errorf("recognition response missing")
-		}
-		verified, proposed, rejection, err := verifyRecognitionAction(unit.ctx, lookup, filename, responses[0])
-		if err != nil {
-			return IndividualFixResult{}, err
-		}
-		reason = rejection
-		if verified.TmdbID > 0 {
-			movie = verified
-		}
-		if proposed.Valid() {
-			candidate = proposed
+		default:
+			reason = "ai_slot_undelivered"
 		}
 	}
 	if err := stage.Err(); err != nil {
@@ -164,7 +191,7 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 	} else if candidate.Valid() || storedHint.Valid() {
 		outcome = "candidate"
 	}
-	if movie.TmdbID > 0 || candidate.Valid() {
+	if movie.TmdbID > 0 || candidate.Valid() && candidate != storedHint {
 		hints := make(map[string]storage.ReviewCandidate)
 		if movie.TmdbID == 0 {
 			hints[filename] = candidate
@@ -178,13 +205,5 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 		}
 	}
 	noteAIRecognition(stage, filename, movie, reason, nil)
-	result := IndividualFixResult{Outcome: outcome}
-	if outcome == "candidate" {
-		if !candidate.Valid() {
-			candidate = storedHint
-		}
-		result.Candidate = &tmdb.TMDBCandidate{TMDBID: candidate.TMDBID, MediaType: tmdb.MediaType(candidate.MediaType),
-			Title: candidate.Title, Year: candidate.Year}
-	}
-	return result, nil
+	return IndividualFixResult{Outcome: outcome}, nil
 }
