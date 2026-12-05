@@ -1,7 +1,6 @@
 package tmdb
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -281,7 +280,7 @@ func TestStage26TitleSectionStates(t *testing.T) {
 func TestStage26RootAndSectionReuse(t *testing.T) {
 	for _, tc := range []struct {
 		name, rootSections, reserved string
-		wantError                    bool
+		missingStandalone            bool
 	}{
 		{"alias", `,"alternative_titles":{"titles":[{"title":"Охрана звёзд"}]},"translations":{"translations":[]}`, "", false},
 		{"translation", `,"alternative_titles":{"titles":[]},"translations":{"translations":[{"data":{"title":"Охрана звёзд"}}]}`, "", false},
@@ -316,8 +315,8 @@ func TestStage26RootAndSectionReuse(t *testing.T) {
 					return r2Response(200, stage26Movie(8, "Guarding Stars", 2024, 100, "[]", tc.rootSections))
 				case "/3/movie/8/alternative_titles":
 					aliases++
-					if tc.wantError {
-						return nil, ErrNotFound
+					if tc.missingStandalone {
+						return r2Response(404, "")
 					}
 					return r2Response(200, tc.reserved)
 				case "/3/movie/8/credits":
@@ -328,9 +327,9 @@ func TestStage26RootAndSectionReuse(t *testing.T) {
 				}
 			})
 			got, err := c.FetchFromFilename(t.Context(), file)
-			if tc.wantError {
-				if got != nil || !errors.Is(err, ErrNotFound) || roots != 1 || aliases != 1 {
-					t.Fatalf("%+v %v GET=%v", got, err, *calls)
+			if tc.missingStandalone {
+				if got != nil || err != nil || roots != 1 || aliases != 1 || len(*calls) != 5 {
+					t.Fatalf("missing title evidence should give a bounded clean miss: %+v %v GET=%v", got, err, *calls)
 				}
 				return
 			}

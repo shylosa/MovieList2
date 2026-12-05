@@ -157,7 +157,7 @@ func Load(baseDir string) (*Config, error) {
 		GrokModel:          getEnvOrDefault("GROK_MODEL", "grok-3-mini"),
 		GroqAPIKey:         groqKey,
 		GroqModel:          getEnvOrDefault("GROQ_MODEL", "openai/gpt-oss-120b"),
-		GitHubPagesBranch:  getEnvOrDefault("GITHUB_PAGES_BRANCH", "main"),
+		GitHubPagesBranch:  getEnvOrDefault("GITHUB_PAGES_BRANCH", "gh-pages"),
 	}, nil
 }
 

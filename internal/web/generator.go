@@ -4,9 +4,13 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html/template"
+	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"movielist-app/build"
@@ -22,36 +26,37 @@ const (
 	listIconSVG = `<svg viewBox="0 0 24 24" class="toggle-icon"><path d="M4 6h16v2H4V6m0 5h16v2H4v-2m0 5h16v2H4v-2m-3 0h2v2H1v-2m0-5h2v2H1v-2m0-5h2v2H1V6"/></svg>`
 )
 
-// Generate створює статичний HTML-файл каталогу
-// movielist-app\internal\web\generator.go
+var showcaseMu sync.Mutex
 
+// Generate створює статичний HTML-файл каталогу.
 func Generate(cfg *config.Config, movies []storage.Movie, isMobile bool) error {
+	showcaseMu.Lock()
+	defer showcaseMu.Unlock()
 	fmt.Printf("🎨 Генерація веб-каталогу %s (mobile=%v)...\n", version.Current, isMobile)
 
 	displayMovies := make([]storage.Movie, len(movies))
 	for i, m := range movies {
 		var posterSrc string
 		if isMobile {
-			posterSrc = m.LocalPosterPath
-			if m.PosterURL != "" {
-				posterSrc = m.PosterURL
+			posterSrc = publicPosterURL(m.PosterURL)
+			m.Filename, m.FileLabel, m.FilePath = "", "", ""
+			if m.TmdbID <= 0 {
+				// Unresolved rows can carry the full media key as their title.
+				m.TitleUA, m.TitleEN = "Потребує уточнення", ""
+				m.Plot, m.Cast, m.Genres = "", "", ""
 			}
-		} else if path := cfg.ResolvePosterPath(m.LocalPosterPath); path != "" {
-			if rel, err := filepath.Rel(filepath.Dir(cfg.HTMLPath), path); err == nil {
-				link := url.URL{Path: filepath.ToSlash(rel)}
-				posterSrc = link.EscapedPath()
+		} else {
+			m.FileLabel = utils.DisplayFileLabel(m.Filename)
+			if path := cfg.ResolvePosterPath(m.LocalPosterPath); path != "" {
+				if rel, err := filepath.Rel(filepath.Dir(cfg.HTMLPath), path); err == nil {
+					link := url.URL{Path: filepath.ToSlash(rel)}
+					posterSrc = link.EscapedPath()
+				}
 			}
 		}
 		m.LocalPosterPath = posterSrc
-		m.FileLabel = utils.DisplayFileLabel(m.Filename)
 		displayMovies[i] = m
 	}
-
-	f, err := os.Create(cfg.HTMLPath)
-	if err != nil {
-		return fmt.Errorf("не вдалося створити файл: %v", err)
-	}
-	defer f.Close()
 
 	tmpl, err := template.New("catalog").Parse(htmlLayout)
 	if err != nil {
@@ -76,7 +81,43 @@ func Generate(cfg *config.Config, movies []storage.Movie, isMobile bool) error {
 		FaviconBase64:  base64.StdEncoding.EncodeToString(build.AppIcon),
 	}
 
-	return tmpl.Execute(f, data)
+	return replaceShowcase(cfg.HTMLPath, func(w io.Writer) error {
+		return tmpl.Execute(w, data)
+	})
+}
+
+func publicPosterURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.Path == "" {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+			return ""
+		}
+	} else if !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".localhost") {
+		return ""
+	}
+	return u.String()
+}
+
+func replaceShowcase(path string, render func(io.Writer) error) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".showcase-*.html")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	renderErr := render(f)
+	closeErr := f.Close()
+	if renderErr != nil {
+		return renderErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }
 
 const htmlLayout = `<!DOCTYPE html>
@@ -475,9 +516,9 @@ const htmlLayout = `<!DOCTYPE html>
                     <h3 class="title-en">{{.TitleEN}}</h3>
                     <div class="details"><strong>Актори:</strong> {{.Cast}}</div>
                     <div class="plot"><strong>Сюжет:</strong><br>{{.Plot}}</div>
-                    <div class="file-path-badge" title="{{.FileLabel}}">
+                    {{if .FileLabel}}<div class="file-path-badge" title="{{.FileLabel}}">
                         📁 {{.FileLabel}}
-                    </div>
+                    </div>{{end}}
                 </div>
             </div>
             {{end}}

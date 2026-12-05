@@ -107,7 +107,7 @@ func (r *fileRecognition) reviewOptions() []*recognitionCandidate {
 		if p.verified() {
 			year = p.year
 		}
-		if p.eligible && p.country != countryBlocked &&
+		if !p.rootUnavailable && p.eligible && p.country != countryBlocked &&
 			(!r.parsed.StrictTV || p.key.kind == MediaTypeTV) &&
 			r.yearClass(p.key.kind, year) != yearIncompatible {
 			options = append(options, p)
@@ -387,6 +387,9 @@ func (r *fileRecognition) verifyProposals(ctx context.Context, proposed, outside
 
 	// Re-evaluate every observed competitor using only pre-AI file queries.
 	for _, p := range r.order {
+		if p.rootUnavailable {
+			continue
+		}
 		if p.verified() {
 			p.proof = r.independentAIProof(p)
 		}
@@ -493,7 +496,7 @@ func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandi
 	seen := make(map[recognitionID]bool, len(page))
 	logger := utils.LoggerWithTrace(r.ctx)
 	for _, p := range page {
-		if seen[p.key] {
+		if seen[p.key] || p.rootUnavailable {
 			continue
 		}
 		seen[p.key] = true
@@ -623,7 +626,7 @@ func (r *fileRecognition) plausibleAISelection(p *recognitionCandidate) bool {
 	}
 	equivalent, contradicted := false, false
 	for _, other := range r.order {
-		if other == p || r.parsed.StrictTV && other.key.kind != MediaTypeTV {
+		if other == p || other.rootUnavailable || r.parsed.StrictTV && other.key.kind != MediaTypeTV {
 			continue
 		}
 		reason := ""

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,6 +60,10 @@ type App struct {
 	githubSyncMutex            sync.Mutex
 	isCloudSyncing             bool
 	cloudSyncMutex             sync.Mutex
+	confirmMutex               sync.RWMutex
+	confirmCtx                 context.Context
+	confirmCancel              context.CancelFunc
+	confirmClosing             bool
 	wg                         sync.WaitGroup
 	gitRunner                  func(context.Context, string, string, ...string) ([]byte, error)
 	eventEmitter               func(context.Context, string, ...interface{})
@@ -78,6 +83,7 @@ type AIModelCatalog struct {
 
 var (
 	reTMDBURL              = regexp.MustCompile(`themoviedb\.org/(movie|tv)/(\d+)`)
+	reTMDBOpenPath         = regexp.MustCompile(`^/(movie|tv)/([0-9]+)$`)
 	reTMDBID               = regexp.MustCompile(`^\d{5,}$`) // TMDB IDs: мін. 5 цифр, щоб не сплутати з роком
 	reIMDBHint             = regexp.MustCompile(`(?i)(?:imdb\.com/title/)?(tt\d{7,10})`)
 	candidateWeakEpisodeRE = regexp.MustCompile(`(?:^|\s)\d{1,3}(?:$|\s)`)
@@ -93,7 +99,9 @@ func NewApp() *App {
 }
 
 func (a *App) emitEvent(ctx context.Context, name string, data ...interface{}) {
-	if a.eventEmitter != nil && ctx != nil {
+	a.confirmMutex.RLock()
+	defer a.confirmMutex.RUnlock()
+	if !a.confirmClosing && a.eventEmitter != nil && ctx != nil {
 		a.eventEmitter(ctx, name, data...)
 	}
 }
@@ -165,6 +173,12 @@ func (a *App) restoreMediaFolder(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.confirmMutex.Lock()
+	a.confirmClosing = true
+	if a.confirmCancel != nil {
+		a.confirmCancel()
+	}
+	a.confirmMutex.Unlock()
 	slog.Info("app_closed")
 	a.repairMutex.Lock()
 	a.repairClosing = true
@@ -266,13 +280,8 @@ func (a *App) GetAppVersion() string {
 }
 
 func (a *App) DeleteMovie(filename string) error {
-	m, err := a.db.GetMovieByFilename(a.ctx, filename)
-	if err == nil && m != nil && m.LocalPosterPath != "" {
-		if path := a.cfg.ResolvePosterPath(m.LocalPosterPath); path != "" {
-			_ = os.Remove(path)
-		}
-	}
-	if err = a.db.DeleteMovieByFilename(a.ctx, filename); err != nil {
+	m, err := a.db.DeleteMovieWithPoster(a.ctx, a.cfg, filename)
+	if err != nil {
 		a.logFront(fmt.Sprintf("❌ Помилка видалення %s: %v", filename, err))
 		return err
 	}
@@ -287,8 +296,27 @@ func (a *App) DeleteMovie(filename string) error {
 	return nil
 }
 
-func (a *App) OpenURL(url string) {
-	wailsRuntime.BrowserOpenURL(a.ctx, url)
+func (a *App) OpenURL(raw string) {
+	if validTMDBOpenURL(raw) {
+		wailsRuntime.BrowserOpenURL(a.ctx, raw)
+	}
+}
+
+func validTMDBOpenURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" ||
+		u.RawPath != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
+		return false
+	}
+	if !strings.EqualFold(u.Host, "www.themoviedb.org") && !strings.EqualFold(u.Host, "themoviedb.org") {
+		return false
+	}
+	match := reTMDBOpenPath.FindStringSubmatch(u.Path)
+	if match == nil {
+		return false
+	}
+	id, err := strconv.Atoi(match[2])
+	return err == nil && id > 0
 }
 
 func (a *App) OpenLogs() {
@@ -1249,9 +1277,28 @@ func candidateSearchYear(parsedYear int, current *storage.Movie) int {
 }
 
 func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr error) {
-	ctx := withCatalogLocalization(a.modelContext(utils.WithOperation(a.ctx, "candidate_confirm", "file_key", utils.FileKey(request.Filename))))
+	a.confirmMutex.Lock()
+	if a.confirmClosing || a.ctx == nil {
+		a.confirmMutex.Unlock()
+		return context.Canceled
+	}
+	if a.confirmCtx == nil {
+		a.confirmCtx, a.confirmCancel = context.WithCancel(a.ctx)
+	}
+	ctx := a.confirmCtx
+	a.wg.Add(1)
+	a.confirmMutex.Unlock()
+	var complete func()
+	defer func() {
+		if complete == nil {
+			a.wg.Done()
+		} else {
+			go complete()
+		}
+	}()
+	ctx = withCatalogLocalization(a.modelContext(utils.WithOperation(ctx, "candidate_confirm", "file_key", utils.FileKey(request.Filename))))
 	startedAt := time.Now()
-	change := manualCorrection{ctx: ctx, started: startedAt}
+	change := manualCorrection{ctx: ctx, started: startedAt, candidateConfirm: true}
 	defer func() { change.finish(resultErr) }()
 	if strings.TrimSpace(request.Filename) == "" || request.TMDBID <= 0 {
 		return fmt.Errorf("valid filename and tmdb_id required")
@@ -1292,41 +1339,48 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr e
 		slog.String("file", request.Filename), slog.Int("tmdb_id", request.TMDBID), slog.String("media_type", string(mediaType)),
 		slog.Duration("details_duration", detailsDuration), slog.Duration("foreground_duration", time.Since(startedAt)))
 	needsTranslation := a.aiClient != nil && movieNeedsLocalization(ctx, *existing)
+	confirmation := change.confirmation
 	if info.PosterURL != "" || needsTranslation {
 		filename, expectedID, expectedMediaType := request.Filename, request.TMDBID, string(mediaType)
 		posterURL := info.PosterURL
 		backgroundCtx := ctx
-		a.wg.Add(1)
-		go func() {
+		complete = func() {
 			defer a.wg.Done()
+			defer a.db.FinishCandidateConfirmation(confirmation)
 			translationStartedAt := time.Now()
 			utils.LoggerWithTrace(backgroundCtx).Info("candidate_background_started", slog.String("file", filename), slog.Int("tmdb_id", expectedID))
 			if posterURL != "" {
 				posterStartedAt := time.Now()
-				localPath, posterErr := a.tmdbClient.DownloadPoster(backgroundCtx, posterURL, fmt.Sprintf("%d_%s", expectedID, filename))
+				staged, posterErr := a.tmdbClient.StagePoster(backgroundCtx, posterURL)
 				if posterErr != nil {
 					utils.LoggerWithTrace(backgroundCtx).Warn("candidate_poster_failed", slog.String("file", filename), slog.Any("error", posterErr))
-				} else if current, ok := a.currentTranslationTarget(backgroundCtx, filename, expectedID, expectedMediaType); ok {
-					current.LocalPosterPath = localPath
-					if err := a.db.SaveMoviesBatch(backgroundCtx, []storage.Movie{current}); err != nil {
+				} else {
+					_, err := a.db.PublishCandidatePoster(backgroundCtx, a.cfg, confirmation, staged)
+					_ = os.Remove(staged)
+					if err != nil {
 						utils.LoggerWithTrace(backgroundCtx).Warn("candidate_poster_save_failed", slog.String("file", filename), slog.Any("error", err))
 					}
 				}
 				utils.LoggerWithTrace(backgroundCtx).Info("candidate_poster_completed", slog.String("file", filename), slog.Duration("duration", time.Since(posterStartedAt)))
 			}
-			if needsTranslation {
+			if needsTranslation && backgroundCtx.Err() == nil && a.db.CandidateConfirmationCurrent(confirmation) {
 				utils.LoggerWithTrace(backgroundCtx).Info("candidate_translation_started", slog.String("file", filename), slog.Int("tmdb_id", expectedID))
 				if a.candidateTranslationRunner != nil {
 					a.candidateTranslationRunner(backgroundCtx, []string{filename}, map[string]int{filename: expectedID})
 				} else {
-					a.processTranslationQueue(backgroundCtx, []string{filename}, a.aiClient, map[string]localizationIdentity{filename: {expectedID, expectedMediaType}})
+					stageCtx, cancel := ai.WithStageBudget(backgroundCtx, ai.LocalizationTimeout)
+					defer cancel()
+					a.processTranslationQueueWithinBudget(backgroundCtx, stageCtx, []string{filename}, a.aiClient,
+						map[string]localizationIdentity{filename: {expectedID, expectedMediaType}}, confirmation)
 				}
 			}
-			if backgroundCtx.Err() == nil {
+			if backgroundCtx.Err() == nil && a.db.CandidateConfirmationCurrent(confirmation) {
 				a.emitEvent(a.ctx, "movie-updated", map[string]any{"filename": filename, "tmdb_id": expectedID})
 			}
 			utils.LoggerWithTrace(backgroundCtx).Info("candidate_background_completed", slog.String("file", filename), slog.Int("tmdb_id", expectedID), slog.Duration("duration", time.Since(translationStartedAt)))
-		}()
+		}
+	} else {
+		a.db.FinishCandidateConfirmation(confirmation)
 	}
 	return nil
 }
@@ -1817,7 +1871,7 @@ func (a *App) localizeScan(ctx context.Context, queue []string, skip map[string]
 	stageCtx, cancel := ai.WithStageBudget(ctx, ai.LocalizationTimeout)
 	defer cancel()
 	if len(queue) > 0 {
-		a.processTranslationQueueWithinBudget(ctx, stageCtx, queue, a.aiClient, nil)
+		a.processTranslationQueueWithinBudget(ctx, stageCtx, queue, a.aiClient, nil, nil)
 	}
 	attempted := append([]string(nil), queue...)
 	for filename := range skip {
@@ -1863,7 +1917,7 @@ func (a *App) localizeStoredMoviesWithinBudget(ctx, stageCtx context.Context, at
 		return
 	}
 	if len(queue) > 0 {
-		a.processTranslationQueueWithinBudget(ctx, stageCtx, queue, a.aiClient, nil)
+		a.processTranslationQueueWithinBudget(ctx, stageCtx, queue, a.aiClient, nil, nil)
 	}
 }
 
@@ -1879,10 +1933,10 @@ func needsTranslation(s string) bool {
 func (a *App) processTranslationQueue(ctx context.Context, filenames []string, aiClient *ai.Client, expected map[string]localizationIdentity) {
 	stageCtx, cancel := ai.WithStageBudget(ctx, ai.LocalizationTimeout)
 	defer cancel()
-	a.processTranslationQueueWithinBudget(ctx, stageCtx, filenames, aiClient, expected)
+	a.processTranslationQueueWithinBudget(ctx, stageCtx, filenames, aiClient, expected, nil)
 }
 
-func (a *App) processTranslationQueueWithinBudget(ctx, stageCtx context.Context, filenames []string, aiClient *ai.Client, expected map[string]localizationIdentity) {
+func (a *App) processTranslationQueueWithinBudget(ctx, stageCtx context.Context, filenames []string, aiClient *ai.Client, expected map[string]localizationIdentity, confirmation *storage.CandidateConfirmation) {
 	if aiClient == nil || stageCtx.Err() != nil {
 		return
 	}
@@ -1905,9 +1959,11 @@ func (a *App) processTranslationQueueWithinBudget(ctx, stageCtx context.Context,
 		if !exists || movie.TmdbID <= 0 {
 			continue
 		}
-		if identity, guarded := expected[filename]; guarded && (movie.TmdbID != identity.id || movie.MediaType != identity.kind) {
-			logger.Info("candidate_translation_stale_skipped", "file", filename, "expected_tmdb_id", identity.id)
-			continue
+		if identity, guarded := expected[filename]; guarded {
+			if _, current := translationTargetCurrent(movies, filename, identity.id, identity.kind); !current {
+				logger.Info("candidate_translation_stale_skipped", "file", filename, "expected_tmdb_id", identity.id)
+				continue
+			}
 		}
 		item := localizationInput(movie, catalogLocalizationSources(ctx, movie))
 		if item.Title != "" || item.Plot != "" {
@@ -1954,7 +2010,7 @@ func (a *App) processTranslationQueueWithinBudget(ctx, stageCtx context.Context,
 		persistence := "not_written"
 		var saved []bool
 		if err == nil && stageCtx.Err() == nil {
-			saved, err = a.saveLocalizationUpdates(stageCtx, updates)
+			saved, err = a.saveLocalizationUpdates(stageCtx, updates, confirmation)
 			persistence = "stale_snapshot"
 			if err != nil {
 				persistence = "write_error"
@@ -1988,13 +2044,4 @@ func (a *App) processTranslationQueueWithinBudget(ctx, stageCtx context.Context,
 func translationTargetCurrent(movies map[string]storage.Movie, filename string, expectedTMDBID int, expectedMediaType string) (storage.Movie, bool) {
 	movie, exists := movies[filename]
 	return movie, exists && movie.TmdbID == expectedTMDBID && movie.MediaType == expectedMediaType
-}
-
-func (a *App) currentTranslationTarget(ctx context.Context, filename string, expectedTMDBID int, expectedMediaType string) (storage.Movie, bool) {
-	movies, err := a.db.GetMoviesByFilenames(ctx, []string{filename})
-	if err != nil {
-		utils.LoggerWithTrace(ctx).Warn("candidate_background_guard_failed", slog.String("file", filename), slog.Any("error", err))
-		return storage.Movie{}, false
-	}
-	return translationTargetCurrent(movies, filename, expectedTMDBID, expectedMediaType)
 }

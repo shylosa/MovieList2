@@ -68,6 +68,7 @@ type recognitionCandidate struct {
 	runtime, country      int
 	aliases, translations titleSection
 	appendResources       string
+	rootUnavailable       bool
 	checkedTitles         [2]bool
 	votes                 voteCount
 	voteSource            string
@@ -92,6 +93,7 @@ type fileRecognition struct {
 	candidates          map[recognitionID]*recognitionCandidate
 	order               []*recognitionCandidate
 	slots               int
+	hadUnavailableRoot  bool
 	dualTitle           bool
 	yearRole            string
 	preRecoveryObserved bool

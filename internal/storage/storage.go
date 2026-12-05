@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"movielist-app/internal/config"
 	"movielist-app/internal/utils"
@@ -46,7 +47,10 @@ type Movie struct {
 // окреме майбутнє рішення.
 
 type DB struct {
-	db *sql.DB
+	db                  *sql.DB
+	posterMu            sync.Mutex
+	confirmations       map[string]*CandidateConfirmation
+	activeConfirmations int
 }
 
 const filenameChunkSize = 500
@@ -408,6 +412,8 @@ func (db *DB) SaveRepairedMovie(ctx context.Context, before, after Movie) error 
 	if before.TmdbID <= 0 || before.Filename != after.Filename || before.TmdbID != after.TmdbID || before.MediaType != after.MediaType {
 		return fmt.Errorf("repair cannot change identity")
 	}
+	db.posterMu.Lock()
+	defer db.posterMu.Unlock()
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -426,7 +432,13 @@ func (db *DB) SaveRepairedMovie(ctx context.Context, before, after Movie) error 
 		after.PosterURL, after.LocalPosterPath, after.VoteAverage, after.VoteCount, before.Filename); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if candidatePosterOrigin(before) != candidatePosterOrigin(after) {
+		delete(db.confirmations, before.Filename)
+	}
+	return nil
 }
 
 // ConfirmMovieReview atomically clears the review flag of a recognized record.
@@ -486,19 +498,22 @@ func (db *DB) ConfirmMovieReviewWithChange(ctx context.Context, filename string,
 	return current, changed, nil
 }
 
-func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*sql.Tx) error, unconfirmedOnly map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
+func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, confirmation *CandidateConfirmation, unconfirmedOnly map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
 	if len(movies) == 0 {
 		return nil, nil
 	}
 
-	// Begin transaction
+	db.posterMu.Lock()
+	defer db.posterMu.Unlock()
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin tx failed: %w", err)
 	}
 	defer tx.Rollback() // safe no-op if Commit succeeds
-	if guard != nil {
-		if err := guard(tx); err != nil {
+	var previous *Movie
+	if confirmation != nil {
+		previous, err = getMovieByFilename(ctx, tx, confirmation.filename)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -564,8 +579,47 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, guard func(*s
 		}
 	}
 
+	var retired []string
+	if confirmation != nil {
+		filename := confirmation.filename
+		current, err := getMovieByFilename(ctx, tx, filename)
+		if err != nil {
+			return nil, err
+		}
+		// The general merge preserves a local path for the same identity.
+		// A new remote origin invalidates that path in this confirmation.
+		if previous != nil && previous.PosterURL != current.PosterURL && current.LocalPosterPath != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE movies SET local_poster_path = '' WHERE filename = ?", filename); err != nil {
+				return nil, err
+			}
+			current.LocalPosterPath = ""
+		}
+		*confirmation = candidatePosterOrigin(*current)
+	} else if len(db.confirmations) != 0 {
+		for _, movie := range written {
+			if active := db.confirmations[movie.Filename]; active != nil {
+				current, err := getMovieByFilename(ctx, tx, movie.Filename)
+				if err != nil {
+					return nil, err
+				}
+				if *active != candidatePosterOrigin(*current) {
+					retired = append(retired, movie.Filename)
+				}
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("batch commit failed: %w", err)
+	}
+	for _, filename := range retired {
+		delete(db.confirmations, filename)
+	}
+	if confirmation != nil {
+		if db.confirmations == nil {
+			db.confirmations = make(map[string]*CandidateConfirmation)
+		}
+		db.confirmations[confirmation.filename] = confirmation
+		db.activeConfirmations++
 	}
 	for _, event := range candidateEvents {
 		event.candidate.Log(ctx, event.filename, event.action)
@@ -654,6 +708,8 @@ func (db *DB) DeleteMissingMovieKeys(ctx context.Context, keys []string) ([]stri
 	if len(keys) == 0 {
 		return nil, ctx.Err()
 	}
+	db.posterMu.Lock()
+	defer db.posterMu.Unlock()
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -678,28 +734,17 @@ func (db *DB) DeleteMissingMovieKeys(ctx context.Context, keys []string) ([]stri
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	for _, filename := range deleted {
+		delete(db.confirmations, filename)
+	}
 	return deleted, nil
 }
 
 func (db *DB) CleanOrphanPosters(ctx context.Context, cfg *config.Config) (int, int, error) {
-	rows, err := db.db.QueryContext(ctx, "SELECT local_poster_path, filename FROM movies")
+	db.posterMu.Lock()
+	defer db.posterMu.Unlock()
+	allValid, err := db.protectedPosterPaths(ctx, cfg)
 	if err != nil {
-		return 0, 0, err
-	}
-	defer rows.Close()
-	allValid := make(map[string]bool)
-	for rows.Next() {
-		var dbPath, filename string
-		if err := rows.Scan(&dbPath, &filename); err == nil {
-			if path := cfg.ResolvePosterPath(dbPath); path != "" {
-				allValid[path] = true
-			}
-			ext := filepath.Ext(filename)
-			stem := filename[:len(filename)-len(ext)]
-			allValid[filepath.Join(cfg.PostersDir, stem+".jpg")] = true
-		}
-	}
-	if err := rows.Err(); err != nil {
 		return 0, 0, err
 	}
 	entries, err := os.ReadDir(cfg.PostersDir)
@@ -712,7 +757,7 @@ func (db *DB) CleanOrphanPosters(ctx context.Context, cfg *config.Config) (int, 
 		if err := ctx.Err(); err != nil {
 			return checkedCount, deletedCount, err
 		}
-		if entry.IsDir() {
+		if entry.IsDir() || (db.activeConfirmations != 0 && strings.HasPrefix(entry.Name(), ".poster-") && strings.HasSuffix(entry.Name(), ".tmp")) {
 			continue
 		}
 		checkedCount++
@@ -726,9 +771,41 @@ func (db *DB) CleanOrphanPosters(ctx context.Context, cfg *config.Config) (int, 
 	return checkedCount, deletedCount, nil
 }
 
+func (db *DB) protectedPosterPaths(ctx context.Context, cfg *config.Config) (map[string]bool, error) {
+	rows, err := db.db.QueryContext(ctx, "SELECT local_poster_path, filename FROM movies")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	valid := make(map[string]bool)
+	for rows.Next() {
+		var dbPath sql.NullString
+		var filename string
+		if err := rows.Scan(&dbPath, &filename); err != nil {
+			return nil, err
+		}
+		if path := cfg.ResolvePosterPath(dbPath.String); path != "" {
+			valid[path] = true
+		}
+		ext := filepath.Ext(filename)
+		stem := filename[:len(filename)-len(ext)]
+		valid[filepath.Join(cfg.PostersDir, stem+".jpg")] = true
+	}
+	return valid, rows.Err()
+}
+
 func (db *DB) DeleteMovieByFilename(ctx context.Context, filename string) error {
+	db.posterMu.Lock()
+	defer db.posterMu.Unlock()
+	return db.deleteMovieByFilename(ctx, filename)
+}
+
+func (db *DB) deleteMovieByFilename(ctx context.Context, filename string) error {
 	query := `DELETE FROM movies WHERE filename = ?`
 	_, err := db.db.ExecContext(ctx, query, filename)
+	if err == nil {
+		delete(db.confirmations, filename)
+	}
 	return err
 }
 

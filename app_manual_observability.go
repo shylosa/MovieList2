@@ -10,13 +10,15 @@ import (
 )
 
 type manualCorrection struct {
-	ctx         context.Context
-	started     time.Time
-	kind        string
-	persistence string
-	before      *storage.Movie
-	selected    *storage.Movie
-	after       *storage.Movie
+	ctx              context.Context
+	started          time.Time
+	kind             string
+	persistence      string
+	before           *storage.Movie
+	selected         *storage.Movie
+	after            *storage.Movie
+	candidateConfirm bool
+	confirmation     *storage.CandidateConfirmation
 }
 
 func (m *manualCorrection) save(db *storage.DB, movie storage.Movie) error {
@@ -26,6 +28,8 @@ func (m *manualCorrection) save(db *storage.DB, movie storage.Movie) error {
 		// Only a completed verification that writes an unresolved row reaches here.
 		_, err = db.SaveUnconfirmedRecognition(m.ctx, []storage.Movie{movie}, nil,
 			map[string]storage.ReviewCandidate{movie.Filename: {}})
+	} else if m.candidateConfirm {
+		m.confirmation, err = db.SaveCandidateConfirmation(m.ctx, movie)
 	} else {
 		err = db.SaveMoviesBatch(m.ctx, []storage.Movie{movie})
 	}

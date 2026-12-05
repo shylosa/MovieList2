@@ -2,8 +2,11 @@ package sheets
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"movielist-app/internal/storage"
 	"movielist-app/internal/utils"
 
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 	"google.golang.org/api/sheets/v4"
 )
@@ -41,8 +45,11 @@ func NewClient(ctx context.Context, cfg *config.Config) (*Client, error) {
 	}, nil
 }
 
-// SyncMovies реалізує повну синхронізацію (очищення + запис)
+// SyncMovies replaces the catalog and its obsolete tail in one server batch.
 func (c *Client) SyncMovies(ctx context.Context, movies []storage.Movie) error {
+	if len(movies) == 0 {
+		return nil
+	}
 	spreadsheetID := c.extractID(c.cfg.GoogleSheetURL)
 	sheetName := c.cfg.SheetWorksheetName
 	if sheetName == "" {
@@ -53,54 +60,132 @@ func (c *Client) SyncMovies(ctx context.Context, movies []storage.Movie) error {
 		slog.String("spreadsheet_id", spreadsheetID),
 		slog.String("sheet_name", sheetName))
 
-	// 1. Готуємо дані (Headers + Body)
 	values := movieValues(movies)
 	headers := values[0]
-
-	// 2. Очищення аркуша (аналог sheet.clear) з Retry-логікою
-	slog.Info("google_sheets_clear_started", slog.String("sheet_name", sheetName))
-	err := c.retry(func() error {
-		_, err := c.service.Spreadsheets.Values.Clear(spreadsheetID, sheetName, &sheets.ClearValuesRequest{}).Context(ctx).Do()
+	width := int64(len(headers))
+	var metadata *sheets.Spreadsheet
+	err := retry(ctx, func() error {
+		var err error
+		metadata, err = c.service.Spreadsheets.Get(spreadsheetID).
+			Fields("sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))").
+			Context(ctx).Do()
 		return err
 	})
 	if err != nil {
-		slog.Error("google_sheets_clear_failed",
-			slog.String("sheet_name", sheetName),
-			slog.Any("error", err))
-		return fmt.Errorf("не вдалося очистити таблицю: %v", err)
+		return fmt.Errorf("не вдалося отримати метадані таблиці: %w", err)
+	}
+	var sheet *sheets.SheetProperties
+	for _, item := range metadata.Sheets {
+		if item != nil && item.Properties != nil && item.Properties.Title == sheetName {
+			sheet = item.Properties
+			break
+		}
+	}
+	if sheet == nil || sheet.SheetType != "GRID" || sheet.GridProperties == nil ||
+		sheet.GridProperties.RowCount <= 0 || sheet.GridProperties.ColumnCount <= 0 {
+		return fmt.Errorf("аркуш %q не має доступної сітки", sheetName)
 	}
 
-	if len(movies) == 0 {
-		slog.Warn("google_sheets_no_movies_to_sync")
-		return nil
-	}
-
-	// 3. Запис даних (аналог sheet.update)
-	endCol := c.colLetter(len(headers))
-	cellRange := fmt.Sprintf("%s!A1:%s%d", sheetName, endCol, len(values))
-
-	valueRange := &sheets.ValueRange{
-		Values: values,
-	}
-
-	slog.Info("google_sheets_upload_started", slog.Int("movies_count", len(movies)))
-	err = c.retry(func() error {
-		_, err := c.service.Spreadsheets.Values.Update(spreadsheetID, cellRange, valueRange).
-			ValueInputOption("RAW").
-			Context(ctx).
-			Do()
+	grid := sheet.GridProperties
+	endCol := c.colLetter(int(min(width, grid.ColumnCount)))
+	readRange := "'" + strings.ReplaceAll(sheetName, "'", "''") + "'!A1:" + endCol
+	var previous *sheets.ValueRange
+	err = retry(ctx, func() error {
+		var err error
+		previous, err = c.service.Spreadsheets.Values.Get(spreadsheetID, readRange).
+			ValueRenderOption("FORMULA").Context(ctx).Do()
 		return err
 	})
-
 	if err != nil {
-		slog.Error("google_sheets_update_failed",
-			slog.String("range", cellRange),
-			slog.Any("error", err))
+		return fmt.Errorf("не вдалося перевірити область каталогу: %w", err)
+	}
+	owned := catalogExtent(previous.Values, headers)
+	for i := owned; i < min(len(values), len(previous.Values)); i++ {
+		for _, cell := range previous.Values[i] {
+			if cell != nil && cell != "" {
+				return fmt.Errorf("рядок %d аркуша %q містить дані поза підтвердженою областю каталогу", i+1, sheetName)
+			}
+		}
+	}
+	lastRow := int64(max(owned, len(values)))
+	var requests []*sheets.Request
+	gridRows, gridCols := max(lastRow, grid.RowCount), max(width, grid.ColumnCount)
+	if gridRows != grid.RowCount || gridCols != grid.ColumnCount {
+		requests = append(requests, &sheets.Request{UpdateSheetProperties: &sheets.UpdateSheetPropertiesRequest{
+			Properties: &sheets.SheetProperties{
+				SheetId: sheet.SheetId, ForceSendFields: []string{"SheetId"},
+				GridProperties: &sheets.GridProperties{RowCount: gridRows, ColumnCount: gridCols},
+			},
+			Fields: "gridProperties.rowCount,gridProperties.columnCount",
+		}})
+	}
+	requests = append(requests, &sheets.Request{UpdateCells: &sheets.UpdateCellsRequest{
+		Range: &sheets.GridRange{
+			SheetId: sheet.SheetId, ForceSendFields: []string{"SheetId"},
+			EndRowIndex: lastRow, EndColumnIndex: width,
+		},
+		Fields: "userEnteredValue",
+		Rows:   sheetRows(values),
+	}})
+	batch := &sheets.BatchUpdateSpreadsheetRequest{Requests: requests}
+	if err := retry(ctx, func() error {
+		_, err := c.service.Spreadsheets.BatchUpdate(spreadsheetID, batch).Context(ctx).Do()
 		return err
+	}); err != nil {
+		return fmt.Errorf("не вдалося записати каталог у таблицю: %w", err)
 	}
 
 	slog.Info("google_sheets_sync_completed", slog.Int("rows_written", len(values)))
 	return nil
+}
+
+// Older exports have an exact header and consecutive rows with a file label
+// and numeric rating/votes. A gap or a different row shape ends ownership.
+func catalogExtent(rows [][]interface{}, headers []interface{}) int {
+	if len(rows) == 0 || len(rows[0]) != len(headers) {
+		return 0
+	}
+	for i, header := range headers {
+		if rows[0][i] != header {
+			return 0
+		}
+	}
+	end := 1
+	for _, row := range rows[1:] {
+		if len(row) < 6 {
+			break
+		}
+		label, hasLabel := row[0].(string)
+		_, hasRating := row[4].(float64)
+		_, hasVotes := row[5].(float64)
+		if !hasLabel || label == "" || !hasRating || !hasVotes {
+			break
+		}
+		end++
+	}
+	return end
+}
+
+func sheetRows(values [][]interface{}) []*sheets.RowData {
+	rows := make([]*sheets.RowData, 0, len(values))
+	for _, row := range values {
+		cells := make([]*sheets.CellData, 0, len(row))
+		for _, value := range row {
+			var cell sheets.ExtendedValue
+			switch value := value.(type) {
+			case string:
+				cell.StringValue = &value
+			case int:
+				number := float64(value)
+				cell.NumberValue = &number
+			case float64:
+				cell.NumberValue = &value
+			}
+			cells = append(cells, &sheets.CellData{UserEnteredValue: &cell})
+		}
+		rows = append(rows, &sheets.RowData{Values: cells})
+	}
+	return rows
 }
 
 func movieValues(movies []storage.Movie) [][]interface{} {
@@ -123,21 +208,38 @@ func movieValues(movies []storage.Movie) [][]interface{} {
 	return values
 }
 
-// retry реалізує логіку повторних спроб (аналог _retry у Python)
-func (c *Client) retry(fn func() error) error {
-	var lastErr error
-	for i := 0; i < 3; i++ {
-		if i > 0 {
-			slog.Warn("google_sheets_retry_scheduled", slog.Int("attempt", i+1))
-			time.Sleep(5 * time.Second)
+func retry(ctx context.Context, fn func() error) error {
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if err := fn(); err == nil {
-			return nil
-		} else {
-			lastErr = err
+		err := fn()
+		if err == nil || attempt == 3 || !temporarySheetError(err) {
+			return err
+		}
+		slog.Warn("google_sheets_retry_scheduled", slog.Int("attempt", attempt+1))
+		timer := time.NewTimer(time.Duration(attempt) * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
 		}
 	}
-	return lastErr
+}
+
+func temporarySheetError(err error) bool {
+	var api *googleapi.Error
+	if errors.As(err, &api) {
+		switch api.Code {
+		case 408, 429, 500, 502, 503, 504:
+			return true
+		}
+		return false
+	}
+	var network net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.As(err, &network) && network.Timeout()
 }
 
 // colLetter конвертує номер у літеру (аналог _col_letter: 1->A, 26->Z, 27->AA)

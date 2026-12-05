@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -28,11 +29,12 @@ func (v *voteCount) UnmarshalJSON(data []byte) error {
 }
 
 const (
-	titleSectionMissing titleSectionState = "missing"
-	titleSectionNull    titleSectionState = "null"
-	titleSectionInvalid titleSectionState = "invalid_shape"
-	titleSectionWrongID titleSectionState = "wrong_id"
-	titleSectionValid   titleSectionState = "valid"
+	titleSectionMissing     titleSectionState = "missing"
+	titleSectionNull        titleSectionState = "null"
+	titleSectionInvalid     titleSectionState = "invalid_shape"
+	titleSectionWrongID     titleSectionState = "wrong_id"
+	titleSectionUnavailable titleSectionState = "unavailable"
+	titleSectionValid       titleSectionState = "valid"
 )
 
 type titleSection struct {
@@ -101,6 +103,9 @@ func (c *Client) loadTitleSection(ctx context.Context, key recognitionID, resour
 	url := fmt.Sprintf("%s/%s/%d/%s?api_key=%s", baseURL, key.kind, key.id, resource, c.apiKey)
 	var raw json.RawMessage
 	if err := c.doRequestWithRetry(ctx, url, &raw); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return titleSection{state: titleSectionUnavailable}, nil
+		}
 		return titleSection{}, err
 	}
 	section := decodeTitleSection(raw, key, resource, false)

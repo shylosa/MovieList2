@@ -31,11 +31,11 @@ func TestR4AutomaticOutcome(t *testing.T) {
 		{"missing_results", "TMDB_ERROR", 3, 0, 0, 0},
 		{"search_movie_404", "TMDB_ERROR", 1, 0, 0, 0},
 		{"search_tv_404", "TMDB_ERROR", 3, 0, 0, 0},
-		{"movie_details_404", "TMDB_ERROR", 1, 1, 0, 0},
-		{"tv_details_404", "TMDB_ERROR", 3, 1, 0, 0},
+		{"movie_details_404", "NO_MATCH", 3, 2, 0, 0},
+		{"tv_details_404", "NO_MATCH", 3, 2, 0, 0},
 		{"details_mismatch", "TMDB_ERROR", 1, 1, 0, 0},
 		{"details_recovery", "TMDB_ERROR", 1, 1, 0, 0},
-		{"alias_failure", "TMDB_ERROR", 2, 1, 0, 1},
+		{"alias_failure", "NO_MATCH", 3, 1, 0, 1},
 		{"alias_invalid", "TMDB_ERROR", 2, 1, 0, 1},
 		{"imdb_found", "tv:73", 0, 1, 1, 0},
 		{"imdb_empty", "NO_MATCH", 3, 0, 1, 0},
@@ -196,7 +196,7 @@ func TestR4AutomaticOutcome(t *testing.T) {
 				if metrics.SearchCalls != int64(tc.search) || metrics.DetailsCalls != int64(tc.details) || find != tc.find || aliases != tc.alt {
 					t.Errorf("HTTP budget: %q", *calls)
 				}
-				if strings.HasSuffix(tc.name, "_404") || tc.name == "alias_failure" {
+				if slices.Contains([]string{"search_movie_404", "search_tv_404", "imdb_404"}, tc.name) {
 					if !errors.Is(err, ErrNotFound) {
 						t.Errorf("lost ErrNotFound: %v", err)
 					}

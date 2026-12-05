@@ -2,6 +2,7 @@ package tmdb
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -133,7 +134,13 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 }
 
 func (r *fileRecognition) candidateProof(p *recognitionCandidate) titleEvidence {
-	return r.prove(p, r.candidateTitles(p), true)
+	titles := r.candidateTitles(p)
+	if r.hadUnavailableRoot {
+		// Removing a missing competitor cannot make a Search label alone
+		// sufficient for another candidate whose root has a different title.
+		titles = titles[len(p.observed):]
+	}
+	return r.prove(p, titles, true)
 }
 
 func (r *fileRecognition) candidateTitles(p *recognitionCandidate) []observedTitle {
@@ -158,6 +165,9 @@ func (r *fileRecognition) candidateTitles(p *recognitionCandidate) []observedTit
 func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) error {
 	var pool []*recognitionCandidate
 	for _, p := range r.order {
+		if p.rootUnavailable {
+			continue
+		}
 		p.direct = r.prove(p, p.observed, false)
 		p.eligible = p.eligible || p.direct.class == titleExact
 		if p.verified() {
@@ -187,7 +197,7 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 	})
 	exact := 0
 	for _, p := range r.order {
-		if p.direct.class == titleExact {
+		if !p.rootUnavailable && p.direct.class == titleExact {
 			exact++
 		}
 	}
@@ -225,15 +235,30 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 		if exact == 1 && !r.dualTitle && p.direct.class == titleExact && !p.direct.transformed {
 			appendResources = "credits"
 		}
+		if r.hadUnavailableRoot && r.slots+1 == limit {
+			// The last slot can directly resolve root availability. A
+			// combined request would leave a second 404 ambiguous.
+			appendResources = ""
+		}
 		if priority != nil {
 			priority[i].DetailsSlot, priority[i].DetailsOrder = true, r.slots+1
 		}
-		if err := r.verify(p, appendResources); err != nil {
+		r.slots++
+		err := r.verify(p, appendResources)
+		if errors.Is(err, errCombinedDetailsNotFound) && r.slots < limit {
+			// A combined 404 is ambiguous. A root-only probe takes a
+			// separate slot, including when it confirms absence.
+			r.slots++
+			err = r.verify(p, "")
+		}
+		if p.rootUnavailable {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		r.slots++
 		p.proof = r.candidateProof(p)
-		if p.proof.class < titleExact && appendResources != "" && p.proof.class != titleIMDb {
+		if p.proof.class < titleExact {
 			if err := r.ensureTitleEvidence(p, r.candidateProof); err != nil {
 				return err
 			}
@@ -299,22 +324,46 @@ func (r *fileRecognition) logCandidateBudget(pool []*recognitionCandidate, next 
 		"outside_budget", rows)
 }
 
+var errCombinedDetailsNotFound = errors.New("TMDB HTTP 404: combined Details root unconfirmed")
+
 func (r *fileRecognition) verify(p *recognitionCandidate, appendResources string) error {
+	if p.rootUnavailable {
+		return ErrNotFound
+	}
 	var metadata recognitionMetadata
 	u := r.client.detailsURL(p.key.kind, p.key.id, "uk-UA", appendResources)
 	p.appendResources = appendResources
+	var err error
 	if p.key.kind == MediaTypeTV {
-		root, err := r.client.loadTVDetails(p.ctx, u, p.key.id)
-		if err != nil {
-			return err
+		var root tmdbTVDetails
+		root, err = r.client.loadTVDetails(p.ctx, u, p.key.id)
+		if err == nil {
+			p.tv, p.date, metadata = &root, root.FirstAirDate, root.recognitionMetadata
 		}
-		p.tv, p.date, metadata = &root, root.FirstAirDate, root.recognitionMetadata
 	} else {
-		root, err := r.client.loadMovieDetails(p.ctx, u, p.key.id)
-		if err != nil {
-			return err
+		var root tmdbMovieDetails
+		root, err = r.client.loadMovieDetails(p.ctx, u, p.key.id)
+		if err == nil {
+			p.movie, p.date, p.runtime, metadata = &root, root.ReleaseDate, root.Runtime, root.recognitionMetadata
 		}
-		p.movie, p.date, p.runtime, metadata = &root, root.ReleaseDate, root.Runtime, root.recognitionMetadata
+	}
+	if errors.Is(err, ErrNotFound) {
+		if appendResources != "" {
+			return errCombinedDetailsNotFound
+		}
+		p.rootUnavailable = true
+		if !r.hadUnavailableRoot {
+			r.hadUnavailableRoot = true
+			for _, verified := range r.order {
+				if verified.verified() {
+					verified.proof = r.candidateProof(verified)
+				}
+			}
+		}
+		utils.LoggerWithTrace(p.ctx).Debug("recognition_root_unavailable", "identity", p.key.String())
+	}
+	if err != nil {
+		return err
 	}
 	if p.movie != nil {
 		p.mergeVote(p.movie.VoteCount, "details", p.ctx)
@@ -527,7 +576,7 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 		competitionFloor = max(titleStrong, competitionFloor)
 	}
 	for _, other := range r.order {
-		if other.verified() {
+		if other.verified() || other.rootUnavailable {
 			continue
 		}
 		fromHypothesis := slices.Contains(outsideHypothesisBudget, other)

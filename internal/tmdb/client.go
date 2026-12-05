@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -669,10 +670,16 @@ func (c *Client) doRequest(ctx context.Context, url string, target any) error {
 	return c.doRequestAttempt(ctx, url, target, 1)
 }
 
-func (c *Client) doRequestAttempt(ctx context.Context, url string, target any, attempt int) (requestErr error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+func (c *Client) doRequestAttempt(ctx context.Context, rawURL string, target any, attempt int) (requestErr error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
-		return fmt.Errorf("doRequest: %w", err)
+		var parseErr *url.Error
+		if errors.As(err, &parseErr) {
+			// Malformed credentials may contain query delimiters. Drop the
+			// complete URL while retaining the parse classification and cause.
+			err = &url.Error{Op: parseErr.Op, Err: parseErr.Err}
+		}
+		return fmt.Errorf("doRequest: %w", redactAPIKeyError(err))
 	}
 	path := req.URL.Path
 	api := req.URL.Hostname() == "api.themoviedb.org"
@@ -747,7 +754,7 @@ func (c *Client) doRequestAttempt(ctx context.Context, url string, target any, a
 			}
 			return authorization
 		}
-		if resp.StatusCode == http.StatusNotFound {
+		if resp.StatusCode == http.StatusNotFound && !redirectedAway {
 			return ErrNotFound
 		}
 		return fmt.Errorf("TMDB HTTP %d", resp.StatusCode)
@@ -793,7 +800,7 @@ func isDetailsRequestPath(path string) bool {
 	return err == nil
 }
 
-func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string) (_ string, requestErr error) {
+func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -813,6 +820,30 @@ func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string)
 		return reference, nil
 	}
 
+	tempPath, err := c.StagePoster(ctx, posterURL)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tempPath)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		// Another concurrent download may have completed first.
+		if _, statErr := os.Stat(path); statErr == nil {
+			return reference, nil
+		}
+		return "", err
+	}
+	return reference, nil
+}
+
+// StagePoster downloads a complete poster without publishing it. The caller
+// owns the returned file and removes it if publication is skipped.
+func (c *Client) StagePoster(ctx context.Context, posterURL string) (_ string, requestErr error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", posterURL, nil)
 	if err != nil {
 		return "", err
@@ -840,10 +871,10 @@ func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string)
 		return "", err
 	}
 	tempPath := f.Name()
-	keepTemp := true
+	keepTemp := false
 	defer func() {
 		_ = f.Close()
-		if keepTemp {
+		if !keepTemp {
 			_ = os.Remove(tempPath)
 		}
 	}()
@@ -858,15 +889,11 @@ func (c *Client) DownloadPoster(ctx context.Context, posterURL, filename string)
 	if err := f.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tempPath, path); err != nil {
-		// Another concurrent download may have completed first.
-		if _, statErr := os.Stat(path); statErr == nil {
-			return reference, nil
-		}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	keepTemp = false
-	return reference, nil
+	keepTemp = true
+	return tempPath, nil
 }
 
 // mustAtoi — strconv.Atoi без помилки (повертає 0 при невалідному вводі)

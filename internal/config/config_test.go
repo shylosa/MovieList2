@@ -83,7 +83,7 @@ func TestLoadDefaults(t *testing.T) {
 		cfg.PostersDir != filepath.Join(cfg.BaseDir, "posters") {
 		t.Fatalf("unexpected path defaults: %+v", cfg)
 	}
-	if cfg.SheetWorksheetName != "base" || cfg.GrokModel != "grok-3-mini" || cfg.GitHubPagesBranch != "main" {
+	if cfg.SheetWorksheetName != "base" || cfg.GrokModel != "grok-3-mini" || cfg.GitHubPagesBranch != "gh-pages" {
 		t.Fatalf("unexpected service defaults: %+v", cfg)
 	}
 	wantModels := []string{"gemini-2.5-flash", "gemini-flash-lite-latest"}

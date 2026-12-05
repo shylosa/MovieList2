@@ -228,12 +228,15 @@ func localizationUnchangedMessage(update localizationUpdate) string {
 	return fmt.Sprintf("⚠️ Локалізація неповна: '%s'", update.Movie.TitleUA)
 }
 
-func (a *App) saveLocalizationUpdates(ctx context.Context, updates []localizationUpdate) ([]bool, error) {
+func (a *App) saveLocalizationUpdates(ctx context.Context, updates []localizationUpdate, confirmation *storage.CandidateConfirmation) ([]bool, error) {
 	writes := make([]storage.LocalizationWrite, 0, len(updates))
 	for _, update := range updates {
 		writes = append(writes, storage.LocalizationWrite{
 			Before: update.Before, After: update.Movie, Completed: localizationCompleted(update),
 		})
+	}
+	if confirmation != nil {
+		return a.db.SaveCandidateLocalization(ctx, confirmation, writes)
 	}
 	return a.db.SaveLocalizationBatch(ctx, writes)
 }
