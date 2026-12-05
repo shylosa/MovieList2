@@ -43,7 +43,7 @@ FILE_EVENTS = (
     "recognition_recovery_started", "recognition_recovery_search", "recognition_recovery_completed",
     "recognition_recovery_forms", "recognition_recovery_skipped", "recognition_statistical_tiebreaker",
     "recognition_search_candidate", "recognition_candidate_priority", "recognition_vote_count_conflict",
-    "ai_hypothesis_title_mismatch",
+    "ai_hypothesis_title_mismatch", "ai_verification_details_started", "recognition_recovery_evidence",
     "ai_tmdb_year_decision", "ai_hypothesis_ranked",
     "ai_verification_started", "ai_verification_candidate", "ai_verification_competitor", "ai_tmdb_search_results",
     "tmdb_search_page", "candidate_search_query", "candidate_search_locale", "candidate_search_row",
@@ -84,10 +84,11 @@ TIMELINE_FIELDS = (
     "search_remaining", "details_remaining", "criterion", "candidates", "minimum_votes", "minimum_ratio",
     "dominant_candidate", "unverified_competitor", "statistical_tiebreaker",
     "file_title_class", "hypothesis_title_class", "year_class",
-    "vote_count", "vote_count_state", "vote_source", "search_title", "row_vote_count_state",
+    "vote_count", "vote_count_state", "vote_source", "row_vote_count", "row_vote_count_state",
     "pool_size", "details_limit", "outside_budget", "unverified_candidates", "details_slot", "priority_reason",
     "leader_tmdb_id", "leader_vote_count", "winner_vote_count", "hypothesis_title",
     "first_source", "first_vote_count", "second_source", "second_vote_count",
+    "details_order", "outside_hypothesis_budget", "outside_budget_candidates",
 )
 HASH = re.compile(r"[a-f0-9]{64}")
 
@@ -237,6 +238,10 @@ class RecoveryDiagnostics:
             self.counts["statistical_selections"]["vote_count"] += 1
         elif message == "recognition_candidate_unverified":
             self.counts["candidate_unverified"][reason or "unknown"] += 1
+        elif message == "recognition_recovery_evidence":
+            self.counts["recovery_evidence"][key(event, "source") or "unknown"] += 1
+        elif message == "ai_verification_details_started":
+            self.counts["candidate_priority"]["ai_details_started"] += 1
         elif message == "recognition_candidate_priority":
             pool = event.get("candidates")
             if isinstance(pool, list):

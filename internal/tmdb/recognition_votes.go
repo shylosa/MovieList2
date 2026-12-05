@@ -17,6 +17,9 @@ const minVoteCountRatio = 10.0
 // refreshes an earlier known Search value for the same typed ID.
 func (p *recognitionCandidate) mergeVote(v voteCount, source string, ctx context.Context) {
 	if v.state != "known" {
+		if p.voteSource == "" {
+			p.votes, p.voteSource = v, source
+		}
 		return
 	}
 	if source == "details" {
@@ -26,8 +29,8 @@ func (p *recognitionCandidate) mergeVote(v voteCount, source string, ctx context
 		p.votes, p.voteSource = v, "details"
 		return
 	}
-	if p.voteSource == "details" {
-		if p.votes.state == "known" && materialVoteConflict(p.votes.n, v.n) {
+	if p.voteSource == "details" && p.votes.state == "known" {
+		if materialVoteConflict(p.votes.n, v.n) {
 			logVoteConflict(ctx, p.key, "details", p.votes.n, "search", v.n)
 		}
 		return
@@ -42,7 +45,14 @@ func materialVoteConflict(a, b int) bool {
 		return false
 	}
 	lo, hi := min(a, b), max(a, b)
-	return hi >= 2*lo || hi-lo > 100
+	return hi-lo >= lo || hi-lo > 100
+}
+
+func (v voteCount) knownValue() *int {
+	if v.state == "known" {
+		return &v.n
+	}
+	return nil
 }
 
 func logVoteConflict(ctx context.Context, key recognitionID, firstSource string, first int, secondSource string, second int) {
@@ -74,124 +84,67 @@ func voteDominates(leader, competitor voteCount) bool {
 		leader.n >= minDominantVoteCount && leader.n/int(minVoteCountRatio) >= competitor.n
 }
 
-// unverifiedExactCompetitors lists compatible unverified candidates whose
-// Search titles already give an exact filename match. Their vote_count, when
-// the Search response supplied one, participates in the statistical decision
-// without spending a Details request.
-func (r *fileRecognition) unverifiedExactCompetitors(kind MediaType) []*recognitionCandidate {
-	var out []*recognitionCandidate
-	for _, p := range r.order {
-		if p.verified() || !p.eligible || p.key.kind != kind {
-			continue
-		}
-		if r.yearClass(p.key.kind, p.searchYear) <= yearUnknown && r.prove(p, p.observed, false).class == titleExact {
-			out = append(out, p)
-		}
+// unverifiedVoteDecision applies the acceptance criteria to Search evidence
+// relative to the independently verified leader.
+func (r *fileRecognition) unverifiedVoteDecision(leader, other *recognitionCandidate) string {
+	year := r.yearClass(other.key.kind, other.searchYear)
+	switch {
+	case leader.key.kind != MediaTypeMovie || other.key.kind != leader.key.kind || !r.hasIndependentMovieEvidence(leader):
+		return "unverified_competitor"
+	case other.direct.class > r.independentAIProof(leader).class || year < r.movieYear(leader):
+		return "stronger_independent_competitor"
+	case year > yearUnknown:
+		return "unverified_competitor"
+	case other.votes.state != "known":
+		return "unknown_competitor_votes"
+	case !voteDominates(leader.votes, other.votes):
+		return "unresolved_equivalent_competitor"
+	default:
+		return "unverified_competitor_dominated"
 	}
-	return out
 }
 
-// dominatesUnverified reports whether a typed-verified leader statistically
-// dominates an unverified exact competitor from Search data alone, so the
-// competitor's Details are not required to settle the decision. The leader
-// itself must already carry independent typed verification.
-func (r *fileRecognition) dominatesUnverified(leader, other *recognitionCandidate) bool {
-	if leader.key.kind != MediaTypeMovie || other.key.kind != leader.key.kind || !leader.verified() {
-		return false
-	}
-	if !r.hasIndependentMovieEvidence(leader) {
-		return false
-	}
-	if other.direct.class > max(leader.proof.class, leader.direct.class) {
-		return false // stronger independent evidence stays a real competitor
-	}
-	if r.yearClass(other.key.kind, other.searchYear) > yearUnknown {
-		return false
-	}
-	return voteDominates(leader.votes, other.votes)
-}
-
-func (r *fileRecognition) voteTiebreaker(finalists []*recognitionCandidate, reviewCompetitor bool) *recognitionCandidate {
-	first := finalists[0]
+func (r *fileRecognition) voteTiebreaker(finalists []*recognitionCandidate) (*recognitionCandidate, string) {
 	var leader *recognitionCandidate
-	reason := "dominant_vote_count"
-	unverified := r.unverifiedExactCompetitors(first.key.kind)
 	for _, p := range finalists {
-		proof := r.independentAIProof(p)
 		switch {
-		case reviewCompetitor:
-			reason = "unverified_competitor_weaker"
-		case p.movie == nil || p.year == 0 || p.year != first.year || r.movieYear(p) > yearUnknown:
-			reason = "insufficient_equivalent_movie_details"
+		case p.movie == nil || p.year == 0 || p.year != finalists[0].year || r.movieYear(p) > yearUnknown:
+			return nil, "insufficient_equivalent_movie_details"
 		case p.runtime > 0 && p.runtime < 60:
-			// A confirmed short runtime is an FLPR conflict. An unknown
-			// runtime (0) is not evidence of a short film and does not by
-			// itself destroy the statistical choice.
-			reason = "flpr_short_competitor"
-		case proof.class != titleExact:
-			// The semantic strength of the independent exact evidence decides;
-			// how the exact string was obtained (original title, confirmed
-			// alias or translation) does not make candidates incompatible.
-			reason = "insufficient_equivalent_independent_title"
+			return nil, "flpr_short_competitor"
+		case r.independentAIProof(p).class != titleExact:
+			return nil, "insufficient_equivalent_independent_title"
 		case p.votes.state != "known":
-			reason = "unknown_vote_count"
-		default:
-			if leader == nil || p.votes.n > leader.votes.n {
-				leader = p
-			}
-			continue
+			return nil, "unknown_vote_count"
 		}
-		break
-	}
-	if reason == "dominant_vote_count" {
-		switch {
-		case leader == nil || leader.runtime < 60:
-			// The statistical leader itself needs a confirmed feature runtime.
-			reason = "insufficient_leader_verification"
-		case leader.votes.n < minDominantVoteCount:
-			reason = "insufficient_vote_count"
-		default:
-			for _, p := range finalists {
-				if p != leader && !voteDominates(leader.votes, p.votes) {
-					reason = "insufficient_vote_ratio"
-					break
-				}
-			}
-			if reason == "dominant_vote_count" {
-				leaderProof := r.independentAIProof(leader)
-				for _, u := range unverified {
-					direct := r.prove(u, u.observed, false)
-					switch {
-					case direct.class > leaderProof.class:
-						reason = "stronger_independent_competitor"
-					case u.votes.state != "known":
-						reason = "unknown_competitor_votes"
-					case !voteDominates(leader.votes, u.votes):
-						reason = "unresolved_equivalent_competitor"
-					default:
-						// Known Search votes show the unverified competitor is
-						// statistically negligible; its Details are not needed.
-						r.logVotePriority(u, leader, "vote_count_priority")
-					}
-					if reason != "dominant_vote_count" {
-						break
-					}
-				}
-			}
+		if leader == nil || p.votes.n > leader.votes.n {
+			leader = p
 		}
 	}
-	if reason != "dominant_vote_count" {
-		leader = nil
+	if leader.runtime < 60 {
+		return nil, "insufficient_leader_verification"
 	}
-	r.logVoteDecision(finalists, recognitionDecision{winner: leader, statistical: leader != nil}, unverified, reason)
-	return leader
+	if leader.votes.n < minDominantVoteCount {
+		return nil, "insufficient_vote_count"
+	}
+	for _, p := range finalists {
+		if p != leader && !voteDominates(leader.votes, p.votes) {
+			return nil, "insufficient_vote_ratio"
+		}
+	}
+	return leader, "dominant_vote_count"
 }
 
-func (r *fileRecognition) logVotePriority(competitor, leader *recognitionCandidate, reason string) {
-	utils.LoggerWithTrace(r.ctx).Debug("recognition_candidate_unverified", "reason_code", reason,
-		"tmdb_id", competitor.key.id, "media_type", competitor.key.kind, "verified", false,
-		"vote_count", competitor.votes.n, "vote_count_state", competitor.votes.state, "vote_source", competitor.voteSource,
-		"leader_tmdb_id", leader.key.id, "leader_vote_count", leader.votes.n)
+func (r *fileRecognition) logUnverifiedCompetitor(leader, other *recognitionCandidate, reason string, outsideHypothesisBudget bool) {
+	utils.LoggerWithTrace(other.ctx).Debug("recognition_candidate_unverified",
+		"reason_code", reason, "tmdb_id", other.key.id, "media_type", other.key.kind,
+		"candidate", other.key.String(), "competitor", leader.key.String(),
+		"verified", false, "outside_hypothesis_budget", outsideHypothesisBudget,
+		"used", r.slots, "search_year", other.searchYear, "year_class", r.yearClass(other.key.kind, other.searchYear),
+		"title_evidence", other.direct.source, "title_class", titleClasses[other.direct.class],
+		"vote_count", other.votes.knownValue(), "vote_count_state", cmp.Or(other.votes.state, "missing"),
+		"vote_source", cmp.Or(other.voteSource, "none"), "winner_tmdb_id", leader.key.id,
+		"winner_vote_count", leader.votes.knownValue())
 }
 
 func (r *fileRecognition) logVoteDecision(finalists []*recognitionCandidate, decision recognitionDecision, unverified []*recognitionCandidate, reason string) {
@@ -233,17 +186,20 @@ func (r *fileRecognition) logVoteDecision(finalists []*recognitionCandidate, dec
 	}
 	type outside struct {
 		Identity   string `json:"identity"`
+		Verified   bool   `json:"verified"`
+		Title      string `json:"title_evidence"`
+		TitleClass string `json:"title_class"`
+		Year       int    `json:"search_year"`
+		YearClass  int    `json:"year_class"`
 		Votes      *int   `json:"vote_count"`
 		VoteState  string `json:"vote_count_state"`
 		VoteSource string `json:"vote_source"`
 	}
 	outsideRows := make([]outside, 0, len(unverified))
 	for _, p := range unverified {
-		row := outside{Identity: p.key.String(), VoteState: cmp.Or(p.votes.state, "missing"), VoteSource: cmp.Or(p.voteSource, "none")}
-		if p.votes.state == "known" {
-			row.Votes = &p.votes.n
-		}
-		outsideRows = append(outsideRows, row)
+		outsideRows = append(outsideRows, outside{Identity: p.key.String(), Title: p.direct.source,
+			TitleClass: titleClasses[p.direct.class], Year: p.searchYear, YearClass: r.yearClass(p.key.kind, p.searchYear),
+			Votes: p.votes.knownValue(), VoteState: cmp.Or(p.votes.state, "missing"), VoteSource: cmp.Or(p.voteSource, "none")})
 	}
 	dominant, selected, outcome, review := "", "", "unresolved", "ambiguous_exact"
 	if decision.winner != nil {
@@ -252,13 +208,9 @@ func (r *fileRecognition) logVoteDecision(finalists []*recognitionCandidate, dec
 			dominant = selected
 		}
 	}
-	blocking := ""
-	if reason != "dominant_vote_count" && len(outsideRows) > 0 {
-		blocking = outsideRows[0].Identity
-	}
 	logger.Debug("recognition_statistical_tiebreaker", "criterion", "vote_count", "candidates", rows,
 		"unverified_candidates", outsideRows,
 		"minimum_votes", minDominantVoteCount, "minimum_ratio", minVoteCountRatio, "reason_code", reason,
-		"dominant_candidate", dominant, "candidate", selected, "unverified_competitor", blocking, "outcome", outcome,
+		"dominant_candidate", dominant, "candidate", selected, "outcome", outcome,
 		"needs_review", review != "", "review_reason", review)
 }

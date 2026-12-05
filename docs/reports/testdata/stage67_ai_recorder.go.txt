@@ -842,6 +842,45 @@ func TestStage675PrioritizationScenarios(t *testing.T) {
 			oracle: 207686,
 		},
 	}
+	if os.Getenv("MOVIELIST_STAGE675_REGRESSION_FIXTURES") == "1" {
+		// Search vote counts are from the owner log ending 2026-12-04
+		// 21:55:33 UTC. HTTP bodies and omitted rows remain synthetic.
+		for _, item := range []struct {
+			title, file string
+			year, oracle int
+			candidates [][4]int // typed movie ID, year, Search votes, Details runtime
+		}{
+			{"I See You", "I.See.You.2019.mkv", 2019, 524251, [][4]int{{583584, 2019, 17, 78}, {849284, 2019, 0, 9}, {881118, 2019, 1, 14}, {524251, 2019, 1761, 96}}},
+			{"Runner", "Runner.2026.mkv", 2026, 1377237, [][4]int{{1477049, 2026, 2, 96}, {1712475, 2026, 0, 9}, {1760216, 2026, 0, 45}, {1377237, 2026, 920, 98}}},
+			{"Spaceman", "Spaceman.2024.mkv", 2024, 636706, [][4]int{{1323140, 2024, 0, 0}, {636706, 2024, 1151, 108}}},
+			{"The Guest", "The.Guest.2014.mkv", 2014, 241848, [][4]int{{314305, 2014, 6, 82}, {241848, 2014, 2263, 101}}},
+			{"mother!", "mother!.2017.mkv", 2017, 381283, [][4]int{{438463, 2016, 105, 94}, {377250, 2016, 3, 91}, {381283, 2017, 7378, 121}}},
+		} {
+			s := scenario{name: "Latest votes " + item.title, file: item.file, oracle: item.oracle,
+				ai: `{"request_id":"recognition-0","action":"reject_all"}`, details: make(map[int]string)}
+			var rows []string
+			for _, candidate := range item.candidates {
+				id, year, votes, runtime := candidate[0], candidate[1], candidate[2], candidate[3]
+				title := item.title
+				if item.oracle == 381283 && id != item.oracle {
+					title = "Mother"
+				}
+				rows = append(rows, row(id, title, year, votes, true))
+				// A known Search count can be carried into the decision when
+				// the log did not record the corresponding Details count.
+				knownDetailsVotes := id != 381283 && id != 438463 && id != 377250 &&
+					id != 849284 && id != 881118 && id != 1712475 && id != 1760216
+				s.details[id] = det(id, title, year, runtime, votes, knownDetailsVotes)
+			}
+			s.rows = strings.Join(rows, ",")
+			scenarios = append(scenarios, s)
+		}
+		scenarios = append(scenarios, scenario{
+			name: "Latest votes Dom konca vremjon B1", file: "Dom.konca.vremjon.2013.mkv", oracle: 207686,
+			ai: `{"request_id":"recognition-0","action":"propose","search_title":"The House at the End of Time"}`,
+			details: map[int]string{207686: det(207686, "The House at the End of Time", 2013, 101, 0, false)},
+		})
+	}
 	type outcome struct {
 		Case, Oracle, Identity, Reason, B1 string
 		Review, Statistical, AI            bool
@@ -886,6 +925,9 @@ func TestStage675PrioritizationScenarios(t *testing.T) {
 						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[` + item.rows + `]}`))}, nil
 					case path == "/3/search/movie" && item.name == "Dom konca vremjon partial AI hypothesis" && strings.EqualFold(query, "The End of Time"):
 						domRow := `{"id":207686,"title":"The House at the End of Time","original_title":"The House at the End of Time","release_date":"2013-01-01","vote_count":900}`
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[` + domRow + `]}`))}, nil
+					case path == "/3/search/movie" && item.name == "Latest votes Dom konca vremjon B1" && query == "The House at the End of Time":
+						domRow := row(207686, query, 2013, 351, true)
 						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[` + domRow + `]}`))}, nil
 					default:
 						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[]}`))}, nil

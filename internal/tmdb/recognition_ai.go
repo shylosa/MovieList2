@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 
@@ -177,7 +178,7 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	base := cleanReleaseTitle(r.parsed.CleanTitle, filepath.Base(r.filename))
 	if normalizeForCompare(base) != "" && !r.parsed.UseParentTitle {
 		r.addQuery(titleQuery{base, "basename"})
-		r.addCleanedBaseQuery()
+		r.addCleanedBaseQuery(base, CleanRecoveryTitle(base))
 		if a, b := bilingualReleaseTitles(base, filepath.Base(r.filename)); a != "" {
 			r.addQuery(titleQuery{a, "basename"})
 			r.addQuery(titleQuery{b, "basename"})
@@ -191,7 +192,7 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 		logRecoverySkipped(ctx, "ai_hypothesis", "ai_select")
 		for _, candidate := range r.order {
 			if candidate.key.String() == selection {
-				return r.verifyProposals(ctx, []*recognitionCandidate{candidate}, attempted, selection, title, year, nil)
+				return r.verifyProposals(ctx, []*recognitionCandidate{candidate}, nil, attempted, selection, title, year, nil)
 			}
 		}
 		return nil, TMDBCandidate{}, "candidate_not_found", nil
@@ -227,20 +228,24 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 			for _, p := range r.order {
 				p.direct = r.prove(p, p.observed[:priorSearch[p]], false)
 			}
-			proposed, overflow := r.rankHypothesis(key, slices.Concat(unresolvedPage, page), title, attempted)
-			hadCandidates = hadCandidates || len(proposed) > 0 || overflow
+			combined := slices.Concat(unresolvedPage, page)
+			proposed, outside, overflow := r.rankHypothesis(key, combined, title, attempted)
+			hadCandidates = hadCandidates || len(proposed) > 0 || overflow || len(outside) > 0
 			var info *MovieInfo
 			var candidateHint TMDBCandidate
 			result := "tmdb_no_match"
 			switch {
-			case overflow:
+			case overflow || len(proposed) == 0 && len(outside) > 0:
 				result = "ambiguous_tmdb_hypothesis"
 				recoveryBlocked = result
 				// Keep competitors from the filtered page when the fallback
 				// ranks an overlapping or narrower page.
-				unresolvedPage = page
+				unresolvedPage = combined
 			case len(proposed) > 0:
-				info, candidateHint, result, err = r.verifyProposals(ctx, proposed, attempted, "", title, year, &metadataFailed)
+				if len(outside) > 0 {
+					unresolvedPage = combined
+				}
+				info, candidateHint, result, err = r.verifyProposals(ctx, proposed, outside, attempted, "", title, year, &metadataFailed)
 				if err != nil {
 					logRecoverySkipped(ctx, "ai_hypothesis", aiRecoveryFailure(ctx))
 					return info, candidateHint, result, err
@@ -292,7 +297,7 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	return r.recoverHypothesis(title, year, attempted, ordinaryKeys, priorSearch, hint, reason)
 }
 
-func (r *fileRecognition) verifyProposals(ctx context.Context, proposed []*recognitionCandidate, attempted map[recognitionID]bool, selection, title string, year int, metadataFailed *bool) (*MovieInfo, TMDBCandidate, string, error) {
+func (r *fileRecognition) verifyProposals(ctx context.Context, proposed, outside []*recognitionCandidate, attempted map[recognitionID]bool, selection, title string, year int, metadataFailed *bool) (*MovieInfo, TMDBCandidate, string, error) {
 	logger := utils.LoggerWithTrace(ctx)
 	allowed := make(map[recognitionID]bool)
 	lastRejection := ""
@@ -301,6 +306,8 @@ func (r *fileRecognition) verifyProposals(ctx context.Context, proposed []*recog
 		reused := p.verified()
 		if !reused {
 			attempted[p.key] = true
+			utils.LoggerWithTrace(p.ctx).Debug("ai_verification_details_started", "candidate", p.key.String(),
+				"details_order", len(attempted))
 			if err := r.verify(p, "alternative_titles,translations"); err != nil {
 				if errors.Is(err, ErrNotFound) {
 					lastRejection = "candidate_not_found"
@@ -384,7 +391,7 @@ func (r *fileRecognition) verifyProposals(ctx context.Context, proposed []*recog
 			p.proof = r.independentAIProof(p)
 		}
 	}
-	decision := r.choose()
+	decision := r.choose(outside...)
 	if p := decision.winner; decision.statistical && selection != "" && p.key.String() != selection {
 		logger.Debug("ai_verification_competitor", "candidate", selection, "competitor", p.key.String(),
 			"reason_code", "vote_count_disagrees_with_ai_select")
@@ -476,7 +483,7 @@ func (r *fileRecognition) searchHypothesis(key searchKey, yearSource string) ([]
 	return page, r.ctx.Err()
 }
 
-func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandidate, title string, attempted map[recognitionID]bool) ([]*recognitionCandidate, bool) {
+func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandidate, title string, attempted map[recognitionID]bool) (proposed, outside []*recognitionCandidate, overflow bool) {
 	type ranked struct {
 		candidate   *recognitionCandidate
 		file, title int
@@ -518,17 +525,47 @@ func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandi
 		}
 		compatible = append(compatible, ranked{p, fileClass, titleClass, yearRank})
 	}
-	compare := func(a, b ranked) int {
-		return cmp.Or(cmp.Compare(b.file, a.file), cmp.Compare(a.year, b.year), cmp.Compare(b.title, a.title),
-			compareVotesDesc(b.candidate.votes, a.candidate.votes))
+	compareEvidence := func(a, b ranked) int {
+		return cmp.Or(cmp.Compare(b.file, a.file), cmp.Compare(a.year, b.year), cmp.Compare(b.title, a.title))
 	}
-	slices.SortStableFunc(compatible, compare)
+	slices.SortStableFunc(compatible, func(a, b ranked) int {
+		if order := cmp.Or(compareEvidence(a, b), compareVotesDesc(a.candidate.votes, b.candidate.votes)); order != 0 {
+			return order
+		}
+		if key.kind == MediaTypeMovie {
+			return cmp.Compare(a.candidate.key.id, b.candidate.key.id)
+		}
+		return 0
+	})
+	if logger.Enabled(r.ctx, slog.LevelDebug) {
+		rows := make([]candidatePriority, 0, len(compatible))
+		for i, p := range compatible {
+			row := newCandidatePriority(p.candidate, i, p.file, p.year)
+			row.Hypothesis = titleClasses[p.title]
+			if i > 0 {
+				prev := compatible[i-1]
+				switch {
+				case prev.file != p.file:
+					row.Priority = "title_class_priority"
+				case prev.year != p.year:
+					row.Priority = "year_class_priority"
+				case prev.title != p.title:
+					row.Priority = "hypothesis_title_priority"
+				case compareVotesDesc(prev.candidate.votes, p.candidate.votes) != 0:
+					row.Priority = "vote_count_priority"
+				default:
+					row.Priority = "equal_evidence"
+				}
+			}
+			rows = append(rows, row)
+		}
+		logger.Debug("recognition_candidate_priority", "source", "ai_hypothesis",
+			"pool_size", len(compatible), "details_limit", recognitionCandidateLimit-len(attempted), "candidates", rows)
+	}
 	hasRelevantTitle := slices.ContainsFunc(compatible, func(p ranked) bool {
 		return p.title >= titleStrong || p.file >= titleStrong
 	})
-	var proposed []*recognitionCandidate
 	remaining := recognitionCandidateLimit - len(attempted)
-	overflow := false
 	for _, p := range compatible {
 		reason := ""
 		switch {
@@ -536,7 +573,19 @@ func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandi
 			reason = "insufficient_search_title_evidence"
 		case !p.candidate.verified() && remaining == 0:
 			reason = "hypothesis_candidate_limit"
-			if len(proposed) == 0 || compare(p, compatible[0]) == 0 {
+			if key.kind == MediaTypeMovie {
+				outside = append(outside, p.candidate)
+				first := compatible[0]
+				// An equally plausible candidate with unknown votes cannot be
+				// dismissed. Preserve the early exit when even the first
+				// candidate lacks both typed verification and known votes.
+				if !first.candidate.verified() && first.candidate.votes.state != "known" &&
+					p.candidate.votes.state != "known" && compareEvidence(p, first) == 0 {
+					overflow = true
+					reason = "equivalent_candidate_outside_details_budget"
+				}
+			} else if len(proposed) == 0 || compareEvidence(p, compatible[0]) == 0 &&
+				compareVotesDesc(p.candidate.votes, compatible[0].candidate.votes) == 0 {
 				overflow = true
 				reason = "equivalent_candidate_outside_details_budget"
 			}
@@ -558,8 +607,8 @@ func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandi
 	}
 	logger.Debug("ai_hypothesis_ranked", "media_type", key.kind, "query_year", key.year,
 		"unique_candidates", len(seen), "compatible_candidates", len(compatible), "verification_candidates", candidateIDs(proposed),
-		"details_budget_remaining", remaining, "equivalent_outside_budget", overflow)
-	return proposed, overflow
+		"details_budget_remaining", remaining, "equivalent_outside_budget", overflow, "outside_budget_candidates", candidateIDs(outside))
+	return proposed, outside, overflow
 }
 
 func (r *fileRecognition) independentAIProof(p *recognitionCandidate) titleEvidence {

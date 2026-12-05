@@ -2,6 +2,7 @@ package tmdb
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -46,6 +47,14 @@ func TestPrioritizationVoteMergeSemantics(t *testing.T) {
 	if q.votes.state != "known" || q.votes.n != 0 {
 		t.Fatalf("null overwrote known zero: %+v", q.votes)
 	}
+	for _, state := range []string{"", "null", "invalid"} {
+		q := &recognitionCandidate{}
+		q.mergeVote(voteCount{state: state}, "details", t.Context())
+		q.mergeVote(voteCount{n: 5, state: "known"}, "search", t.Context())
+		if q.votes.state != "known" || q.votes.n != 5 || q.voteSource != "search" {
+			t.Fatalf("observed Details %q prevented known Search votes: %+v", state, q.votes)
+		}
+	}
 }
 
 func TestPrioritizationVoteCompareAndDominance(t *testing.T) {
@@ -61,7 +70,9 @@ func TestPrioritizationVoteCompareAndDominance(t *testing.T) {
 	}
 	if !voteDominates(known(100), known(10)) || voteDominates(known(100), known(11)) ||
 		!voteDominates(known(1761), known(0)) || voteDominates(known(99), known(1)) ||
-		voteDominates(known(1000), voteCount{state: "null"}) {
+		voteDominates(known(1000), voteCount{state: "null"}) ||
+		!voteDominates(known(math.MaxInt), known(math.MaxInt/10)) ||
+		materialVoteConflict(math.MaxInt, math.MaxInt-1) {
 		t.Fatal("voteDominates boundaries are wrong")
 	}
 }

@@ -53,14 +53,14 @@ const (
 var titleClasses = [...]string{"none", "fuzzy", "partial", "near", "strong", "transliterated_exact", "exact", "imdb"}
 
 type recognitionCandidate struct {
-	key              recognitionID
-	ctx              context.Context
-	display          string
-	observed         []observedTitle
-	direct, proof    titleEvidence
-	searchYear, year int
-	eligible         bool
-	cyrillicPage     int
+	key               recognitionID
+	ctx               context.Context
+	display, original string
+	observed          []observedTitle
+	direct, proof     titleEvidence
+	searchYear, year  int
+	eligible          bool
+	cyrillicPage      int
 
 	movie                 *tmdbMovieDetails
 	tv                    *tmdbTVDetails
@@ -436,7 +436,7 @@ func (r *fileRecognition) readSearch(key searchKey) error {
 		id := recognitionID{key.kind, row.ID}
 		cand := r.candidates[id]
 		if cand == nil {
-			cand = &recognitionCandidate{key: id, ctx: searchCtx, display: coalesce(titles[0], titles[1])}
+			cand = &recognitionCandidate{key: id, ctx: searchCtx, display: coalesce(titles[0], titles[1]), original: titles[1]}
 			r.candidates[id] = cand
 			r.order = append(r.order, cand)
 		}
@@ -453,7 +453,7 @@ func (r *fileRecognition) readSearch(key searchKey) error {
 		}
 		cand.mergeVote(row.VoteCount, "search", searchCtx)
 		cand.direct = r.prove(cand, cand.observed, false)
-		logSearchCandidate(searchCtx, key, cand, year, row.VoteCount)
+		logSearchCandidate(searchCtx, key, cand, titles, year, row.VoteCount)
 		plausibleYear := key.kind == MediaTypeTV || r.targetYear == 0 || year == 0 || abs(year-r.targetYear) <= 2
 		if plausibleYear {
 			eligible++
@@ -477,30 +477,34 @@ func (key searchKey) index() searchKey {
 
 // logSearchCandidate records one typed Search row in the per-operation
 // candidate pool, including the vote_count state captured at first sight.
-func logSearchCandidate(ctx context.Context, key searchKey, cand *recognitionCandidate, year int, rowVote voteCount) {
+func logSearchCandidate(ctx context.Context, key searchKey, cand *recognitionCandidate, titles [2]string, year int, rowVote voteCount) {
 	logger := utils.LoggerWithTrace(ctx)
 	if !logger.Enabled(ctx, slog.LevelDebug) {
 		return
 	}
-	var votes *int
-	if cand.votes.state == "known" {
-		votes = &cand.votes.n
-	}
 	logger.Debug("recognition_search_candidate", "tmdb_id", cand.key.id, "media_type", key.kind,
 		"query", utils.DiagnosticText(key.query), "search_language", key.locale, "query_year", key.year,
-		"search_title", utils.DiagnosticText(cand.display), "candidate_year", year,
-		"vote_count", votes, "vote_count_state", cmp.Or(cand.votes.state, "missing"),
-		"vote_source", cmp.Or(cand.voteSource, "none"), "row_vote_count_state", cmp.Or(rowVote.state, "missing"))
+		"search_title", utils.DiagnosticText(titles[0]), "original_title", utils.DiagnosticText(titles[1]), "candidate_year", year,
+		"vote_count", cand.votes.knownValue(), "vote_count_state", cmp.Or(cand.votes.state, "missing"),
+		"vote_source", cmp.Or(cand.voteSource, "none"), "row_vote_count", rowVote.knownValue(),
+		"row_vote_count_state", cmp.Or(rowVote.state, "missing"))
 }
 
-// addCleanedBaseQuery registers the OCR-cleaned filename title as a basename
-// query. Typed Details for a discovered ID can then match the justified
-// filename form independently of the Search locale that found the row.
-func (r *fileRecognition) addCleanedBaseQuery() {
-	base := CleanRecoveryTitle(cleanReleaseTitle(r.parsed.CleanTitle, filepath.Base(r.filename)))
-	if normalizeForCompare(base) != "" {
-		r.addQuery(titleQuery{base, "basename"})
+func (r *fileRecognition) addCleanedBaseQuery(base, cleaned string) {
+	if normalizeForCompare(cleaned) == "" || normalizeForCompare(base) == normalizeForCompare(cleaned) {
+		return
 	}
+	if r.kind == MediaTypeTV {
+		r.addQuery(titleQuery{cleaned, "basename"})
+		return
+	}
+	source := "cleaned_basename"
+	if recoveryOCRYearTail.MatchString(cleanString(r.parsed.CleanTitle)) {
+		source = "ocr_cleaned_basename"
+	}
+	r.addQuery(titleQuery{cleaned, source})
+	utils.LoggerWithTrace(r.ctx).Debug("recognition_recovery_evidence", "source", source,
+		"query", utils.DiagnosticText(cleaned), "transformed", true)
 }
 
 func primarySearchLanguage(query string) string {

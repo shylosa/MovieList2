@@ -88,16 +88,19 @@ class AnalyzeLogsTest(unittest.TestCase):
         scope = {k: unit[k] for k in ("scan_id", "session_id", "log_schema_version", "recognition_id", "file_key")}
         events[-1:-1] = [
             {"msg": "recognition_search_candidate", **scope, "tmdb_id": 524251, "media_type": "movie",
-             "vote_count": 1761, "vote_count_state": "known", "vote_source": "search"},
+             "original_title": "Original Title", "vote_count": 1761, "vote_count_state": "known",
+             "vote_source": "search", "row_vote_count": 1761},
             {"msg": "recognition_search_candidate", **scope, "tmdb_id": 881118, "media_type": "movie",
-             "vote_count": None, "vote_count_state": "missing", "vote_source": "none"},
+             "vote_count": None, "vote_count_state": "null", "vote_source": "search"},
             {"msg": "recognition_candidate_priority", **scope, "pool_size": 2, "details_limit": 3,
              "candidates": [
                  {"identity": "movie:524251", "vote_count": 1761, "vote_count_state": "known",
-                  "details_slot": True, "priority_reason": "vote_count_priority"},
-                 {"identity": "movie:881118", "vote_count": None, "vote_count_state": "missing",
+                  "details_slot": True, "details_order": 1, "priority_reason": "first_in_order"},
+                 {"identity": "movie:881118", "vote_count": None, "vote_count_state": "null",
                   "details_slot": False, "priority_reason": "vote_count_priority"},
              ]},
+            {"msg": "ai_verification_details_started", **scope, "candidate": "movie:207686", "details_order": 1},
+            {"msg": "recognition_recovery_evidence", **scope, "source": "ocr_cleaned_basename", "transformed": True},
             {"msg": "recognition_candidate_unverified", **scope, "tmdb_id": 881118, "media_type": "movie",
              "reason_code": "unverified_competitor_dominated", "vote_count_state": "known",
              "vote_source": "search", "winner_tmdb_id": 524251, "winner_vote_count": 1761},
@@ -113,8 +116,10 @@ class AnalyzeLogsTest(unittest.TestCase):
         ]
         report = analyze(self.write(events), selected_file="source:one/Example.mkv")[0]
         diagnostics = report["scan"]["recognition_recovery"]
-        self.assertEqual(diagnostics["search_candidate_votes"], {"known": 1, "missing": 1})
-        self.assertEqual(diagnostics["candidate_priority"], {"vote_count_priority": 2, "details_slot": 1})
+        self.assertEqual(diagnostics["search_candidate_votes"], {"known": 1, "null": 1})
+        self.assertEqual(diagnostics["candidate_priority"],
+                         {"first_in_order": 1, "vote_count_priority": 1, "details_slot": 1, "ai_details_started": 1})
+        self.assertEqual(diagnostics["recovery_evidence"], {"ocr_cleaned_basename": 1})
         self.assertEqual(diagnostics["candidate_unverified"], {"unverified_competitor_dominated": 1})
         self.assertEqual(diagnostics["recognition_statistical_tiebreaker"], {"dominant_vote_count": 1})
         self.assertEqual(diagnostics["statistical_tiebreaker_unverified"], {"known": 1})
@@ -124,8 +129,10 @@ class AnalyzeLogsTest(unittest.TestCase):
         timeline = report["file"]["timeline"]
         priority = next(row for row in timeline if row["msg"] == "recognition_candidate_priority")
         self.assertEqual(priority["pool_size"], 2)
-        self.assertIn("vote_count_state", next(row for row in timeline
-                                               if row["msg"] == "recognition_search_candidate"))
+        search = next(row for row in timeline if row["msg"] == "recognition_search_candidate")
+        self.assertEqual((search["original_title"], search["row_vote_count"]), ("Original Title", 1761))
+        attempt = next(row for row in timeline if row["msg"] == "ai_verification_details_started")
+        self.assertEqual(attempt["details_order"], 1)
 
     def test_stabilization_decisions_and_normalization(self):
         events = schema2()

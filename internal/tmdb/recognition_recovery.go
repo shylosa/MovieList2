@@ -48,12 +48,9 @@ func logRecoveryForms(ctx context.Context, origin, base string, forms []string) 
 func (r *fileRecognition) recoverTitle(primary recognitionDecision) (decision recognitionDecision, err error) {
 	r.preRecoveryObserved = true
 	filename := filepath.Base(r.filename)
-	base := CleanRecoveryTitle(cleanReleaseTitle(r.parsed.CleanTitle, filename))
-	// The cleaned filename title is itself evidence: a typed Details original
-	// title that matches it proves the file independently of the Search locale.
-	if normalizeForCompare(base) != "" {
-		r.addQuery(titleQuery{base, "basename"})
-	}
+	raw := cleanReleaseTitle(r.parsed.CleanTitle, filename)
+	base := CleanRecoveryTitle(raw)
+	r.addCleanedBaseQuery(raw, base)
 	legacy, _, _ := transliterationVariantsForFile(r.parsed, r.filename)
 	widen := r.kind == MediaTypeMovie && (r.targetYear > 0 && reYear.MatchString(cleanString(filename)) ||
 		r.parsed.YearUncertain && recoveryOCRYearTail.MatchString(cleanString(r.parsed.CleanTitle)))
@@ -238,8 +235,8 @@ func (r *fileRecognition) recoverHypothesis(title string, year int, attempted ma
 				for _, p := range r.order {
 					p.direct = r.prove(p, p.observed[:priorSearch[p]], false)
 				}
-				proposed, overflow := r.rankHypothesis(key, page, form, attempted)
-				if overflow {
+				proposed, outside, overflow := r.rankHypothesis(key, page, form, attempted)
+				if overflow || len(proposed) == 0 && len(outside) > 0 {
 					stop = "ambiguous_tmdb_hypothesis"
 					return nil, TMDBCandidate{}, stop, nil
 				}
@@ -247,7 +244,7 @@ func (r *fileRecognition) recoverHypothesis(title string, year int, attempted ma
 					continue
 				}
 				metadataFailed := false
-				result, candidateHint, verification, verifyErr := r.verifyProposals(r.ctx, proposed, attempted, "", form, year, &metadataFailed)
+				result, candidateHint, verification, verifyErr := r.verifyProposals(r.ctx, proposed, outside, attempted, "", form, year, &metadataFailed)
 				if verifyErr != nil || verification == AutomaticCountryRejection || verification == "candidate_not_found" {
 					stop = verification
 					return result, candidateHint, verification, verifyErr

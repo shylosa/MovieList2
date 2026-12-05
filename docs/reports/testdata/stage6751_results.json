@@ -1,0 +1,5797 @@
+{
+  "baseline_revision": "d9e41e150a2d7fbb84570a74d8c3b08ea6b628af",
+  "reviewed_revision": "cf230bb0bf377dc4c3d26e7584e08d570bc5331d",
+  "review_regressions": {
+    "A": {
+      "TestReviewStage675AIProposalVoteOrder": "fail",
+      "TestReviewStage675SearchOrderIndependent/[42_41_43_44]": "fail",
+      "TestReviewStage675SearchOrderIndependent/[41_42_43_44]": "fail",
+      "TestReviewStage675SearchOrderIndependent": "fail",
+      "TestReviewStage675AIProposalUnverifiedCompetitor": "pass",
+      "TestReviewStage675OCRYearTypedOriginal": "pass"
+    },
+    "B": {
+      "TestReviewStage675AIProposalVoteOrder": "fail",
+      "TestReviewStage675SearchOrderIndependent/[42_41_43_44]": "pass",
+      "TestReviewStage675SearchOrderIndependent/[41_42_43_44]": "fail",
+      "TestReviewStage675SearchOrderIndependent": "fail",
+      "TestReviewStage675AIProposalUnverifiedCompetitor": "fail",
+      "TestReviewStage675InitialUnknownStates": "fail",
+      "TestReviewStage675OCRYearTypedOriginal": "fail"
+    },
+    "C": {
+      "TestReviewStage675AIProposalVoteOrder": "pass",
+      "TestReviewStage675SearchOrderIndependent/[42_41_43_44]": "pass",
+      "TestReviewStage675SearchOrderIndependent/[41_42_43_44]": "pass",
+      "TestReviewStage675SearchOrderIndependent": "pass",
+      "TestReviewStage675AIProposalUnverifiedCompetitor": "pass",
+      "TestReviewStage675InitialUnknownStates": "pass",
+      "TestReviewStage675OCRYearTypedOriginal": "pass"
+    }
+  },
+  "recorded_ai_contract": {
+    "A": {
+      "batches": {
+        "Inference": 1,
+        "Technical": 0,
+        "Received": 4,
+        "ValidSlots": 4,
+        "ProposeSlots": 2,
+        "EnteredVerification": 0
+      },
+      "formerly_rejected": {
+        "Inference": 1,
+        "Technical": 0,
+        "Received": 2,
+        "ValidSlots": 2,
+        "ProposeSlots": 2,
+        "EnteredVerification": 2
+      }
+    },
+    "B": {
+      "batches": {
+        "Inference": 1,
+        "Technical": 0,
+        "Received": 4,
+        "ValidSlots": 4,
+        "ProposeSlots": 2,
+        "EnteredVerification": 0
+      },
+      "formerly_rejected": {
+        "Inference": 1,
+        "Technical": 0,
+        "Received": 2,
+        "ValidSlots": 2,
+        "ProposeSlots": 2,
+        "EnteredVerification": 2
+      }
+    },
+    "C": {
+      "batches": {
+        "Inference": 1,
+        "Technical": 0,
+        "Received": 4,
+        "ValidSlots": 4,
+        "ProposeSlots": 2,
+        "EnteredVerification": 0
+      },
+      "formerly_rejected": {
+        "Inference": 1,
+        "Technical": 0,
+        "Received": 2,
+        "ValidSlots": 2,
+        "ProposeSlots": 2,
+        "EnteredVerification": 2
+      }
+    }
+  },
+  "composite": {
+    "cases": 74,
+    "paired": 8,
+    "sources": {
+      "archive": 218,
+      "manual-live": 0,
+      "tmdb-language-impact": 135,
+      "minimal-metadata-retrieval": 18
+    },
+    "A": {
+      "unresolved": 5,
+      "ai_queue": 5,
+      "poster_cdn": 3,
+      "search": 26,
+      "physical": 29,
+      "logical": 29,
+      "retries": 0,
+      "combined": 3,
+      "body_bytes_known": 50685,
+      "responses_with_unknown_size": 3,
+      "correct_auto": 3,
+      "details": 3,
+      "appended_credits": 3,
+      "correct_b1": 0,
+      "wrong_b1": 0,
+      "manual_actions": 5,
+      "statistical_selections": 0,
+      "ai_inference": 0
+    },
+    "B": {
+      "unresolved": 5,
+      "ai_queue": 5,
+      "poster_cdn": 3,
+      "search": 26,
+      "physical": 29,
+      "logical": 29,
+      "retries": 0,
+      "combined": 3,
+      "body_bytes_known": 50685,
+      "responses_with_unknown_size": 3,
+      "correct_auto": 3,
+      "details": 3,
+      "appended_credits": 3,
+      "correct_b1": 0,
+      "wrong_b1": 0,
+      "manual_actions": 5,
+      "statistical_selections": 0,
+      "ai_inference": 0
+    },
+    "C": {
+      "unresolved": 5,
+      "ai_queue": 5,
+      "poster_cdn": 3,
+      "search": 26,
+      "physical": 29,
+      "logical": 29,
+      "retries": 0,
+      "combined": 3,
+      "body_bytes_known": 50685,
+      "responses_with_unknown_size": 3,
+      "correct_auto": 3,
+      "details": 3,
+      "appended_credits": 3,
+      "correct_b1": 0,
+      "wrong_b1": 0,
+      "manual_actions": 5,
+      "statistical_selections": 0,
+      "ai_inference": 0
+    },
+    "changes": [],
+    "unpaired": [
+      {
+        "file": "Banshi.Inisherina.2022.WEB-DLRip.avi",
+        "oracle": "movie:674324",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%91%D0%B0%D0%BD%D1%88%D0%B8+%D0%98%D0%BD%D0%B8%D1%88%D0%B5%D1%80%D0%B8%D0%BD%D0%B0"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%91%D0%B0%D0%BD%D1%88%D0%B8+%D0%98%D0%BD%D0%B8%D1%88%D0%B5%D1%80%D0%B8%D0%BD%D0%B0"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%91%D0%B0%D0%BD%D1%88%D0%B8+%D0%98%D0%BD%D0%B8%D1%88%D0%B5%D1%80%D0%B8%D0%BD%D0%B0"
+        ]
+      },
+      {
+        "file": "Ebigejl.2024.WEB-DLRip.AVC.mkv",
+        "oracle": "movie:1111873",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%AD%D0%B1%D0%B8%D0%B3%D0%B5%D0%B9%D0%BB"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%AD%D0%B1%D0%B8%D0%B3%D0%B5%D0%B9%D0%BB"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%AD%D0%B1%D0%B8%D0%B3%D0%B5%D0%B9%D0%BB"
+        ]
+      },
+      {
+        "file": "Genialnyj.plan.2026.AMZN.WEB-DLRip.AVC.mkv",
+        "oracle": "movie:1561726",
+        "missing_A": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "missing_B": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "missing_C": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ]
+      },
+      {
+        "file": "Iz.Tmy.2O16.D.BDRip.H.264.NNM-CLUB.mkv",
+        "oracle": "movie:312831",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%98%D0%B7+%D0%A2%D1%8C%D0%BC%D1%8B"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%98%D0%B7+%D0%A2%D1%8C%D0%BC%D1%8B"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%98%D0%B7+%D0%A2%D1%8C%D0%BC%D1%8B"
+        ]
+      },
+      {
+        "file": "Kanikuly.mechty.2014.RUS.BDRip.XviD.AC3.-HQCLUB.avi",
+        "oracle": "movie:276843",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9A%D0%B0%D0%BD%D0%B8%D0%BA%D1%83%D0%BB%D1%8B+%D0%BC%D0%B5%D1%87%D1%82%D1%8B"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9A%D0%B0%D0%BD%D0%B8%D0%BA%D1%83%D0%BB%D1%8B+%D0%BC%D0%B5%D1%87%D1%82%D1%8B"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%9A%D0%B0%D0%BD%D0%B8%D0%BA%D1%83%D0%BB%D1%8B+%D0%BC%D0%B5%D1%87%D1%82%D1%8B"
+        ]
+      },
+      {
+        "file": "Konec tura 2O15 HDRip 1400.avi",
+        "oracle": "movie:249688",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9A%D0%BE%D0%BD%D0%B5%D1%86+%D1%82%D1%83%D1%80%D0%B0"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9A%D0%BE%D0%BD%D0%B5%D1%86+%D1%82%D1%83%D1%80%D0%B0"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%9A%D0%BE%D0%BD%D0%B5%D1%86+%D1%82%D1%83%D1%80%D0%B0"
+        ]
+      },
+      {
+        "file": "Konklav.2024.AMZN.WEB-DLRip.AVC.mkv",
+        "oracle": "movie:974576",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9A%D0%BE%D0%BD%D0%BA%D0%BB%D0%B0%D0%B2"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9A%D0%BE%D0%BD%D0%BA%D0%BB%D0%B0%D0%B2"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%9A%D0%BE%D0%BD%D0%BA%D0%BB%D0%B0%D0%B2"
+        ]
+      },
+      {
+        "file": "Odnim.menshe.2013.D.HDRip.avi",
+        "oracle": "movie:102362",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D0%B4%D0%BD%D0%B8%D0%BC+%D0%BC%D0%B5%D0%BD%D1%88%D0%B5"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D0%B4%D0%BD%D0%B8%D0%BC+%D0%BC%D0%B5%D0%BD%D1%88%D0%B5"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D0%B4%D0%BD%D0%B8%D0%BC+%D0%BC%D0%B5%D0%BD%D1%88%D0%B5"
+        ]
+      },
+      {
+        "file": "Plennicy_2013_BDRip_Dub_by_Dalemake.avi",
+        "oracle": "movie:146233",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9F%D0%BB%D0%B5%D0%BD%D0%BD%D0%B8%D1%86%D1%8B"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9F%D0%BB%D0%B5%D0%BD%D0%BD%D0%B8%D1%86%D1%8B"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%9F%D0%BB%D0%B5%D0%BD%D0%BD%D0%B8%D1%86%D1%8B"
+        ]
+      },
+      {
+        "file": "Podarok.2015.D.HDRip.2.05GB.avi",
+        "oracle": "movie:328425",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9F%D0%BE%D0%B4%D0%B0%D1%80%D0%BE%D0%BA"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9F%D0%BE%D0%B4%D0%B0%D1%80%D0%BE%D0%BA"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%9F%D0%BE%D0%B4%D0%B0%D1%80%D0%BE%D0%BA"
+        ]
+      },
+      {
+        "file": "Sekretnyi.Agent.2017.DUAL.BDRip.NNM-CLUB.mkv",
+        "oracle": "movie:291276",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%A1%D0%B5%D0%BA%D1%80%D0%B5%D1%82%D0%BD%D1%8B%D0%B9+%D0%90%D0%B3%D0%B5%D0%BD%D1%82"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%A1%D0%B5%D0%BA%D1%80%D0%B5%D1%82%D0%BD%D1%8B%D0%B9+%D0%90%D0%B3%D0%B5%D0%BD%D1%82"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%A1%D0%B5%D0%BA%D1%80%D0%B5%D1%82%D0%BD%D1%8B%D0%B9+%D0%90%D0%B3%D0%B5%D0%BD%D1%82"
+        ]
+      },
+      {
+        "file": "Stuk.v.hizhine.2023.AMZN.WEB-DLRip.AVC.mkv",
+        "oracle": "movie:631842",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%A1%D1%82%D1%83%D0%BA+%D0%B2+%D1%85%D0%B8%D0%B6%D0%B8%D0%BD%D0%B5"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%A1%D1%82%D1%83%D0%BA+%D0%B2+%D1%85%D0%B8%D0%B6%D0%B8%D0%BD%D0%B5"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%A1%D1%82%D1%83%D0%BA+%D0%B2+%D1%85%D0%B8%D0%B6%D0%B8%D0%BD%D0%B5"
+        ]
+      },
+      {
+        "file": "Tri.Iksa.2.Novy'y.Uroven'.2005.DUAL.BDRip.XviD.AC3.-HQCLUB.avi",
+        "oracle": "movie:11679",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%A2%D1%80%D0%B8+%D0%98%D0%BA%D1%81%D0%B0+2+%D0%9D%D0%BE%D0%B2%D1%8B%D1%8C%D1%8B+%D0%A3%D1%80%D0%BE%D0%B2%D0%B5%D0%BD%D1%8C"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%A2%D1%80%D0%B8+%D0%98%D0%BA%D1%81%D0%B0+2+%D0%9D%D0%BE%D0%B2%D1%8B%D1%8C%D1%8B+%D0%A3%D1%80%D0%BE%D0%B2%D0%B5%D0%BD%D1%8C"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%A2%D1%80%D0%B8+%D0%98%D0%BA%D1%81%D0%B0+2+%D0%9D%D0%BE%D0%B2%D1%8B%D1%8C%D1%8B+%D0%A3%D1%80%D0%BE%D0%B2%D0%B5%D0%BD%D1%8C"
+        ]
+      },
+      {
+        "file": "Ubiystvennyiy.podkast.2022.WEB-DLRip.ELEKTRI4KA.UNIONGANG.avi",
+        "oracle": "movie:842948",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%A3%D0%B1%D0%B8%D0%B9%D1%81%D1%82%D0%B2%D0%B5%D0%BD%D0%BD%D1%8B%D0%B9+%D0%BF%D0%BE%D0%B4%D0%BA%D0%B0%D1%81%D1%82"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%A3%D0%B1%D0%B8%D0%B9%D1%81%D1%82%D0%B2%D0%B5%D0%BD%D0%BD%D1%8B%D0%B9+%D0%BF%D0%BE%D0%B4%D0%BA%D0%B0%D1%81%D1%82"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%A3%D0%B1%D0%B8%D0%B9%D1%81%D1%82%D0%B2%D0%B5%D0%BD%D0%BD%D1%8B%D0%B9+%D0%BF%D0%BE%D0%B4%D0%BA%D0%B0%D1%81%D1%82"
+        ]
+      },
+      {
+        "file": "Uspet.Do.Polunochi.1988.DUAL.BDRip.XviD.AC3.-HRIME.avi",
+        "oracle": "movie:9013",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%A3%D1%81%D0%BF%D0%B5%D1%82+%D0%94%D0%BE+%D0%9F%D0%BE%D0%BB%D1%83%D0%BD%D0%BE%D1%87%D0%B8"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%A3%D1%81%D0%BF%D0%B5%D1%82+%D0%94%D0%BE+%D0%9F%D0%BE%D0%BB%D1%83%D0%BD%D0%BE%D1%87%D0%B8"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%A3%D1%81%D0%BF%D0%B5%D1%82+%D0%94%D0%BE+%D0%9F%D0%BE%D0%BB%D1%83%D0%BD%D0%BE%D1%87%D0%B8"
+        ]
+      },
+      {
+        "file": "Vorovka_knig_(2013).HDRip-AVC.DUB.ENG_[All.Films][RG].mkv",
+        "oracle": "movie:203833",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D0%BE%D1%80%D0%BE%D0%B2%D0%BA%D0%B0+%D0%BA%D0%BD%D0%B8%D0%B3"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D0%BE%D1%80%D0%BE%D0%B2%D0%BA%D0%B0+%D0%BA%D0%BD%D0%B8%D0%B3"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D0%BE%D1%80%D0%BE%D0%B2%D0%BA%D0%B0+%D0%BA%D0%BD%D0%B8%D0%B3"
+        ]
+      },
+      {
+        "file": "Vrag.2013.DUAL.BDRip.x264.-HELLYWOOD.mkv",
+        "oracle": "movie:181886",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D1%80%D0%B0%D0%B3"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D1%80%D0%B0%D0%B3"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D1%80%D0%B0%D0%B3"
+        ]
+      },
+      {
+        "file": "Vremya.Ubivat.1996.TRIPLE.BDRip-AVC.AC3.-HRIME.mkv",
+        "oracle": "movie:1645",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D1%80%D0%B5%D0%BC%D1%8F+%D0%A3%D0%B1%D0%B8%D0%B2%D0%B0%D1%82"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D1%80%D0%B5%D0%BC%D1%8F+%D0%A3%D0%B1%D0%B8%D0%B2%D0%B0%D1%82"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D1%80%D0%B5%D0%BC%D1%8F+%D0%A3%D0%B1%D0%B8%D0%B2%D0%B0%D1%82"
+        ]
+      },
+      {
+        "file": "Zabiraja.Chjensa.2009.P.DVDRip.avi",
+        "oracle": "movie:25405",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%97%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D0%A7%D0%B5%D0%BD%D1%81%D0%B0"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%97%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D0%A7%D0%B5%D0%BD%D1%81%D0%B0"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%97%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D0%A7%D0%B5%D0%BD%D1%81%D0%B0"
+        ]
+      },
+      {
+        "file": "Annihilation 2018 WEBRip 1080p-LQ.mkv",
+        "oracle": "movie:300668",
+        "missing_A": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "40 свиданий, 40 ночей_2026_WEB-DLRip.avi",
+        "oracle": "movie:1431804",
+        "missing_A": [
+          "/3/movie/1431804?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/1431804?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/1431804?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Chernaya babochka 2017 HDRip.avi",
+        "oracle": "movie:76812",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%A7%D0%B5%D1%80%D0%BD%D0%B0%D1%8F+%D0%B1%D0%B0%D0%B1%D0%BE%D1%87%D0%BA%D0%B0"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%A7%D0%B5%D1%80%D0%BD%D0%B0%D1%8F+%D0%B1%D0%B0%D0%B1%D0%BE%D1%87%D0%BA%D0%B0"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%A7%D0%B5%D1%80%D0%BD%D0%B0%D1%8F+%D0%B1%D0%B0%D0%B1%D0%BE%D1%87%D0%BA%D0%B0"
+        ]
+      },
+      {
+        "file": "Oculus 2013 BDRip.avi",
+        "oracle": "movie:157547",
+        "missing_A": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ]
+      },
+      {
+        "file": "Охрана звёзд.2026.DUB.WEB-DLRip.x264.seleZen.mkv",
+        "oracle": "movie:1551025",
+        "missing_A": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ]
+      },
+      {
+        "file": "Oculus (2013).mkv",
+        "oracle": "movie:157547",
+        "missing_A": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=en-US&query=Oculus"
+        ]
+      },
+      {
+        "file": "Taking Chance (2009).mkv",
+        "oracle": "movie:25405",
+        "missing_A": [
+          "/3/movie/25405?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/25405?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/25405?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Забирая Чэнса.mkv",
+        "oracle": "movie:25405",
+        "missing_A": [
+          "/3/movie/25405/credits?language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/25405/credits?language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/25405/credits?language=uk-UA"
+        ]
+      },
+      {
+        "file": "Zabiraja Chjensa (2009).mkv",
+        "oracle": "movie:25405",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%97%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D0%A7%D0%B5%D0%BD%D1%81%D0%B0"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%97%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D0%A7%D0%B5%D0%BD%D1%81%D0%B0"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%97%D0%B0%D0%B1%D0%B8%D1%80%D0%B0%D1%8F+%D0%A7%D0%B5%D0%BD%D1%81%D0%B0"
+        ]
+      },
+      {
+        "file": "The Banshees of Inisherin (2022).mkv",
+        "oracle": "movie:674324",
+        "missing_A": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Banshi Inisherina (2022).mkv",
+        "oracle": "movie:674324",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%91%D0%B0%D0%BD%D1%88%D0%B8+%D0%98%D0%BD%D0%B8%D1%88%D0%B5%D1%80%D0%B8%D0%BD%D0%B0"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%91%D0%B0%D0%BD%D1%88%D0%B8+%D0%98%D0%BD%D0%B8%D1%88%D0%B5%D1%80%D0%B8%D0%BD%D0%B0"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%91%D0%B0%D0%BD%D1%88%D0%B8+%D0%98%D0%BD%D0%B8%D1%88%D0%B5%D1%80%D0%B8%D0%BD%D0%B0"
+        ]
+      },
+      {
+        "file": "Банші Інішеріна.mkv",
+        "oracle": "movie:674324",
+        "missing_A": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/674324?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Masterplan (2026).mkv",
+        "oracle": "movie:1561726",
+        "missing_A": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "missing_B": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "missing_C": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ]
+      },
+      {
+        "file": "Genialnyj plan (2026).mkv",
+        "oracle": "movie:1561726",
+        "missing_A": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "missing_B": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "missing_C": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ]
+      },
+      {
+        "file": "Гениальный план.mkv",
+        "oracle": "movie:1561726",
+        "missing_A": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "missing_B": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ],
+        "missing_C": [
+          "/3/movie/1561726?language=ru-RU",
+          "/3/movie/1561726?language=en-US"
+        ]
+      },
+      {
+        "file": "Охрана звёзд (2026).mkv",
+        "oracle": "movie:1551025",
+        "missing_A": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/1551025/credits?language=uk-UA"
+        ]
+      },
+      {
+        "file": "Охрана звезд (2026).mkv",
+        "oracle": "movie:1551025",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D0%B5%D0%B7%D0%B4"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D0%B5%D0%B7%D0%B4"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D0%B5%D0%B7%D0%B4"
+        ]
+      },
+      {
+        "file": "Okhrana zvyozd.mkv",
+        "oracle": "movie:1551025",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D1%91%D0%B7%D0%B4"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D1%91%D0%B7%D0%B4"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%9E%D1%85%D1%80%D0%B0%D0%BD%D0%B0+%D0%B7%D0%B2%D1%91%D0%B7%D0%B4"
+        ]
+      },
+      {
+        "file": "Sekretnyi Agent (2017).mkv",
+        "oracle": "movie:291276",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%A1%D0%B5%D0%BA%D1%80%D0%B5%D1%82%D0%BD%D1%8B%D0%B9+%D0%90%D0%B3%D0%B5%D0%BD%D1%82"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%A1%D0%B5%D0%BA%D1%80%D0%B5%D1%82%D0%BD%D1%8B%D0%B9+%D0%90%D0%B3%D0%B5%D0%BD%D1%82"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%A1%D0%B5%D0%BA%D1%80%D0%B5%D1%82%D0%BD%D1%8B%D0%B9+%D0%90%D0%B3%D0%B5%D0%BD%D1%82"
+        ]
+      },
+      {
+        "file": "Unlocked (2017).mkv",
+        "oracle": "movie:291276",
+        "missing_A": [
+          "/3/movie/291276?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/291276?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/291276?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Futurama S01.mkv",
+        "oracle": "tv:615",
+        "missing_A": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Futurama S8.mkv",
+        "oracle": "tv:615",
+        "missing_A": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Футурама S01.mkv",
+        "oracle": "tv:615",
+        "missing_A": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/tv/615?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Rick and Morty The Anime S01 (2024).mkv",
+        "oracle": "tv:202282",
+        "missing_A": [
+          "/3/search/tv?language=en-US&query=Rick+and+Morty+The+Anime"
+        ],
+        "missing_B": [
+          "/3/search/tv?language=en-US&query=Rick+and+Morty+The+Anime"
+        ],
+        "missing_C": [
+          "/3/search/tv?language=en-US&query=Rick+and+Morty+The+Anime"
+        ]
+      },
+      {
+        "file": "Рік і Морті S01.mkv",
+        "oracle": "tv:60625",
+        "missing_A": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Рик и Морти S01.mkv",
+        "oracle": "tv:60625",
+        "missing_A": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/tv/202282?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Annihilation (2018).mkv",
+        "oracle": "movie:300668",
+        "missing_A": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Анігіляція.mkv",
+        "oracle": "movie:300668",
+        "missing_A": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Аннигиляция.mkv",
+        "oracle": "movie:300668",
+        "missing_A": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/300668?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "King Kong (1933).mkv",
+        "oracle": "movie:244",
+        "missing_A": [
+          "/3/movie/244?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/244?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/244?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "King Kong (2005).mkv",
+        "oracle": "movie:254",
+        "missing_A": [
+          "/3/movie/254?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/254?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/254?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "The Office S01 (2005).mkv",
+        "oracle": "tv:2316",
+        "missing_A": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "The Office S01 (2001).mkv",
+        "oracle": "tv:2996",
+        "missing_A": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/tv/2316?append_to_response=alternative_titles%2Ctranslations&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Breaking Bad S01 (2008).mkv",
+        "oracle": "tv:1396",
+        "missing_A": [
+          "/3/search/tv?language=en-US&query=Breaking+Bad"
+        ],
+        "missing_B": [
+          "/3/search/tv?language=en-US&query=Breaking+Bad"
+        ],
+        "missing_C": [
+          "/3/search/tv?language=en-US&query=Breaking+Bad"
+        ]
+      },
+      {
+        "file": "Better Call Saul S01.mkv",
+        "oracle": "tv:60059",
+        "missing_A": [
+          "/3/tv/60059?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/tv/60059?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/tv/60059?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Пуститися берега S01.mkv",
+        "oracle": "tv:1396",
+        "missing_A": [
+          "/3/tv/1396?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/tv/1396?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/tv/1396?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Гра престолів S01 (2011).mkv",
+        "oracle": "tv:1399",
+        "missing_A": [
+          "/3/search/tv?language=uk-UA&query=%D0%93%D1%80%D0%B0+%D0%BF%D1%80%D0%B5%D1%81%D1%82%D0%BE%D0%BB%D1%96%D0%B2"
+        ],
+        "missing_B": [
+          "/3/search/tv?language=uk-UA&query=%D0%93%D1%80%D0%B0+%D0%BF%D1%80%D0%B5%D1%81%D1%82%D0%BE%D0%BB%D1%96%D0%B2"
+        ],
+        "missing_C": [
+          "/3/search/tv?language=uk-UA&query=%D0%93%D1%80%D0%B0+%D0%BF%D1%80%D0%B5%D1%81%D1%82%D0%BE%D0%BB%D1%96%D0%B2"
+        ]
+      },
+      {
+        "file": "Гаррі Поттер і філософський камінь (2001).mkv",
+        "oracle": "movie:671",
+        "missing_A": [
+          "/3/movie/671?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/671?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/671?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Властелин колец Братство кольца (2001).mkv",
+        "oracle": "movie:120",
+        "missing_A": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D0%BB%D0%B0%D1%81%D1%82%D0%B5%D0%BB%D0%B8%D0%BD+%D0%BA%D0%BE%D0%BB%D0%B5%D1%86+%D0%91%D1%80%D0%B0%D1%82%D1%81%D1%82%D0%B2%D0%BE+%D0%BA%D0%BE%D0%BB%D1%8C%D1%86%D0%B0&year=2001"
+        ],
+        "missing_B": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D0%BB%D0%B0%D1%81%D1%82%D0%B5%D0%BB%D0%B8%D0%BD+%D0%BA%D0%BE%D0%BB%D0%B5%D1%86+%D0%91%D1%80%D0%B0%D1%82%D1%81%D1%82%D0%B2%D0%BE+%D0%BA%D0%BE%D0%BB%D1%8C%D1%86%D0%B0&year=2001"
+        ],
+        "missing_C": [
+          "/3/search/movie?language=uk-UA&query=%D0%92%D0%BB%D0%B0%D1%81%D1%82%D0%B5%D0%BB%D0%B8%D0%BD+%D0%BA%D0%BE%D0%BB%D0%B5%D1%86+%D0%91%D1%80%D0%B0%D1%82%D1%81%D1%82%D0%B2%D0%BE+%D0%BA%D0%BE%D0%BB%D1%8C%D1%86%D0%B0&year=2001"
+        ]
+      },
+      {
+        "file": "La casa de papel S01 (2017).mkv",
+        "oracle": "tv:71446",
+        "missing_A": [
+          "/3/search/tv?language=en-US&query=La+casa+de+papel"
+        ],
+        "missing_B": [
+          "/3/search/tv?language=en-US&query=La+casa+de+papel"
+        ],
+        "missing_C": [
+          "/3/search/tv?language=en-US&query=La+casa+de+papel"
+        ]
+      },
+      {
+        "file": "El laberinto del fauno (2006).mkv",
+        "oracle": "movie:1417",
+        "missing_A": [
+          "/3/movie/1417?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/1417?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/1417?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Le Fabuleux Destin d'Amélie Poulain.mkv",
+        "oracle": "movie:194",
+        "missing_A": [
+          "/3/movie/194?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/194?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/194?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Intouchables (2011).mkv",
+        "oracle": "movie:77338",
+        "missing_A": [
+          "/3/movie/77338?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/77338?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/77338?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Cidade de Deus (2002).mkv",
+        "oracle": "movie:598",
+        "missing_A": [
+          "/3/movie/598?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/598?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/598?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "Das Leben der Anderen.mkv",
+        "oracle": "movie:582",
+        "missing_A": [
+          "/3/movie/582?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/582?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/582?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "千と千尋の神隠し (2001).mkv",
+        "oracle": "movie:129",
+        "missing_A": [
+          "/3/movie/129?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/129?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/129?append_to_response=credits&language=uk-UA"
+        ]
+      },
+      {
+        "file": "기생충 (2019).mkv",
+        "oracle": "movie:496243",
+        "missing_A": [
+          "/3/movie/496243?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_B": [
+          "/3/movie/496243?append_to_response=credits&language=uk-UA"
+        ],
+        "missing_C": [
+          "/3/movie/496243?append_to_response=credits&language=uk-UA"
+        ]
+      }
+    ]
+  },
+  "synthetic": {
+    "cases": 20,
+    "paired": 20,
+    "sources": {
+      "synthetic": 342
+    },
+    "A": {
+      "correct_auto": 13,
+      "ai_queue": 4,
+      "poster_cdn": 0,
+      "search": 29,
+      "physical": 87,
+      "logical": 87,
+      "retries": 0,
+      "combined": 34,
+      "body_bytes_known": 25169,
+      "responses_with_unknown_size": 0,
+      "details": 52,
+      "appended_credits": 10,
+      "unresolved": 5,
+      "correct_review": 2,
+      "appended_alternative_titles": 24,
+      "appended_translations": 24,
+      "credits": 6,
+      "correct_b1": 0,
+      "wrong_b1": 0,
+      "manual_actions": 6,
+      "statistical_selections": 1,
+      "ai_inference": 0
+    },
+    "B": {
+      "correct_auto": 14,
+      "ai_queue": 3,
+      "poster_cdn": 0,
+      "search": 28,
+      "physical": 88,
+      "logical": 88,
+      "retries": 0,
+      "combined": 33,
+      "body_bytes_known": 24291,
+      "responses_with_unknown_size": 0,
+      "details": 53,
+      "appended_credits": 10,
+      "unresolved": 4,
+      "correct_review": 2,
+      "appended_alternative_titles": 23,
+      "appended_translations": 23,
+      "credits": 7,
+      "correct_b1": 0,
+      "wrong_b1": 0,
+      "manual_actions": 5,
+      "statistical_selections": 2,
+      "ai_inference": 0
+    },
+    "C": {
+      "correct_auto": 14,
+      "ai_queue": 3,
+      "poster_cdn": 0,
+      "search": 28,
+      "physical": 88,
+      "logical": 88,
+      "retries": 0,
+      "combined": 33,
+      "body_bytes_known": 24291,
+      "responses_with_unknown_size": 0,
+      "details": 53,
+      "appended_credits": 10,
+      "unresolved": 4,
+      "correct_review": 2,
+      "appended_alternative_titles": 23,
+      "appended_translations": 23,
+      "credits": 7,
+      "correct_b1": 0,
+      "wrong_b1": 0,
+      "manual_actions": 5,
+      "statistical_selections": 2,
+      "ai_inference": 0
+    },
+    "changes": [
+      {
+        "file": "Spaceman.2024.BDRip.mkv",
+        "oracle": "movie:636706",
+        "A": {
+          "Type": "",
+          "ID": 0,
+          "Review": true,
+          "Reason": "unresolved",
+          "AI": true
+        },
+        "B": {
+          "Type": "movie",
+          "ID": 636706,
+          "Review": false,
+          "Reason": "",
+          "AI": false
+        },
+        "C": {
+          "Type": "movie",
+          "ID": 636706,
+          "Review": false,
+          "Reason": "",
+          "AI": false
+        }
+      }
+    ]
+  },
+  "controlled_ai_and_manual": {
+    "A": [
+      {
+        "Case": "verified_file_alias",
+        "Oracle": "movie:41",
+        "Identity": "movie:41",
+        "Review": false,
+        "B1": 0,
+        "AI": 1,
+        "Search": 7,
+        "Details": 1,
+        "PromptBytes": 1276,
+        "OutputBytes": 108,
+        "TMDB": 8,
+        "Rejected": 0,
+        "ElapsedMS": 232,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "taking_chance_no_file_alias",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Review": true,
+        "B1": 25405,
+        "AI": 1,
+        "Search": 9,
+        "Details": 1,
+        "PromptBytes": 1348,
+        "OutputBytes": 115,
+        "TMDB": 20,
+        "Rejected": 0,
+        "ElapsedMS": 773,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "taking_chance_shared_script",
+        "Oracle": "movie:25405",
+        "Identity": "movie:25405",
+        "Review": false,
+        "B1": 0,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1348,
+        "OutputBytes": 115,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 221,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "banshees_b1",
+        "Oracle": "movie:674324",
+        "Identity": "",
+        "Review": true,
+        "B1": 674324,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1308,
+        "OutputBytes": 127,
+        "TMDB": 17,
+        "Rejected": 0,
+        "ElapsedMS": 621,
+        "ManualRank": 1,
+        "ManualSearch": 8,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "unrelated_existing_work",
+        "Oracle": "",
+        "Identity": "",
+        "Review": true,
+        "B1": 42,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1294,
+        "OutputBytes": 119,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 222,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "abstain",
+        "Oracle": "",
+        "Identity": "",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 6,
+        "Details": 0,
+        "PromptBytes": 1278,
+        "OutputBytes": 51,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 75,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_page_two",
+        "Oracle": "movie:43",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 221,
+        "ManualRank": 1,
+        "ManualSearch": 9,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_susie",
+        "Oracle": "movie:842948",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 4,
+        "Rejected": 0,
+        "ElapsedMS": 20,
+        "ManualRank": 1,
+        "ManualSearch": 4,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_i_see_you",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1716,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 77,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_spaceman",
+        "Oracle": "movie:636706",
+        "Identity": "movie:636706",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1710,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 71,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_the_guest",
+        "Oracle": "movie:241848",
+        "Identity": "movie:241848",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1716,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 74,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_mother",
+        "Oracle": "movie:381283",
+        "Identity": "movie:381283",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1700,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 72,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_shape",
+        "Oracle": "movie:93",
+        "Identity": "movie:93",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1694,
+        "OutputBytes": 85,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 76,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_wrong_verified",
+        "Oracle": "movie:1000094",
+        "Identity": "",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 3,
+        "PromptBytes": 1916,
+        "OutputBytes": 73,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 39,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_conflicting",
+        "Oracle": "",
+        "Identity": "",
+        "Review": true,
+        "B1": 0,
+        "AI": 2,
+        "Search": 2,
+        "Details": 2,
+        "PromptBytes": 3376,
+        "OutputBytes": 206,
+        "TMDB": 4,
+        "Rejected": 2,
+        "ElapsedMS": 4025,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_technical_recovery",
+        "Oracle": "movie:92",
+        "Identity": "movie:92",
+        "Review": true,
+        "B1": 0,
+        "AI": 2,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 3376,
+        "OutputBytes": 147,
+        "TMDB": 6,
+        "Rejected": 1,
+        "ElapsedMS": 4027,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_iz_tmy",
+        "Oracle": "",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 14,
+        "Rejected": 0,
+        "ElapsedMS": 472,
+        "ManualRank": 0,
+        "ManualSearch": 14,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_guarding_stars",
+        "Oracle": "movie:1551025",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 2,
+        "Rejected": 0,
+        "ElapsedMS": 22,
+        "ManualRank": 1,
+        "ManualSearch": 2,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_masterplan",
+        "Oracle": "movie:1561726",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 10,
+        "Rejected": 0,
+        "ElapsedMS": 272,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_failed_search",
+        "Oracle": "",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 8,
+        "Rejected": 0,
+        "ElapsedMS": 173,
+        "ManualRank": 0,
+        "ManualSearch": 8,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "propose_title_only",
+        "Oracle": "movie:25405",
+        "Identity": "movie:25405",
+        "Review": false,
+        "B1": 0,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1348,
+        "OutputBytes": 82,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 228,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_wrong_b1",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Review": true,
+        "B1": 26320,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 10,
+        "Rejected": 0,
+        "ElapsedMS": 273,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_b1_api_error",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Review": true,
+        "B1": 25405,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 1,
+        "Rejected": 0,
+        "ElapsedMS": 22,
+        "ManualRank": 1,
+        "ManualSearch": 1,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_usp_translit",
+        "Oracle": "movie:9013",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 10,
+        "Rejected": 0,
+        "ElapsedMS": 272,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_title_usp",
+        "Oracle": "movie:9013",
+        "Identity": "movie:9013",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 1,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 24,
+        "ManualRank": 0,
+        "ManualSearch": 4,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 1,
+        "B1Type": "",
+        "ManualIdentity": "movie:9013",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_title_good_shepherd",
+        "Oracle": "movie:1247",
+        "Identity": "movie:1247",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 1,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 23,
+        "ManualRank": 0,
+        "ManualSearch": 4,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 1,
+        "B1Type": "",
+        "ManualIdentity": "movie:1247",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_title_vrag",
+        "Oracle": "movie:181886",
+        "Identity": "movie:181886",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 1,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 21,
+        "ManualRank": 0,
+        "ManualSearch": 2,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 1,
+        "B1Type": "",
+        "ManualIdentity": "movie:181886",
+        "Statistical": false
+      }
+    ],
+    "B": [
+      {
+        "Case": "verified_file_alias",
+        "Oracle": "movie:41",
+        "Identity": "movie:41",
+        "Review": false,
+        "B1": 0,
+        "AI": 1,
+        "Search": 7,
+        "Details": 1,
+        "PromptBytes": 1276,
+        "OutputBytes": 108,
+        "TMDB": 8,
+        "Rejected": 0,
+        "ElapsedMS": 231,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "taking_chance_no_file_alias",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Review": true,
+        "B1": 25405,
+        "AI": 1,
+        "Search": 9,
+        "Details": 1,
+        "PromptBytes": 1348,
+        "OutputBytes": 115,
+        "TMDB": 20,
+        "Rejected": 0,
+        "ElapsedMS": 771,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "taking_chance_shared_script",
+        "Oracle": "movie:25405",
+        "Identity": "movie:25405",
+        "Review": false,
+        "B1": 0,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1348,
+        "OutputBytes": 115,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 221,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "banshees_b1",
+        "Oracle": "movie:674324",
+        "Identity": "",
+        "Review": true,
+        "B1": 674324,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1308,
+        "OutputBytes": 127,
+        "TMDB": 17,
+        "Rejected": 0,
+        "ElapsedMS": 621,
+        "ManualRank": 1,
+        "ManualSearch": 8,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "unrelated_existing_work",
+        "Oracle": "",
+        "Identity": "",
+        "Review": true,
+        "B1": 42,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1294,
+        "OutputBytes": 119,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 221,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "abstain",
+        "Oracle": "",
+        "Identity": "",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 6,
+        "Details": 0,
+        "PromptBytes": 1278,
+        "OutputBytes": 51,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 73,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_page_two",
+        "Oracle": "movie:43",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 226,
+        "ManualRank": 1,
+        "ManualSearch": 9,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_susie",
+        "Oracle": "movie:842948",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 4,
+        "Rejected": 0,
+        "ElapsedMS": 19,
+        "ManualRank": 1,
+        "ManualSearch": 4,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_i_see_you",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1716,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 71,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_spaceman",
+        "Oracle": "movie:636706",
+        "Identity": "movie:636706",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1710,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 71,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_the_guest",
+        "Oracle": "movie:241848",
+        "Identity": "movie:241848",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1716,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 71,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_mother",
+        "Oracle": "movie:381283",
+        "Identity": "movie:381283",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1700,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 70,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_shape",
+        "Oracle": "movie:93",
+        "Identity": "movie:93",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1694,
+        "OutputBytes": 85,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 70,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_wrong_verified",
+        "Oracle": "movie:1000094",
+        "Identity": "",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 3,
+        "PromptBytes": 1916,
+        "OutputBytes": 73,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 26,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_conflicting",
+        "Oracle": "",
+        "Identity": "",
+        "Review": true,
+        "B1": 0,
+        "AI": 2,
+        "Search": 2,
+        "Details": 2,
+        "PromptBytes": 3376,
+        "OutputBytes": 206,
+        "TMDB": 4,
+        "Rejected": 2,
+        "ElapsedMS": 4032,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_technical_recovery",
+        "Oracle": "movie:92",
+        "Identity": "movie:92",
+        "Review": true,
+        "B1": 0,
+        "AI": 2,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 3376,
+        "OutputBytes": 147,
+        "TMDB": 6,
+        "Rejected": 1,
+        "ElapsedMS": 4028,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_iz_tmy",
+        "Oracle": "",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 14,
+        "Rejected": 0,
+        "ElapsedMS": 487,
+        "ManualRank": 0,
+        "ManualSearch": 14,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_guarding_stars",
+        "Oracle": "movie:1551025",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 2,
+        "Rejected": 0,
+        "ElapsedMS": 19,
+        "ManualRank": 1,
+        "ManualSearch": 2,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_masterplan",
+        "Oracle": "movie:1561726",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 10,
+        "Rejected": 0,
+        "ElapsedMS": 273,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_failed_search",
+        "Oracle": "",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 8,
+        "Rejected": 0,
+        "ElapsedMS": 170,
+        "ManualRank": 0,
+        "ManualSearch": 8,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "propose_title_only",
+        "Oracle": "movie:25405",
+        "Identity": "movie:25405",
+        "Review": false,
+        "B1": 0,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1348,
+        "OutputBytes": 82,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 220,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_wrong_b1",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Review": true,
+        "B1": 26320,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 10,
+        "Rejected": 0,
+        "ElapsedMS": 271,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_b1_api_error",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Review": true,
+        "B1": 25405,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 1,
+        "Rejected": 0,
+        "ElapsedMS": 19,
+        "ManualRank": 1,
+        "ManualSearch": 1,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_usp_translit",
+        "Oracle": "movie:9013",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 10,
+        "Rejected": 0,
+        "ElapsedMS": 271,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_title_usp",
+        "Oracle": "movie:9013",
+        "Identity": "movie:9013",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 1,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 29,
+        "ManualRank": 0,
+        "ManualSearch": 4,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 1,
+        "B1Type": "",
+        "ManualIdentity": "movie:9013",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_title_good_shepherd",
+        "Oracle": "movie:1247",
+        "Identity": "movie:1247",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 1,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 27,
+        "ManualRank": 0,
+        "ManualSearch": 4,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 1,
+        "B1Type": "",
+        "ManualIdentity": "movie:1247",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_title_vrag",
+        "Oracle": "movie:181886",
+        "Identity": "movie:181886",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 1,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 24,
+        "ManualRank": 0,
+        "ManualSearch": 2,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 1,
+        "B1Type": "",
+        "ManualIdentity": "movie:181886",
+        "Statistical": false
+      }
+    ],
+    "C": [
+      {
+        "Case": "verified_file_alias",
+        "Oracle": "movie:41",
+        "Identity": "movie:41",
+        "Review": false,
+        "B1": 0,
+        "AI": 1,
+        "Search": 7,
+        "Details": 1,
+        "PromptBytes": 1276,
+        "OutputBytes": 108,
+        "TMDB": 8,
+        "Rejected": 0,
+        "ElapsedMS": 242,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "taking_chance_no_file_alias",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Review": true,
+        "B1": 25405,
+        "AI": 1,
+        "Search": 9,
+        "Details": 1,
+        "PromptBytes": 1348,
+        "OutputBytes": 115,
+        "TMDB": 20,
+        "Rejected": 0,
+        "ElapsedMS": 771,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "taking_chance_shared_script",
+        "Oracle": "movie:25405",
+        "Identity": "movie:25405",
+        "Review": false,
+        "B1": 0,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1348,
+        "OutputBytes": 115,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 223,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "banshees_b1",
+        "Oracle": "movie:674324",
+        "Identity": "",
+        "Review": true,
+        "B1": 674324,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1308,
+        "OutputBytes": 127,
+        "TMDB": 17,
+        "Rejected": 0,
+        "ElapsedMS": 621,
+        "ManualRank": 1,
+        "ManualSearch": 8,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "unrelated_existing_work",
+        "Oracle": "",
+        "Identity": "",
+        "Review": true,
+        "B1": 42,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1294,
+        "OutputBytes": 119,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 222,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "abstain",
+        "Oracle": "",
+        "Identity": "",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 6,
+        "Details": 0,
+        "PromptBytes": 1278,
+        "OutputBytes": 51,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 76,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_page_two",
+        "Oracle": "movie:43",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 262,
+        "ManualRank": 1,
+        "ManualSearch": 9,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_susie",
+        "Oracle": "movie:842948",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 4,
+        "Rejected": 0,
+        "ElapsedMS": 19,
+        "ManualRank": 1,
+        "ManualSearch": 4,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_i_see_you",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1716,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 71,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_spaceman",
+        "Oracle": "movie:636706",
+        "Identity": "movie:636706",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1710,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 70,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_the_guest",
+        "Oracle": "movie:241848",
+        "Identity": "movie:241848",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1716,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 71,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_mother",
+        "Oracle": "movie:381283",
+        "Identity": "movie:381283",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1700,
+        "OutputBytes": 77,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 70,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_shape",
+        "Oracle": "movie:93",
+        "Identity": "movie:93",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 1694,
+        "OutputBytes": 85,
+        "TMDB": 6,
+        "Rejected": 0,
+        "ElapsedMS": 72,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_wrong_verified",
+        "Oracle": "movie:1000094",
+        "Identity": "",
+        "Review": true,
+        "B1": 0,
+        "AI": 1,
+        "Search": 2,
+        "Details": 3,
+        "PromptBytes": 1916,
+        "OutputBytes": 73,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 25,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_conflicting",
+        "Oracle": "",
+        "Identity": "",
+        "Review": true,
+        "B1": 0,
+        "AI": 2,
+        "Search": 2,
+        "Details": 2,
+        "PromptBytes": 3376,
+        "OutputBytes": 206,
+        "TMDB": 4,
+        "Rejected": 2,
+        "ElapsedMS": 4024,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "select_technical_recovery",
+        "Oracle": "movie:92",
+        "Identity": "movie:92",
+        "Review": true,
+        "B1": 0,
+        "AI": 2,
+        "Search": 2,
+        "Details": 4,
+        "PromptBytes": 3376,
+        "OutputBytes": 147,
+        "TMDB": 6,
+        "Rejected": 1,
+        "ElapsedMS": 4030,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_iz_tmy",
+        "Oracle": "",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 14,
+        "Rejected": 0,
+        "ElapsedMS": 470,
+        "ManualRank": 0,
+        "ManualSearch": 14,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_guarding_stars",
+        "Oracle": "movie:1551025",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 2,
+        "Rejected": 0,
+        "ElapsedMS": 20,
+        "ManualRank": 1,
+        "ManualSearch": 2,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_masterplan",
+        "Oracle": "movie:1561726",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 10,
+        "Rejected": 0,
+        "ElapsedMS": 287,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_failed_search",
+        "Oracle": "",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 8,
+        "Rejected": 0,
+        "ElapsedMS": 174,
+        "ManualRank": 0,
+        "ManualSearch": 8,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "propose_title_only",
+        "Oracle": "movie:25405",
+        "Identity": "movie:25405",
+        "Review": false,
+        "B1": 0,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "PromptBytes": 1348,
+        "OutputBytes": 82,
+        "TMDB": 9,
+        "Rejected": 0,
+        "ElapsedMS": 222,
+        "ManualRank": 0,
+        "ManualSearch": 0,
+        "VerificationStarted": 1,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_wrong_b1",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Review": true,
+        "B1": 26320,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 10,
+        "Rejected": 0,
+        "ElapsedMS": 271,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_b1_api_error",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Review": true,
+        "B1": 25405,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 1,
+        "Rejected": 0,
+        "ElapsedMS": 22,
+        "ManualRank": 1,
+        "ManualSearch": 1,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "movie",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_usp_translit",
+        "Oracle": "movie:9013",
+        "Identity": "",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 0,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 10,
+        "Rejected": 0,
+        "ElapsedMS": 270,
+        "ManualRank": 1,
+        "ManualSearch": 10,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 0,
+        "B1Type": "",
+        "ManualIdentity": "",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_title_usp",
+        "Oracle": "movie:9013",
+        "Identity": "movie:9013",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 1,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 21,
+        "ManualRank": 0,
+        "ManualSearch": 4,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 1,
+        "B1Type": "",
+        "ManualIdentity": "movie:9013",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_title_good_shepherd",
+        "Oracle": "movie:1247",
+        "Identity": "movie:1247",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 1,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 20,
+        "ManualRank": 0,
+        "ManualSearch": 4,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 1,
+        "B1Type": "",
+        "ManualIdentity": "movie:1247",
+        "Statistical": false
+      },
+      {
+        "Case": "manual_title_vrag",
+        "Oracle": "movie:181886",
+        "Identity": "movie:181886",
+        "Review": false,
+        "B1": 0,
+        "AI": 0,
+        "Search": 0,
+        "Details": 1,
+        "PromptBytes": 0,
+        "OutputBytes": 0,
+        "TMDB": 5,
+        "Rejected": 0,
+        "ElapsedMS": 20,
+        "ManualRank": 0,
+        "ManualSearch": 2,
+        "VerificationStarted": 0,
+        "ManualConfirmed": 1,
+        "B1Type": "",
+        "ManualIdentity": "movie:181886",
+        "Statistical": false
+      }
+    ]
+  },
+  "controlled_metrics": {
+    "A": {
+      "inference": 17,
+      "automatic_search_gets": 70,
+      "search_gets": 166,
+      "details_gets": 38,
+      "tmdb_gets": 206,
+      "elapsed_ms": 12648,
+      "validations_rejected": 3,
+      "statistical_selections": 0,
+      "ai_accepted": 9,
+      "correct_confirmed": 6,
+      "unresolved": 6,
+      "known_cases_needing_manual_action": 9,
+      "known_cases_needing_manual_search": 1,
+      "correct_b1": 3,
+      "manual_recall_at_5_hits": 9,
+      "unknown_b1": 1,
+      "correct_review": 6,
+      "unresolved_without_useful_candidate": 1,
+      "wrong_b1": 1
+    },
+    "B": {
+      "inference": 17,
+      "automatic_search_gets": 70,
+      "search_gets": 166,
+      "details_gets": 38,
+      "tmdb_gets": 206,
+      "elapsed_ms": 12632,
+      "validations_rejected": 3,
+      "statistical_selections": 0,
+      "ai_accepted": 9,
+      "correct_confirmed": 6,
+      "unresolved": 6,
+      "known_cases_needing_manual_action": 9,
+      "known_cases_needing_manual_search": 1,
+      "correct_b1": 3,
+      "manual_recall_at_5_hits": 9,
+      "unknown_b1": 1,
+      "correct_review": 6,
+      "unresolved_without_useful_candidate": 1,
+      "wrong_b1": 1
+    },
+    "C": {
+      "inference": 17,
+      "automatic_search_gets": 70,
+      "search_gets": 166,
+      "details_gets": 38,
+      "tmdb_gets": 206,
+      "elapsed_ms": 12666,
+      "validations_rejected": 3,
+      "statistical_selections": 0,
+      "ai_accepted": 9,
+      "correct_confirmed": 6,
+      "unresolved": 6,
+      "known_cases_needing_manual_action": 9,
+      "known_cases_needing_manual_search": 1,
+      "correct_b1": 3,
+      "manual_recall_at_5_hits": 9,
+      "unknown_b1": 1,
+      "correct_review": 6,
+      "unresolved_without_useful_candidate": 1,
+      "wrong_b1": 1
+    }
+  },
+  "quality_synthetic": {
+    "A": [
+      {
+        "Case": "Chelovek s meshkom",
+        "Oracle": "movie:1137888",
+        "Identity": "movie:1137888",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 252
+      },
+      {
+        "Case": "Ebigejl",
+        "Oracle": "movie:1111873",
+        "Identity": "movie:1111873",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 350
+      },
+      {
+        "Case": "Abigail with year",
+        "Oracle": "movie:1111873",
+        "Identity": "movie:1111873",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "search_budget_exhausted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 0,
+        "ManualGET": 14,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "GET": 9,
+        "ElapsedMS": 450
+      },
+      {
+        "Case": "Konec tura",
+        "Oracle": "movie:249688",
+        "Identity": "movie:249688",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Plennicy",
+        "Oracle": "movie:146233",
+        "Identity": "movie:146233",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Ubiystvennyiy podkast",
+        "Oracle": "movie:842948",
+        "Identity": "movie:842948",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 252
+      },
+      {
+        "Case": "Uspet Do Polunochi",
+        "Oracle": "movie:9013",
+        "Identity": "movie:9013",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 349
+      },
+      {
+        "Case": "Vrag",
+        "Oracle": "movie:181886",
+        "Identity": "movie:181886",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 239
+      },
+      {
+        "Case": "Taking Chance with alias",
+        "Oracle": "movie:25405",
+        "Identity": "movie:25405",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 351
+      },
+      {
+        "Case": "Taking Chance without alias",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:25405",
+        "RecoveryResult": "search_budget_exhausted",
+        "VerificationReason": "filename_title_unverified",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 14,
+        "AI": 1,
+        "Search": 9,
+        "Details": 1,
+        "GET": 10,
+        "ElapsedMS": 502
+      },
+      {
+        "Case": "The Good Shepherds",
+        "Oracle": "movie:1247",
+        "Identity": "movie:1247",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 10,
+        "AI": 0,
+        "Search": 3,
+        "Details": 1,
+        "GET": 4,
+        "ElapsedMS": 201
+      },
+      {
+        "Case": "Kanikuly mechty",
+        "Oracle": "movie:276843",
+        "Identity": "movie:276843",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 252
+      },
+      {
+        "Case": "Podarok",
+        "Oracle": "movie:328425",
+        "Identity": "movie:328425",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Sekretnyi Agent",
+        "Oracle": "movie:291276",
+        "Identity": "movie:291276",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 351
+      },
+      {
+        "Case": "Odnim menshe",
+        "Oracle": "movie:102362",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:102362",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "tmdb_no_match",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 8,
+        "AI": 1,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 353
+      },
+      {
+        "Case": "xXx State of the Union",
+        "Oracle": "movie:11679",
+        "Identity": "movie:11679",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 0,
+        "ManualGET": 8,
+        "AI": 1,
+        "Search": 7,
+        "Details": 1,
+        "GET": 8,
+        "ElapsedMS": 401
+      },
+      {
+        "Case": "Konec tura OCR",
+        "Oracle": "movie:249688",
+        "Identity": "movie:249688",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 250
+      },
+      {
+        "Case": "Konec tura without year",
+        "Oracle": "movie:249688",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:249688",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "reject_all",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 1,
+        "Search": 5,
+        "Details": 1,
+        "GET": 6,
+        "ElapsedMS": 303
+      },
+      {
+        "Case": "Iz Tmy OCR",
+        "Oracle": "movie:312831",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:312831",
+        "RecoveryResult": "search_budget_exhausted",
+        "VerificationReason": "filename_title_unverified",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 1,
+        "Search": 10,
+        "Details": 1,
+        "GET": 11,
+        "ElapsedMS": 551
+      },
+      {
+        "Case": "Dom konca vremjon",
+        "Oracle": "movie:207686",
+        "Identity": "movie:207686",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": true,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 0,
+        "ManualGET": 8,
+        "AI": 1,
+        "Search": 11,
+        "Details": 1,
+        "GET": 12,
+        "ElapsedMS": 600
+      },
+      {
+        "Case": "Genialnyj plan",
+        "Oracle": "movie:1561726",
+        "Identity": "movie:1561726",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 351
+      },
+      {
+        "Case": "I See You unknown votes",
+        "Oracle": "movie:524251",
+        "Identity": "movie:583584",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "RecoveryResult": "",
+        "VerificationReason": "ai_selected_ambiguous",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 2,
+        "AI": 1,
+        "Search": 2,
+        "Details": 2,
+        "GET": 4,
+        "ElapsedMS": 55
+      },
+      {
+        "Case": "I See You synthetic dominance",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": true,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 2,
+        "AI": 0,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "ElapsedMS": 3
+      },
+      {
+        "Case": "Master i Margarita country policy",
+        "Oracle": "movie:586353",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "RecoveryResult": "production_country_ru",
+        "VerificationReason": "",
+        "PolicyResult": "production_country_ru",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      }
+    ],
+    "B": [
+      {
+        "Case": "Chelovek s meshkom",
+        "Oracle": "movie:1137888",
+        "Identity": "movie:1137888",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 252
+      },
+      {
+        "Case": "Ebigejl",
+        "Oracle": "movie:1111873",
+        "Identity": "movie:1111873",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 351
+      },
+      {
+        "Case": "Abigail with year",
+        "Oracle": "movie:1111873",
+        "Identity": "movie:1111873",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "search_budget_exhausted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 0,
+        "ManualGET": 14,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "GET": 9,
+        "ElapsedMS": 451
+      },
+      {
+        "Case": "Konec tura",
+        "Oracle": "movie:249688",
+        "Identity": "movie:249688",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Plennicy",
+        "Oracle": "movie:146233",
+        "Identity": "movie:146233",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 250
+      },
+      {
+        "Case": "Ubiystvennyiy podkast",
+        "Oracle": "movie:842948",
+        "Identity": "movie:842948",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 250
+      },
+      {
+        "Case": "Uspet Do Polunochi",
+        "Oracle": "movie:9013",
+        "Identity": "movie:9013",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 351
+      },
+      {
+        "Case": "Vrag",
+        "Oracle": "movie:181886",
+        "Identity": "movie:181886",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Taking Chance with alias",
+        "Oracle": "movie:25405",
+        "Identity": "movie:25405",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 346
+      },
+      {
+        "Case": "Taking Chance without alias",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:25405",
+        "RecoveryResult": "search_budget_exhausted",
+        "VerificationReason": "filename_title_unverified",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 14,
+        "AI": 1,
+        "Search": 9,
+        "Details": 1,
+        "GET": 10,
+        "ElapsedMS": 503
+      },
+      {
+        "Case": "The Good Shepherds",
+        "Oracle": "movie:1247",
+        "Identity": "movie:1247",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 10,
+        "AI": 0,
+        "Search": 3,
+        "Details": 1,
+        "GET": 4,
+        "ElapsedMS": 200
+      },
+      {
+        "Case": "Kanikuly mechty",
+        "Oracle": "movie:276843",
+        "Identity": "movie:276843",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Podarok",
+        "Oracle": "movie:328425",
+        "Identity": "movie:328425",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Sekretnyi Agent",
+        "Oracle": "movie:291276",
+        "Identity": "movie:291276",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 351
+      },
+      {
+        "Case": "Odnim menshe",
+        "Oracle": "movie:102362",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:102362",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "tmdb_no_match",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 8,
+        "AI": 1,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 353
+      },
+      {
+        "Case": "xXx State of the Union",
+        "Oracle": "movie:11679",
+        "Identity": "movie:11679",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 0,
+        "ManualGET": 8,
+        "AI": 1,
+        "Search": 7,
+        "Details": 1,
+        "GET": 8,
+        "ElapsedMS": 401
+      },
+      {
+        "Case": "Konec tura OCR",
+        "Oracle": "movie:249688",
+        "Identity": "movie:249688",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 252
+      },
+      {
+        "Case": "Konec tura without year",
+        "Oracle": "movie:249688",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:249688",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "reject_all",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 1,
+        "Search": 5,
+        "Details": 1,
+        "GET": 6,
+        "ElapsedMS": 303
+      },
+      {
+        "Case": "Iz Tmy OCR",
+        "Oracle": "movie:312831",
+        "Identity": "movie:312831",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 252
+      },
+      {
+        "Case": "Dom konca vremjon",
+        "Oracle": "movie:207686",
+        "Identity": "movie:207686",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": true,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 0,
+        "ManualGET": 8,
+        "AI": 1,
+        "Search": 11,
+        "Details": 1,
+        "GET": 12,
+        "ElapsedMS": 601
+      },
+      {
+        "Case": "Genialnyj plan",
+        "Oracle": "movie:1561726",
+        "Identity": "movie:1561726",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 351
+      },
+      {
+        "Case": "I See You unknown votes",
+        "Oracle": "movie:524251",
+        "Identity": "movie:583584",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "RecoveryResult": "",
+        "VerificationReason": "ai_selected_ambiguous",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 2,
+        "AI": 1,
+        "Search": 2,
+        "Details": 2,
+        "GET": 4,
+        "ElapsedMS": 55
+      },
+      {
+        "Case": "I See You synthetic dominance",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": true,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 2,
+        "AI": 0,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "ElapsedMS": 1
+      },
+      {
+        "Case": "Master i Margarita country policy",
+        "Oracle": "movie:586353",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "RecoveryResult": "production_country_ru",
+        "VerificationReason": "",
+        "PolicyResult": "production_country_ru",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 250
+      }
+    ],
+    "C": [
+      {
+        "Case": "Chelovek s meshkom",
+        "Oracle": "movie:1137888",
+        "Identity": "movie:1137888",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 252
+      },
+      {
+        "Case": "Ebigejl",
+        "Oracle": "movie:1111873",
+        "Identity": "movie:1111873",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 352
+      },
+      {
+        "Case": "Abigail with year",
+        "Oracle": "movie:1111873",
+        "Identity": "movie:1111873",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "search_budget_exhausted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 0,
+        "ManualGET": 14,
+        "AI": 1,
+        "Search": 8,
+        "Details": 1,
+        "GET": 9,
+        "ElapsedMS": 452
+      },
+      {
+        "Case": "Konec tura",
+        "Oracle": "movie:249688",
+        "Identity": "movie:249688",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Plennicy",
+        "Oracle": "movie:146233",
+        "Identity": "movie:146233",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 254
+      },
+      {
+        "Case": "Ubiystvennyiy podkast",
+        "Oracle": "movie:842948",
+        "Identity": "movie:842948",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Uspet Do Polunochi",
+        "Oracle": "movie:9013",
+        "Identity": "movie:9013",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 351
+      },
+      {
+        "Case": "Vrag",
+        "Oracle": "movie:181886",
+        "Identity": "movie:181886",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Taking Chance with alias",
+        "Oracle": "movie:25405",
+        "Identity": "movie:25405",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 350
+      },
+      {
+        "Case": "Taking Chance without alias",
+        "Oracle": "movie:25405",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:25405",
+        "RecoveryResult": "search_budget_exhausted",
+        "VerificationReason": "filename_title_unverified",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 14,
+        "AI": 1,
+        "Search": 9,
+        "Details": 1,
+        "GET": 10,
+        "ElapsedMS": 503
+      },
+      {
+        "Case": "The Good Shepherds",
+        "Oracle": "movie:1247",
+        "Identity": "movie:1247",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 10,
+        "AI": 0,
+        "Search": 3,
+        "Details": 1,
+        "GET": 4,
+        "ElapsedMS": 201
+      },
+      {
+        "Case": "Kanikuly mechty",
+        "Oracle": "movie:276843",
+        "Identity": "movie:276843",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 250
+      },
+      {
+        "Case": "Podarok",
+        "Oracle": "movie:328425",
+        "Identity": "movie:328425",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Sekretnyi Agent",
+        "Oracle": "movie:291276",
+        "Identity": "movie:291276",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 351
+      },
+      {
+        "Case": "Odnim menshe",
+        "Oracle": "movie:102362",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:102362",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "tmdb_no_match",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 8,
+        "AI": 1,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 354
+      },
+      {
+        "Case": "xXx State of the Union",
+        "Oracle": "movie:11679",
+        "Identity": "movie:11679",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 0,
+        "ManualGET": 8,
+        "AI": 1,
+        "Search": 7,
+        "Details": 1,
+        "GET": 8,
+        "ElapsedMS": 401
+      },
+      {
+        "Case": "Konec tura OCR",
+        "Oracle": "movie:249688",
+        "Identity": "movie:249688",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 250
+      },
+      {
+        "Case": "Konec tura without year",
+        "Oracle": "movie:249688",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:249688",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "reject_all",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 1,
+        "Search": 5,
+        "Details": 1,
+        "GET": 6,
+        "ElapsedMS": 304
+      },
+      {
+        "Case": "Iz Tmy OCR",
+        "Oracle": "movie:312831",
+        "Identity": "movie:312831",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      },
+      {
+        "Case": "Dom konca vremjon",
+        "Oracle": "movie:207686",
+        "Identity": "movie:207686",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "insufficient_evidence",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": true,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 0,
+        "ManualGET": 8,
+        "AI": 1,
+        "Search": 11,
+        "Details": 1,
+        "GET": 12,
+        "ElapsedMS": 595
+      },
+      {
+        "Case": "Genialnyj plan",
+        "Oracle": "movie:1561726",
+        "Identity": "movie:1561726",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "accepted",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 12,
+        "AI": 0,
+        "Search": 6,
+        "Details": 1,
+        "GET": 7,
+        "ElapsedMS": 352
+      },
+      {
+        "Case": "I See You unknown votes",
+        "Oracle": "movie:524251",
+        "Identity": "movie:583584",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "RecoveryResult": "",
+        "VerificationReason": "ai_selected_ambiguous",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 2,
+        "AI": 1,
+        "Search": 2,
+        "Details": 2,
+        "GET": 4,
+        "ElapsedMS": 55
+      },
+      {
+        "Case": "I See You synthetic dominance",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Reason": "",
+        "B1": "",
+        "RecoveryResult": "",
+        "VerificationReason": "",
+        "PolicyResult": "",
+        "PostAIRecovery": false,
+        "Statistical": true,
+        "Review": false,
+        "ManualRank": 1,
+        "ManualGET": 2,
+        "AI": 0,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Master i Margarita country policy",
+        "Oracle": "movie:586353",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "RecoveryResult": "production_country_ru",
+        "VerificationReason": "",
+        "PolicyResult": "production_country_ru",
+        "PostAIRecovery": false,
+        "Statistical": false,
+        "Review": true,
+        "ManualRank": 1,
+        "ManualGET": 6,
+        "AI": 0,
+        "Search": 4,
+        "Details": 1,
+        "GET": 5,
+        "ElapsedMS": 251
+      }
+    ]
+  },
+  "prioritization_scenarios": {
+    "A": [
+      {
+        "Case": "I See You factual votes synthetic low unverified",
+        "Oracle": "movie:524251",
+        "Identity": "movie:583584",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "524251",
+          "583584",
+          "849284"
+        ],
+        "ElapsedMS": 65
+      },
+      {
+        "Case": "I See You unverified missing votes",
+        "Oracle": "movie:524251",
+        "Identity": "movie:583584",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "524251",
+          "583584",
+          "849284"
+        ],
+        "ElapsedMS": 6
+      },
+      {
+        "Case": "I See You unverified competitive votes",
+        "Oracle": "movie:524251",
+        "Identity": "movie:583584",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "524251",
+          "583584",
+          "849284"
+        ],
+        "ElapsedMS": 7
+      },
+      {
+        "Case": "I See You unverified synthetic zero",
+        "Oracle": "movie:524251",
+        "Identity": "movie:583584",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "524251",
+          "583584",
+          "849284"
+        ],
+        "ElapsedMS": 6
+      },
+      {
+        "Case": "Runner factual votes synthetic low unverified",
+        "Oracle": "movie:1377237",
+        "Identity": "movie:1477049",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "1377237",
+          "1477049",
+          "1712475"
+        ],
+        "ElapsedMS": 6
+      },
+      {
+        "Case": "Spaceman factual votes unknown runtime competitor",
+        "Oracle": "movie:636706",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 2,
+        "GET": 4,
+        "DetailsOrder": [
+          "636706",
+          "1323140"
+        ],
+        "ElapsedMS": 4
+      },
+      {
+        "Case": "The Guest factual votes control",
+        "Oracle": "movie:241848",
+        "Identity": "movie:241848",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "241848",
+          "314305"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Dom konca vremjon partial AI hypothesis",
+        "Oracle": "movie:207686",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 8,
+        "Details": 1,
+        "GET": 9,
+        "DetailsOrder": [
+          "207686"
+        ],
+        "ElapsedMS": 202
+      },
+      {
+        "Case": "Latest votes I See You",
+        "Oracle": "movie:524251",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "583584",
+          "849284",
+          "881118"
+        ],
+        "ElapsedMS": 5
+      },
+      {
+        "Case": "Latest votes Runner",
+        "Oracle": "movie:1377237",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "1477049",
+          "1712475",
+          "1760216"
+        ],
+        "ElapsedMS": 5
+      },
+      {
+        "Case": "Latest votes Spaceman",
+        "Oracle": "movie:636706",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 2,
+        "GET": 4,
+        "DetailsOrder": [
+          "1323140",
+          "636706"
+        ],
+        "ElapsedMS": 5
+      },
+      {
+        "Case": "Latest votes The Guest",
+        "Oracle": "movie:241848",
+        "Identity": "movie:241848",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "314305",
+          "241848"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Latest votes mother!",
+        "Oracle": "movie:381283",
+        "Identity": "movie:381283",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": false,
+        "AI": false,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "381283",
+          "438463",
+          "377250"
+        ],
+        "ElapsedMS": 3
+      },
+      {
+        "Case": "Latest votes Dom konca vremjon B1",
+        "Oracle": "movie:207686",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:207686",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 8,
+        "Details": 1,
+        "GET": 9,
+        "DetailsOrder": [
+          "207686"
+        ],
+        "ElapsedMS": 202
+      }
+    ],
+    "B": [
+      {
+        "Case": "I See You factual votes synthetic low unverified",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 3,
+        "GET": 4,
+        "DetailsOrder": [
+          "524251",
+          "849284",
+          "583584"
+        ],
+        "ElapsedMS": 56
+      },
+      {
+        "Case": "I See You unverified missing votes",
+        "Oracle": "movie:524251",
+        "Identity": "movie:583584",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "524251",
+          "849284",
+          "583584"
+        ],
+        "ElapsedMS": 9
+      },
+      {
+        "Case": "I See You unverified competitive votes",
+        "Oracle": "movie:524251",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "524251",
+          "881118",
+          "849284"
+        ],
+        "ElapsedMS": 6
+      },
+      {
+        "Case": "I See You unverified synthetic zero",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 3,
+        "GET": 4,
+        "DetailsOrder": [
+          "524251",
+          "849284",
+          "583584"
+        ],
+        "ElapsedMS": 3
+      },
+      {
+        "Case": "Runner factual votes synthetic low unverified",
+        "Oracle": "movie:1377237",
+        "Identity": "movie:1377237",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": false,
+        "AI": false,
+        "Search": 1,
+        "Details": 3,
+        "GET": 4,
+        "DetailsOrder": [
+          "1377237",
+          "1712475",
+          "1760216"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Spaceman factual votes unknown runtime competitor",
+        "Oracle": "movie:636706",
+        "Identity": "movie:636706",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "636706",
+          "1323140"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "The Guest factual votes control",
+        "Oracle": "movie:241848",
+        "Identity": "movie:241848",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "241848",
+          "314305"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Dom konca vremjon partial AI hypothesis",
+        "Oracle": "movie:207686",
+        "Identity": "movie:207686",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": false,
+        "AI": true,
+        "Search": 7,
+        "Details": 1,
+        "GET": 8,
+        "DetailsOrder": [
+          "207686"
+        ],
+        "ElapsedMS": 152
+      },
+      {
+        "Case": "Latest votes I See You",
+        "Oracle": "movie:524251",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "524251",
+          "583584",
+          "881118"
+        ],
+        "ElapsedMS": 6
+      },
+      {
+        "Case": "Latest votes Runner",
+        "Oracle": "movie:1377237",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "1377237",
+          "1477049",
+          "1712475"
+        ],
+        "ElapsedMS": 6
+      },
+      {
+        "Case": "Latest votes Spaceman",
+        "Oracle": "movie:636706",
+        "Identity": "movie:636706",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "636706",
+          "1323140"
+        ],
+        "ElapsedMS": 4
+      },
+      {
+        "Case": "Latest votes The Guest",
+        "Oracle": "movie:241848",
+        "Identity": "movie:241848",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "241848",
+          "314305"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Latest votes mother!",
+        "Oracle": "movie:381283",
+        "Identity": "movie:381283",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": false,
+        "AI": false,
+        "Search": 1,
+        "Details": 1,
+        "GET": 2,
+        "DetailsOrder": [
+          "381283"
+        ],
+        "ElapsedMS": 1
+      },
+      {
+        "Case": "Latest votes Dom konca vremjon B1",
+        "Oracle": "movie:207686",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:207686",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 8,
+        "Details": 1,
+        "GET": 9,
+        "DetailsOrder": [
+          "207686"
+        ],
+        "ElapsedMS": 202
+      }
+    ],
+    "C": [
+      {
+        "Case": "I See You factual votes synthetic low unverified",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 3,
+        "GET": 4,
+        "DetailsOrder": [
+          "524251",
+          "849284",
+          "583584"
+        ],
+        "ElapsedMS": 55
+      },
+      {
+        "Case": "I See You unverified missing votes",
+        "Oracle": "movie:524251",
+        "Identity": "movie:583584",
+        "Reason": "ai_selected_ambiguous",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "524251",
+          "849284",
+          "583584"
+        ],
+        "ElapsedMS": 9
+      },
+      {
+        "Case": "I See You unverified competitive votes",
+        "Oracle": "movie:524251",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 2,
+        "Details": 3,
+        "GET": 5,
+        "DetailsOrder": [
+          "524251",
+          "881118",
+          "849284"
+        ],
+        "ElapsedMS": 6
+      },
+      {
+        "Case": "I See You unverified synthetic zero",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 3,
+        "GET": 4,
+        "DetailsOrder": [
+          "524251",
+          "849284",
+          "583584"
+        ],
+        "ElapsedMS": 3
+      },
+      {
+        "Case": "Runner factual votes synthetic low unverified",
+        "Oracle": "movie:1377237",
+        "Identity": "movie:1377237",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 3,
+        "GET": 4,
+        "DetailsOrder": [
+          "1377237",
+          "1712475",
+          "1760216"
+        ],
+        "ElapsedMS": 6
+      },
+      {
+        "Case": "Spaceman factual votes unknown runtime competitor",
+        "Oracle": "movie:636706",
+        "Identity": "movie:636706",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "636706",
+          "1323140"
+        ],
+        "ElapsedMS": 1
+      },
+      {
+        "Case": "The Guest factual votes control",
+        "Oracle": "movie:241848",
+        "Identity": "movie:241848",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "241848",
+          "314305"
+        ],
+        "ElapsedMS": 3
+      },
+      {
+        "Case": "Dom konca vremjon partial AI hypothesis",
+        "Oracle": "movie:207686",
+        "Identity": "movie:207686",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": false,
+        "AI": true,
+        "Search": 7,
+        "Details": 1,
+        "GET": 8,
+        "DetailsOrder": [
+          "207686"
+        ],
+        "ElapsedMS": 153
+      },
+      {
+        "Case": "Latest votes I See You",
+        "Oracle": "movie:524251",
+        "Identity": "movie:524251",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 3,
+        "GET": 4,
+        "DetailsOrder": [
+          "524251",
+          "583584",
+          "881118"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Latest votes Runner",
+        "Oracle": "movie:1377237",
+        "Identity": "movie:1377237",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 3,
+        "GET": 4,
+        "DetailsOrder": [
+          "1377237",
+          "1477049",
+          "1712475"
+        ],
+        "ElapsedMS": 3
+      },
+      {
+        "Case": "Latest votes Spaceman",
+        "Oracle": "movie:636706",
+        "Identity": "movie:636706",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "636706",
+          "1323140"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Latest votes The Guest",
+        "Oracle": "movie:241848",
+        "Identity": "movie:241848",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 2,
+        "GET": 3,
+        "DetailsOrder": [
+          "241848",
+          "314305"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Latest votes mother!",
+        "Oracle": "movie:381283",
+        "Identity": "movie:381283",
+        "Reason": "",
+        "B1": "",
+        "Review": false,
+        "Statistical": true,
+        "AI": false,
+        "Search": 1,
+        "Details": 1,
+        "GET": 2,
+        "DetailsOrder": [
+          "381283"
+        ],
+        "ElapsedMS": 2
+      },
+      {
+        "Case": "Latest votes Dom konca vremjon B1",
+        "Oracle": "movie:207686",
+        "Identity": "",
+        "Reason": "unresolved",
+        "B1": "movie:207686",
+        "Review": true,
+        "Statistical": false,
+        "AI": true,
+        "Search": 8,
+        "Details": 1,
+        "GET": 9,
+        "DetailsOrder": [
+          "207686"
+        ],
+        "ElapsedMS": 203
+      }
+    ]
+  },
+  "observed_manual_recovery": {
+    "scan_line": 3503,
+    "scan_id": "d49a350b-5e3e-4774-ab66-88c66ae6a8dc",
+    "cases": [
+      {
+        "title": "Master i Margarita",
+        "year": 2023,
+        "oracle": "movie:586353",
+        "confirmation_line": 3665,
+        "manual_attempts": [
+          {
+            "line": 3660,
+            "rank": 1,
+            "queries": [
+              {
+                "line": 3620,
+                "query": "Master i Margarita",
+                "kind": "movie",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3628,
+                "query": "Master i Margarita",
+                "kind": "tv",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3638,
+                "query": "Мастер и Маргарита",
+                "kind": "movie",
+                "locale": "uk-UA",
+                "year": 0
+              },
+              {
+                "line": 3646,
+                "query": "Мастер и Маргарита",
+                "kind": "tv",
+                "locale": "uk-UA",
+                "year": 0
+              }
+            ],
+            "matching_search_lines": [
+              3620,
+              3638
+            ]
+          }
+        ],
+        "auto_queries": [
+          {
+            "line": 885,
+            "query": "Master i Margarita",
+            "kind": "movie",
+            "locale": "en-US",
+            "year": 2023
+          },
+          {
+            "line": 945,
+            "query": "Master i Margarita",
+            "kind": "movie",
+            "locale": "en-US",
+            "year": 0
+          },
+          {
+            "line": 1014,
+            "query": "Мастер и Маргарита",
+            "kind": "movie",
+            "locale": "uk-UA",
+            "year": 0
+          }
+        ],
+        "auto_seen_lines": [
+          993,
+          1087,
+          1091,
+          1143,
+          1195
+        ],
+        "auto_decision": [
+          {
+            "line": 1195,
+            "msg": "recognition_candidate_evaluated",
+            "reason_code": "production_country_ru",
+            "score": 1,
+            "title_evidence": "basename:alias"
+          },
+          {
+            "line": 1218,
+            "msg": "recognition_policy_unresolved",
+            "reason_code": "production_country_ru"
+          }
+        ]
+      },
+      {
+        "title": "Dom konca vremjon",
+        "year": 2013,
+        "oracle": "movie:207686",
+        "confirmation_line": 3704,
+        "manual_attempts": [
+          {
+            "line": 3551,
+            "rank": 1,
+            "queries": [
+              {
+                "line": 3510,
+                "query": "Dom konca vremjon",
+                "kind": "movie",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3514,
+                "query": "Dom konca vremjon",
+                "kind": "tv",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3522,
+                "query": "Дом конца времён",
+                "kind": "movie",
+                "locale": "uk-UA",
+                "year": 0
+              },
+              {
+                "line": 3526,
+                "query": "Дом конца времён",
+                "kind": "tv",
+                "locale": "uk-UA",
+                "year": 0
+              },
+              {
+                "line": 3530,
+                "query": "Дом конца времён",
+                "kind": "movie",
+                "locale": "ru-RU",
+                "year": 0
+              },
+              {
+                "line": 3534,
+                "query": "Дом конца времён",
+                "kind": "tv",
+                "locale": "ru-RU",
+                "year": 0
+              },
+              {
+                "line": 3538,
+                "query": "Дом конца времён",
+                "kind": "movie",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3542,
+                "query": "Дом конца времён",
+                "kind": "tv",
+                "locale": "en-US",
+                "year": 0
+              }
+            ],
+            "matching_search_lines": []
+          },
+          {
+            "line": 3618,
+            "rank": null,
+            "queries": [
+              {
+                "line": 3554,
+                "query": "Дом конца времен",
+                "kind": "movie",
+                "locale": "uk-UA",
+                "year": 0
+              },
+              {
+                "line": 3558,
+                "query": "Дом конца времен",
+                "kind": "tv",
+                "locale": "uk-UA",
+                "year": 0
+              },
+              {
+                "line": 3562,
+                "query": "Дом конца времен",
+                "kind": "movie",
+                "locale": "ru-RU",
+                "year": 0
+              },
+              {
+                "line": 3566,
+                "query": "Дом конца времен",
+                "kind": "tv",
+                "locale": "ru-RU",
+                "year": 0
+              },
+              {
+                "line": 3570,
+                "query": "Дом конца времен",
+                "kind": "movie",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3574,
+                "query": "Дом конца времен",
+                "kind": "tv",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3580,
+                "query": "Dom konca vremjon",
+                "kind": "movie",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3584,
+                "query": "Dom konca vremjon",
+                "kind": "tv",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3592,
+                "query": "Дом конца времён",
+                "kind": "movie",
+                "locale": "uk-UA",
+                "year": 0
+              },
+              {
+                "line": 3596,
+                "query": "Дом конца времён",
+                "kind": "tv",
+                "locale": "uk-UA",
+                "year": 0
+              },
+              {
+                "line": 3600,
+                "query": "Дом конца времён",
+                "kind": "movie",
+                "locale": "ru-RU",
+                "year": 0
+              },
+              {
+                "line": 3604,
+                "query": "Дом конца времён",
+                "kind": "tv",
+                "locale": "ru-RU",
+                "year": 0
+              },
+              {
+                "line": 3608,
+                "query": "Дом конца времён",
+                "kind": "movie",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3612,
+                "query": "Дом конца времён",
+                "kind": "tv",
+                "locale": "en-US",
+                "year": 0
+              }
+            ],
+            "matching_search_lines": []
+          },
+          {
+            "line": 3697,
+            "rank": 1,
+            "queries": [
+              {
+                "line": 3683,
+                "query": "The House at the End of Time",
+                "kind": "movie",
+                "locale": "en-US",
+                "year": 0
+              },
+              {
+                "line": 3688,
+                "query": "The House at the End of Time",
+                "kind": "tv",
+                "locale": "en-US",
+                "year": 0
+              }
+            ],
+            "matching_search_lines": [
+              3683
+            ]
+          }
+        ],
+        "auto_queries": [
+          {
+            "line": 140,
+            "query": "Dom konca vremjon",
+            "kind": "movie",
+            "locale": "en-US",
+            "year": 2013
+          },
+          {
+            "line": 185,
+            "query": "Dom konca vremjon",
+            "kind": "movie",
+            "locale": "en-US",
+            "year": 0
+          },
+          {
+            "line": 237,
+            "query": "Дом конца времён",
+            "kind": "movie",
+            "locale": "uk-UA",
+            "year": 0
+          },
+          {
+            "line": 298,
+            "query": "Дом конца времён",
+            "kind": "movie",
+            "locale": "ru-RU",
+            "year": 0
+          },
+          {
+            "line": 351,
+            "query": "Дом конца времён",
+            "kind": "movie",
+            "locale": "en-US",
+            "year": 0
+          },
+          {
+            "line": 439,
+            "query": "Dom konca vremjon",
+            "kind": "tv",
+            "locale": "en-US",
+            "year": 0
+          },
+          {
+            "line": 3274,
+            "query": "La casa del fin de los tiempos",
+            "kind": "movie",
+            "locale": "en-US",
+            "year": 2013
+          },
+          {
+            "line": 3288,
+            "query": "La casa del fin de los tiempos",
+            "kind": "movie",
+            "locale": "en-US",
+            "year": 0
+          }
+        ],
+        "auto_seen_lines": [
+          3278,
+          3279,
+          3282,
+          3284,
+          3292,
+          3293,
+          3297,
+          3300
+        ],
+        "auto_decision": [
+          {
+            "line": 3284,
+            "msg": "recognition_candidate_evaluated",
+            "reason_code": "insufficient_title_evidence",
+            "score": 0,
+            "title_evidence": ""
+          },
+          {
+            "line": 3297,
+            "msg": "recognition_candidate_evaluated",
+            "reason_code": "insufficient_title_evidence",
+            "score": 0,
+            "title_evidence": ""
+          },
+          {
+            "line": 3301,
+            "msg": "ai_verification_result",
+            "reason_code": "filename_title_unverified",
+            "outcome": "b1"
+          }
+        ]
+      }
+    ]
+  },
+  "finalization_metrics": {
+    "A": {
+      "correct_auto": 18,
+      "correct_review": 0,
+      "wrong_auto": 0,
+      "wrong_review": 1,
+      "unresolved": 4,
+      "blocked": 1,
+      "correct_b1": 4,
+      "wrong_b1": 0,
+      "manual_actions": 5,
+      "pre_ai_recovery": 14,
+      "post_ai_recovery": 1,
+      "vote_tiebreaker": 1,
+      "correct_vote_tiebreaker": 1,
+      "ai_inference": 8,
+      "tmdb_get": 154,
+      "search_get": 128,
+      "details_get": 26,
+      "elapsed_ms": 7420
+    },
+    "B": {
+      "correct_auto": 19,
+      "correct_review": 0,
+      "wrong_auto": 0,
+      "wrong_review": 1,
+      "unresolved": 3,
+      "blocked": 1,
+      "correct_b1": 3,
+      "wrong_b1": 0,
+      "manual_actions": 4,
+      "pre_ai_recovery": 15,
+      "post_ai_recovery": 1,
+      "vote_tiebreaker": 1,
+      "correct_vote_tiebreaker": 1,
+      "ai_inference": 7,
+      "tmdb_get": 148,
+      "search_get": 122,
+      "details_get": 26,
+      "elapsed_ms": 7128
+    },
+    "C": {
+      "correct_auto": 19,
+      "correct_review": 0,
+      "wrong_auto": 0,
+      "wrong_review": 1,
+      "unresolved": 3,
+      "blocked": 1,
+      "correct_b1": 3,
+      "wrong_b1": 0,
+      "manual_actions": 4,
+      "pre_ai_recovery": 15,
+      "post_ai_recovery": 1,
+      "vote_tiebreaker": 1,
+      "correct_vote_tiebreaker": 1,
+      "ai_inference": 7,
+      "tmdb_get": 148,
+      "search_get": 122,
+      "details_get": 26,
+      "elapsed_ms": 7135
+    }
+  },
+  "prioritization_metrics": {
+    "A": {
+      "correct_auto": 1,
+      "correct_review": 0,
+      "wrong_auto": 0,
+      "wrong_review": 5,
+      "unresolved": 2,
+      "blocked": 0,
+      "correct_b1": 0,
+      "wrong_b1": 0,
+      "manual_actions": 7,
+      "pre_ai_recovery": 0,
+      "post_ai_recovery": 0,
+      "vote_tiebreaker": 1,
+      "correct_vote_tiebreaker": 1,
+      "ai_inference": 7,
+      "tmdb_get": 41,
+      "search_get": 21,
+      "details_get": 20,
+      "elapsed_ms": 298
+    },
+    "B": {
+      "correct_auto": 6,
+      "correct_review": 0,
+      "wrong_auto": 0,
+      "wrong_review": 1,
+      "unresolved": 1,
+      "blocked": 0,
+      "correct_b1": 0,
+      "wrong_b1": 0,
+      "manual_actions": 2,
+      "pre_ai_recovery": 0,
+      "post_ai_recovery": 0,
+      "vote_tiebreaker": 4,
+      "correct_vote_tiebreaker": 4,
+      "ai_inference": 3,
+      "tmdb_get": 36,
+      "search_get": 16,
+      "details_get": 20,
+      "elapsed_ms": 232
+    },
+    "C": {
+      "correct_auto": 6,
+      "correct_review": 0,
+      "wrong_auto": 0,
+      "wrong_review": 1,
+      "unresolved": 1,
+      "blocked": 0,
+      "correct_b1": 0,
+      "wrong_b1": 0,
+      "manual_actions": 2,
+      "pre_ai_recovery": 0,
+      "post_ai_recovery": 0,
+      "vote_tiebreaker": 5,
+      "correct_vote_tiebreaker": 5,
+      "ai_inference": 3,
+      "tmdb_get": 36,
+      "search_get": 16,
+      "details_get": 20,
+      "elapsed_ms": 236
+    }
+  },
+  "latest_vote_metrics": {
+    "A": {
+      "correct_auto": 2,
+      "correct_review": 0,
+      "wrong_auto": 0,
+      "wrong_review": 0,
+      "unresolved": 4,
+      "blocked": 0,
+      "correct_b1": 1,
+      "wrong_b1": 0,
+      "manual_actions": 4,
+      "pre_ai_recovery": 0,
+      "post_ai_recovery": 0,
+      "vote_tiebreaker": 1,
+      "correct_vote_tiebreaker": 1,
+      "ai_inference": 4,
+      "tmdb_get": 31,
+      "search_get": 17,
+      "details_get": 14,
+      "elapsed_ms": 222
+    },
+    "B": {
+      "correct_auto": 3,
+      "correct_review": 0,
+      "wrong_auto": 0,
+      "wrong_review": 0,
+      "unresolved": 3,
+      "blocked": 0,
+      "correct_b1": 1,
+      "wrong_b1": 0,
+      "manual_actions": 3,
+      "pre_ai_recovery": 0,
+      "post_ai_recovery": 0,
+      "vote_tiebreaker": 2,
+      "correct_vote_tiebreaker": 2,
+      "ai_inference": 3,
+      "tmdb_get": 27,
+      "search_get": 15,
+      "details_get": 12,
+      "elapsed_ms": 221
+    },
+    "C": {
+      "correct_auto": 5,
+      "correct_review": 0,
+      "wrong_auto": 0,
+      "wrong_review": 0,
+      "unresolved": 1,
+      "blocked": 0,
+      "correct_b1": 1,
+      "wrong_b1": 0,
+      "manual_actions": 1,
+      "pre_ai_recovery": 0,
+      "post_ai_recovery": 0,
+      "vote_tiebreaker": 5,
+      "correct_vote_tiebreaker": 5,
+      "ai_inference": 1,
+      "tmdb_get": 25,
+      "search_get": 13,
+      "details_get": 12,
+      "elapsed_ms": 214
+    }
+  },
+  "diagnostic_events": {
+    "full_traces": {
+      "A": 4923,
+      "B": 4969,
+      "C": 4850
+    },
+    "saved_sample": 68
+  }
+}
