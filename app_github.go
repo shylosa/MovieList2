@@ -24,6 +24,8 @@ var (
 	errPagesRemoteChanged = errors.New("віддалена гілка змінилася під час публікації")
 )
 
+const pagesGitWaitDelay = 2 * time.Second
+
 func validPagesRepository(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
@@ -57,9 +59,8 @@ func runPagesGit(ctx context.Context, dir, name string, args ...string) ([]byte,
 		cmd.Env = append(cmd.Env, entry)
 	}
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_ALL=C")
-	cmd.WaitDelay = 2 * time.Second
-	configurePagesGitProcess(cmd)
-	return cmd.CombinedOutput()
+	cmd.WaitDelay = pagesGitWaitDelay
+	return runPagesGitProcess(ctx, cmd)
 }
 
 func (a *App) syncToGitHub(ctx context.Context) (bool, string) {

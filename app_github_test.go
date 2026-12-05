@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -335,9 +336,20 @@ func TestPagesShutdownCancelsBeforeDatabaseClose(t *testing.T) {
 // command from also stopping its transport/credential helper.
 func TestPagesProcessTreeCancellation(t *testing.T) {
 	switch os.Getenv("MOVIELIST_TEST_PAGES_PROCESS") {
-	case "parent":
-		child := exec.Command(os.Args[0], "-test.run=^TestPagesProcessTreeCancellation$")
-		child.Env = append(os.Environ(), "MOVIELIST_TEST_PAGES_PROCESS=child")
+	case "parent", "parent-exits":
+		child := pagesTestProcessCommand(context.Background(), "child", os.Getenv("MOVIELIST_TEST_PAGES_ADDR"))
+		child.Env = append(child.Env, "MOVIELIST_TEST_PAGES_PARENT="+strconv.Itoa(os.Getpid()))
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if os.Getenv("MOVIELIST_TEST_PAGES_PROCESS") == "parent-exits" {
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			var b [1]byte
+			if _, err := io.ReadFull(os.Stdin, b[:]); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
 		if err := child.Run(); err != nil {
 			t.Fatal(err)
 		}
@@ -349,36 +361,135 @@ func TestPagesProcessTreeCancellation(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		if _, err := fmt.Fprintln(conn, os.Getenv("MOVIELIST_TEST_PAGES_PARENT"), os.Getpid()); err != nil {
+			t.Fatal(err)
+		}
 		_, _ = io.Copy(io.Discard, conn)
 		return
 	}
+	t.Run("active", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ln := pagesTestProcessListener(t)
+		cmd := pagesTestProcessCommand(ctx, "parent", ln.Addr().String())
+		done := make(chan error, 1)
+		go func() {
+			_, err := runPagesGitProcess(ctx, cmd)
+			done <- err
+		}()
+		conn, _, _ := pagesTestAcceptProcess(t, ln)
+		cancel()
+		pagesTestAssertConnectionClosed(t, conn)
+		pagesTestAssertWaitCanceled(t, done)
+		if cmd.ProcessState == nil {
+			t.Fatal("parent has no exit state")
+		}
+	})
+	t.Run("early", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		cmd := pagesTestProcessCommand(ctx, "parent", "")
+		if _, err := runPagesGitProcess(ctx, cmd); !errors.Is(err, context.Canceled) || cmd.Process != nil {
+			t.Fatalf("pre-canceled command: process=%v err=%v", cmd.Process, err)
+		}
+	})
+}
+
+func TestPagesProcessCancellationCleansClone(t *testing.T) {
+	a, _, _ := pagesTestOrigin(t)
+	ln := pagesTestProcessListener(t)
+	cloned := make(chan string, 1)
+	run := a.gitRunner
+	a.gitRunner = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		out, err := run(ctx, dir, name, args...)
+		if err != nil || args[0] != "clone" {
+			return out, err
+		}
+		cloned <- dir
+		cmd := pagesTestProcessCommand(ctx, "parent", ln.Addr().String())
+		cmd.Dir = dir
+		return runPagesGitProcess(ctx, cmd)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan string, 1)
+	go func() {
+		_, msg := a.syncToGitHub(ctx)
+		done <- msg
+	}()
+	conn, _, _ := pagesTestAcceptProcess(t, ln)
+	dir := <-cloned
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		t.Fatalf("expected real clone before cancellation: %v", err)
+	}
+	cancel()
+	pagesTestAssertConnectionClosed(t, conn)
+	select {
+	case msg := <-done:
+		if !strings.Contains(msg, "скасовано") {
+			t.Fatal(msg)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("publication did not return after cancellation")
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temporary clone remains: %v", err)
+	}
+}
+
+func pagesTestProcessCommand(ctx context.Context, role, addr string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPagesProcessTreeCancellation$")
+	cmd.Env = append(os.Environ(), "MOVIELIST_TEST_PAGES_PROCESS="+role, "MOVIELIST_TEST_PAGES_ADDR="+addr)
+	cmd.WaitDelay = pagesGitWaitDelay
+	return cmd
+}
+
+func pagesTestProcessListener(t *testing.T) *net.TCPListener {
+	t.Helper()
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPagesProcessTreeCancellation$")
-	cmd.Env = append(os.Environ(), "MOVIELIST_TEST_PAGES_PROCESS=parent", "MOVIELIST_TEST_PAGES_ADDR="+ln.Addr().String())
-	configurePagesGitProcess(cmd)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer cmd.Wait()
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+func pagesTestAcceptProcess(t *testing.T, ln *net.TCPListener) (net.Conn, int, int) {
+	t.Helper()
 	_ = ln.SetDeadline(time.Now().Add(8 * time.Second))
 	conn, err := ln.Accept()
 	if err != nil {
-		cancel()
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	cancel()
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	var parentPID, childPID int
+	if _, err := fmt.Fscanln(conn, &parentPID, &childPID); err != nil {
+		t.Fatalf("read process readiness: %v", err)
+	}
+	return conn, parentPID, childPID
+}
+
+func pagesTestAssertConnectionClosed(t *testing.T, conn net.Conn) {
+	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
 	var b [1]byte
 	if _, err := conn.Read(b[:]); err == nil {
 		t.Fatal("unexpected helper data")
 	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 		t.Fatal("child process survived cancellation")
+	}
+}
+
+func pagesTestAssertWaitCanceled(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		var exitErr *exec.ExitError
+		if !errors.Is(err, context.Canceled) && !errors.As(err, &exitErr) {
+			t.Fatalf("expected canceled or terminated process, got %v", err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("Wait did not return after cancellation")
 	}
 }
