@@ -98,12 +98,30 @@ func (a *App) emitEvent(ctx context.Context, name string, data ...interface{}) {
 	}
 }
 
-func (a *App) getDiskFiles(ctx context.Context) ([]string, map[string]scanner.FolderEvidence, error) {
+func (a *App) getDiskFiles(ctx context.Context) ([]string, map[string]scanner.FolderEvidence, []scanner.SourceResult, error) {
 	if a.diskFileScanner != nil {
 		paths, err := a.diskFileScanner(ctx)
-		return paths, nil, err
+		var sources []scanner.SourceResult
+		for _, root := range a.cfg.ScanRoots() {
+			source := scanner.SourceResult{Root: root, State: scanner.SourceNotStarted}
+			switch {
+			case ctx.Err() != nil:
+				source.State = scanner.SourceCancelled
+			case err == nil:
+				source.State = scanner.SourceEmpty
+				for _, path := range paths {
+					if config.PathWithin(root, path) {
+						source.State = scanner.SourceNonempty
+						source.Files++
+						source.VideoCount++
+					}
+				}
+			}
+			sources = append(sources, source)
+		}
+		return paths, nil, sources, err
 	}
-	return scanner.NewScanner(a.cfg).GetDiskFilesWithEvidence(ctx)
+	return scanner.NewScanner(a.cfg).GetDiskSnapshot(ctx)
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -632,68 +650,74 @@ func (a *App) RunScan() {
 		var counts utils.RequestCounts
 		scanCtx := utils.LogScope(utils.ContextWithTrace(ctx, scanTraceID), &counts,
 			"scan_id", scanID, "operation_id", scanID, "operation", "scan")
+		scanCtx, api, closeAPI := tmdb.WithScanAuthorization(scanCtx)
+		defer closeAPI()
 		scanStartedAt := time.Now()
 		utils.LoggerWithTrace(scanCtx).Info("scan_session_start")
-		diskTotal := 0
-		processedTotal := 0
-
-		scanFinished := false
-		scanOutcome := "completed"
-		var finalization scanFinalization
+		diskTotal, plannedTotal := 0, 0
+		scanOutcome, message := "completed", ""
+		catalogCleanup, posterCleanup := "skipped", "skipped"
+		var cleanup scanCleanup
 
 		defer func() {
+			failure := tmdb.ScanAuthorizationError(scanCtx)
 			stoppedByUser := ctx.Err() != nil
-			if stoppedByUser {
-				scanOutcome = "cancelled"
+			switch {
+			case failure != nil:
+				scanOutcome = "tmdb_authorization_error"
+				reason := "TMDB відхилив авторизацію"
+				if failure.Status == http.StatusForbidden {
+					reason = "TMDB заборонив доступ"
+				}
+				message = "Сканування зупинено: " + reason + ". Перевірте API-ключ і права доступу. Раніше збережені дані збережено."
+			case stoppedByUser:
+				scanOutcome, message = "cancelled", "Сканування перервано користувачем"
 			}
-			metrics := counts.Snapshot()
-			if scanOutcome == "completed" || scanOutcome == "degraded" {
-				switch {
-				case metrics["recognition.storage_error"] > 0:
-					scanOutcome = "storage_error"
-				case metrics["recognition.api_error"] > 0 || metrics["recognition.incomplete"] > 0 ||
-					metrics["recognition.cancelled"] > 0 || metrics["scan.storage_filter_error"] > 0 || metrics["localization.timeout"] > 0:
-					scanOutcome = "degraded"
+			if message == "" {
+				if scanOutcome == "completed" {
+					message = "Сканування завершено"
+					if plannedTotal == 0 {
+						message = "Змін не знайдено."
+					}
+				} else {
+					message = "Сканування завершено частково."
 				}
 			}
+			finalization := a.finalizeScanWithStateContext(scanCtx, message, scanOutcome == "completed")
+			if failure == nil && finalization.LastScanAt == "cancelled" {
+				scanOutcome, stoppedByUser = "cancelled", true
+			}
+			if scanOutcome == "completed" && finalization.failed() {
+				scanOutcome = "degraded"
+			}
+			cleanup.log(scanCtx, scanOutcome, catalogCleanup, posterCleanup)
+
+			metrics := counts.Snapshot()
 			var catalogReview any
 			if _, _, suspicious, err := a.db.GetStatsCounts(scanCtx); err == nil {
 				catalogReview = suspicious
 			}
 			if stoppedByUser {
 				utils.LoggerWithTrace(scanCtx).Info("scan_cancelled",
-					slog.Int64("duration_ms", time.Since(scanStartedAt).Milliseconds()),
-				)
-			}
-
-			if !scanFinished {
-				msg := "Сканування завершено"
-				switch scanOutcome {
-				case "cancelled":
-					msg = "Сканування перервано користувачем"
-				case "degraded", "storage_error":
-					msg = "Сканування завершено частково."
-				}
-				finalization = a.finalizeScan(msg, !stoppedByUser && metrics["recognition.ai_deadline"] == 0 && metrics["localization.timeout"] == 0)
-			}
-			if scanOutcome == "completed" && finalization.failed() {
-				scanOutcome = "degraded"
+					slog.Int64("duration_ms", time.Since(scanStartedAt).Milliseconds()))
 			}
 			level := slog.LevelInfo
 			switch scanOutcome {
 			case "disk_error", "storage_error":
 				level = slog.LevelError
-			case "cleanup_blocked", "degraded":
+			case "cleanup_blocked", "degraded", "tmdb_authorization_error":
 				level = slog.LevelWarn
 			}
 			utils.LoggerWithTrace(scanCtx).Log(scanCtx, level, "scan_completed",
 				"duration_ms", time.Since(scanStartedAt).Milliseconds(),
 				"outcome", scanOutcome, "cancelled", stoppedByUser,
-				"disk_total", diskTotal, "planned_total", processedTotal,
+				"disk_total", diskTotal, "planned_total", plannedTotal,
 				"recognition_started", metrics["recognition.started"], "recognition_completed", metrics["recognition.completed"],
 				"tmdb_accepted", metrics["recognition.tmdb_accepted"], "ai_accepted", metrics["recognition.ai_accepted"],
 				"unresolved", metrics["recognition.unresolved"], "needs_review", metrics["recognition.saved_needs_review"],
 				"catalog_suspicious", catalogReview, "requests_and_outcomes", metrics,
+				"tmdb_api", api.Stats(), "cleanup", catalogCleanup, "poster_cleanup", posterCleanup,
+				"recognition_not_started", plannedTotal-metrics["recognition.started"],
 				"finalization", finalization,
 			)
 		}()
@@ -725,100 +749,94 @@ func (a *App) RunScan() {
 		}
 
 		diskStarted := time.Now()
-		diskPaths, folderEvidence, err := a.getDiskFiles(scanCtx)
+		diskPaths, folderEvidence, sources, diskErr := a.getDiskFiles(scanCtx)
+		diskTotal = len(diskPaths)
 		utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "disk_walk",
 			"duration_ms", time.Since(diskStarted).Milliseconds())
-		if err != nil {
-			scanOutcome = "disk_error"
-			finalization = a.finalizeScan(fmt.Sprintf("❌ Помилка сканування диску: %v", err), false)
-			scanFinished = true
+
+		catalog, catalogErr := a.db.GetAllMovies(scanCtx)
+		cleanup = a.planScanCleanup(sources, diskPaths, catalog)
+		if diskErr != nil {
+			scanOutcome, message = "disk_error", fmt.Sprintf("❌ Помилка сканування диску: %v", diskErr)
 			return
 		}
-		diskTotal = len(diskPaths)
-
-		// F1: успішний обхід, який не знайшов жодного відеофайла, не повинен
-		// запускати очищення наявної бібліотеки. Порожній результат при непорожній
-		// БД означає тимчасово порожні/переміщені джерела — зупиняємо скан із
-		// попередженням до CleanMissingMovies, інакше видаляться всі записи разом
-		// із ручними підтвердженнями, локалізацією та постерами.
-		if diskTotal == 0 {
-			total, _, _, countErr := a.db.GetStatsCounts(scanCtx)
-			switch {
-			case countErr != nil && scanCtx.Err() != nil:
-				// Скасування під час перевірки — завершення обробить deferred finalizeScan.
-				return
-			case countErr != nil:
-				scanOutcome = "storage_error"
-				// Не змогли підтвердити порожність бібліотеки — fail-safe, не чистимо.
-				utils.LoggerWithTrace(scanCtx).Warn("empty_scan_library_check_failed", slog.Any("error", countErr))
-				finalization = a.finalizeScan("❌ Не вдалося перевірити бібліотеку перед очищенням. Очищення бібліотеки зупинено для захисту даних.", false)
-				scanFinished = true
-				return
-			case total > 0:
-				scanOutcome = "cleanup_blocked"
-				msg := "⚠️ Сканування не знайшло жодного відеофайлу, але в бібліотеці є записи. Очищення бібліотеки зупинено для захисту даних."
-				utils.LoggerWithTrace(scanCtx).Warn("empty_scan_cleanup_blocked", slog.Int("movies_in_db", total))
-				a.logFront(msg)
-				finalization = a.finalizeScan(msg, false)
-				scanFinished = true
-				return
-			default:
-				// Порожня бібліотека + порожній диск: штатний перший скан нової бібліотеки.
-				utils.LoggerWithTrace(scanCtx).Info("empty_scan_empty_library")
-			}
-		}
-
-		// Clean up database records for missing disk files
-		housekeepingStarted := time.Now()
-		diskIDs := make([]string, 0, len(diskPaths))
-		for _, p := range diskPaths {
-			diskIDs = append(diskIDs, a.getFileIdentifier(p))
-		}
-		deletedCount, err := a.db.CleanMissingMovies(scanCtx, diskIDs)
-		if err != nil {
+		if catalogErr != nil {
 			scanOutcome = "storage_error"
-			utils.LoggerWithTrace(scanCtx).Warn("clean_missing_movies_failed", slog.Any("error", err))
-		} else if deletedCount > 0 {
-			utils.LoggerWithTrace(scanCtx).Info("missing_movies_cleaned", slog.Int("count", deletedCount))
-			a.logFront(fmt.Sprintf("🗑 Вичищено з бази відсутніх файлів: %d", deletedCount))
+			message = "Не вдалося перевірити бібліотеку. Очищення бібліотеки зупинено для захисту даних."
+			utils.LoggerWithTrace(scanCtx).Warn("scan_catalog_read_failed", "error", catalogErr)
+			return
 		}
-		if err := a.backfillMissingRatings(scanCtx); err != nil {
-			if errors.Is(err, context.Canceled) {
+		if diskTotal == 0 {
+			if len(catalog) > 0 {
+				scanOutcome = "cleanup_blocked"
+				message = "⚠️ Сканування не знайшло жодного відеофайлу, але в бібліотеці є записи. Очищення бібліотеки зупинено для захисту даних."
+				utils.LoggerWithTrace(scanCtx).Warn("empty_scan_cleanup_blocked", "movies_in_db", len(catalog))
 				return
 			}
-			if scanOutcome == "completed" {
-				scanOutcome = "degraded"
-			}
-			utils.LoggerWithTrace(scanCtx).Warn("rating_backfill_failed", slog.Any("error", err))
+			utils.LoggerWithTrace(scanCtx).Info("empty_scan_empty_library")
 		}
 
-		// Визначаємо що треба обробити (нові + нерозпізнані)
-		filesToProcess := a.filterUnprocessed(scanCtx, diskPaths)
-		processedTotal = len(filesToProcess)
+		housekeepingStarted := time.Now()
+		filesToProcess := a.filterUnrecognizedPaths(diskPaths, catalog)
+		plannedTotal = len(filesToProcess)
+		if err := a.backfillCatalogRatings(scanCtx, catalog, cleanup.skip); err != nil {
+			if scanCtx.Err() != nil || tmdb.ScanAuthorizationError(scanCtx) != nil {
+				return
+			}
+			scanOutcome = "degraded"
+			utils.LoggerWithTrace(scanCtx).Warn("rating_backfill_failed", "error", err)
+		}
 		utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "housekeeping",
 			"duration_ms", time.Since(housekeepingStarted).Milliseconds())
-		if len(filesToProcess) == 0 {
-			a.localizeScan(scanCtx, nil)
-			if scanCtx.Err() != nil {
-				return
-			}
-			if counts.Snapshot()["localization.timeout"] == 0 {
-				a.cleanOrphanPostersAfterSuccess(scanCtx)
-				finalization = a.finalizeScan("Змін не знайдено.", true)
-				scanFinished = true
-			}
+		var recognition automaticRecognitionResult
+		if plannedTotal > 0 {
+			a.logFront(fmt.Sprintf("📂 Файлів для обробки: %d", plannedTotal))
+			recognition = a.recognizeAutomaticScan(context.WithValue(scanCtx, scanFolderEvidenceKey{}, folderEvidence), filesToProcess)
+		}
+		if scanCtx.Err() != nil || tmdb.ScanAuthorizationError(scanCtx) != nil {
+			return
+		}
+		a.localizeScan(scanCtx, recognition.translationQueue, cleanup.skip)
+		metrics := counts.Snapshot()
+		switch {
+		case scanCtx.Err() != nil:
+			return
+		case metrics["recognition.storage_error"] > 0:
+			scanOutcome = "storage_error"
+		case metrics["recognition.api_error"] > 0 || metrics["recognition.incomplete"] > 0 ||
+			metrics["recognition.cancelled"] > 0 || metrics["localization.timeout"] > 0:
+			scanOutcome = "degraded"
+		}
+		if scanOutcome != "completed" {
 			return
 		}
 
-		a.logFront(fmt.Sprintf("📂 Файлів для обробки: %d", len(filesToProcess)))
-
-		// Автоматичне розпізнавання: TMDB → класифікація → commit → AI → TMDB-верифікація → commit.
-		recognition := a.recognizeAutomaticScan(context.WithValue(scanCtx, scanFolderEvidenceKey{}, folderEvidence), filesToProcess)
-
-		a.localizeScan(scanCtx, recognition.translationQueue)
-		metrics := counts.Snapshot()
-		if scanCtx.Err() == nil && metrics["recognition.ai_deadline"] == 0 && metrics["localization.timeout"] == 0 {
-			a.cleanOrphanPostersAfterSuccess(scanCtx)
+		// Cleanup is the last destructive stage. An authorization failure or
+		// incomplete recognition leaves the pre-scan catalogue intact.
+		deleted, err := a.db.DeleteMissingMovieKeys(scanCtx, cleanup.missing)
+		if err != nil {
+			scanOutcome, catalogCleanup = "storage_error", "failed"
+			utils.LoggerWithTrace(scanCtx).Warn("clean_missing_movies_failed", "error", err)
+			return
+		}
+		catalogCleanup = "completed"
+		for _, key := range deleted {
+			cleanup.sources[cleanup.owners[key]].deleted++
+		}
+		if len(deleted) > 0 {
+			utils.LoggerWithTrace(scanCtx).Info("missing_movies_cleaned", "count", len(deleted))
+			a.logFront(fmt.Sprintf("🗑 Вичищено з бази відсутніх файлів: %d", len(deleted)))
+		}
+		if cleanup.blocked {
+			scanOutcome = "cleanup_blocked"
+			message = "Сканування завершено частково. Очищення пропущено для записів із порожніх або невизначених джерел. Їхні дані й постери збережено."
+			return
+		}
+		if scanCtx.Err() == nil {
+			posterCleanup = a.cleanOrphanPostersAfterSuccess(scanCtx)
+			if posterCleanup == "failed" {
+				scanOutcome = "degraded"
+			}
 		}
 	}()
 }
@@ -828,12 +846,16 @@ func (a *App) backfillMissingRatings(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return a.backfillCatalogRatings(ctx, movies, nil)
+}
+
+func (a *App) backfillCatalogRatings(ctx context.Context, movies []storage.Movie, skip map[string]bool) error {
 	patches := make([]storage.Movie, 0)
 	for _, movie := range movies {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if movie.TmdbID <= 0 || movie.VoteCount > 0 {
+		if skip[movie.Filename] || movie.TmdbID <= 0 || movie.VoteCount > 0 {
 			continue
 		}
 		mediaType := tmdb.MediaType(movie.MediaType)
@@ -843,6 +865,9 @@ func (a *App) backfillMissingRatings(ctx context.Context) error {
 		fileCtx := utils.LogScope(ctx, nil, "file_key", utils.FileKey(movie.Filename), "scan_phase", "rating_backfill")
 		details, err := a.tmdbClient.GetCandidateDetails(fileCtx, mediaType, movie.TmdbID)
 		if err != nil {
+			if failure := tmdb.ScanAuthorizationError(ctx); failure != nil {
+				return failure
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -862,14 +887,15 @@ func (a *App) backfillMissingRatings(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) cleanOrphanPostersAfterSuccess(ctx context.Context) {
+func (a *App) cleanOrphanPostersAfterSuccess(ctx context.Context) string {
 	utils.LoggerWithTrace(ctx).Info("poster_cleanup_started")
 	checked, deleted, err := a.db.CleanOrphanPosters(ctx, a.cfg)
 	if err != nil {
 		utils.LoggerWithTrace(ctx).Warn("poster_cleanup_failed", slog.Any("error", err))
-		return
+		return "failed"
 	}
 	utils.LoggerWithTrace(ctx).Info("poster_cleanup_completed", slog.Int("checked", checked), slog.Int("deleted", deleted))
+	return "completed"
 }
 
 // StopScan зупиняє поточний процес сканування
@@ -1622,6 +1648,10 @@ func (a *App) filterUnprocessed(ctx context.Context, diskPaths []string) []strin
 		utils.LoggerWithTrace(ctx).Error("filter_unprocessed_get_movies_failed", slog.Any("error", err))
 		return nil
 	}
+	return a.filterUnrecognizedPaths(diskPaths, movies)
+}
+
+func (a *App) filterUnrecognizedPaths(diskPaths []string, movies []storage.Movie) []string {
 	recognized := make(map[string]bool, len(movies))
 	for _, m := range movies {
 		// Файл вважається розпізнаним, ТІЛЬКИ якщо ми знайшли його в TMDB (є ID)
@@ -1635,6 +1665,7 @@ func (a *App) filterUnprocessed(ctx context.Context, diskPaths []string) []strin
 		fname := a.getFileIdentifier(p)
 		if !recognized[fname] {
 			result = append(result, p)
+			recognized[fname] = true
 		}
 	}
 	return result
@@ -1727,26 +1758,42 @@ func (f scanFinalization) failed() bool {
 }
 
 func (a *App) finalizeScan(msg string, success bool) scanFinalization {
+	return a.finalizeScanWithStateContext(a.ctx, msg, success)
+}
+
+func (a *App) finalizeScanWithStateContext(stateCtx context.Context, msg string, success bool) scanFinalization {
 	finalization := scanFinalization{CatalogRead: "success", Showcase: "success", LastScanAt: "not_attempted"}
 	movies, err := a.db.GetAllMovies(a.ctx)
 	if err != nil {
 		finalization.CatalogRead = "failed"
 		slog.Warn("finalize_scan_get_movies_failed", slog.Any("error", err))
-	}
-	if err := web.Generate(a.cfg, movies, false); err != nil {
+		finalization.Showcase = "not_attempted"
+	} else if err := web.Generate(a.cfg, movies, false); err != nil {
 		finalization.Showcase = "failed"
 		slog.Error("web_generate_failed", slog.Any("error", err))
 	}
 	// Записуємо час ТІЛЬКИ при успішному завершенні
-	if success {
-		finalization.LastScanAt = "success"
-		if err := a.db.SetState(a.ctx, "last_scan_at", time.Now().Format("2006-01-02 15:04")); err != nil {
+	if success && !finalization.failed() {
+		err := a.db.SetState(stateCtx, "last_scan_at", time.Now().Format("2006-01-02 15:04"))
+		switch {
+		case err == nil:
+			finalization.LastScanAt = "success"
+		case stateCtx.Err() != nil:
+			finalization.LastScanAt = "cancelled"
+			success, msg = false, "Сканування перервано користувачем"
+		default:
 			finalization.LastScanAt = "failed"
 			utils.LoggerWithTrace(a.ctx).Warn("set_last_scan_at_failed", slog.Any("error", err))
 		}
 	}
-	a.emitEvent(a.ctx, "scan-finished", msg)
-	a.logFront("🏁 [ФІНАЛ] " + msg)
+	if !success || finalization.failed() {
+		if success {
+			msg = "Не вдалося завершити сканування."
+		}
+		a.emitEvent(a.ctx, "scan-finished", msg, "scan_incomplete")
+	} else {
+		a.emitEvent(a.ctx, "scan-finished", msg)
+	}
 	return finalization
 }
 
@@ -1765,14 +1812,18 @@ func (a *App) openInExplorer(path string) {
 	}
 }
 
-func (a *App) localizeScan(ctx context.Context, queue []string) {
+func (a *App) localizeScan(ctx context.Context, queue []string, skip map[string]bool) {
 	started := time.Now()
 	stageCtx, cancel := ai.WithStageBudget(ctx, ai.LocalizationTimeout)
 	defer cancel()
 	if len(queue) > 0 {
 		a.processTranslationQueueWithinBudget(ctx, stageCtx, queue, a.aiClient, nil)
 	}
-	a.localizeStoredMoviesWithinBudget(ctx, stageCtx, queue)
+	attempted := append([]string(nil), queue...)
+	for filename := range skip {
+		attempted = append(attempted, filename)
+	}
+	a.localizeStoredMoviesWithinBudget(ctx, stageCtx, attempted)
 	reason := ai.BudgetReason(stageCtx)
 	if ctx.Err() == nil && errors.Is(stageCtx.Err(), context.DeadlineExceeded) {
 		utils.CountRequest(ctx, "localization.timeout")

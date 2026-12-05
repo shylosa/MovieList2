@@ -358,6 +358,8 @@ class Scan:
     recovery: RecoveryDiagnostics = field(default_factory=RecoveryDiagnostics)
     ai_request_reasons: Counter = field(default_factory=Counter)
     anomalies: Counter = field(default_factory=Counter)
+    authorization: dict = field(default_factory=dict)
+    sources: list = field(default_factory=list)
 
     def batch(self, batch_id):
         return self.batches.setdefault(batch_id, {"requests": 0, "members": set()})
@@ -374,6 +376,19 @@ class Scan:
             setattr(self, attr, {**event, "line": line})
         elif message == "scan_stage_completed":
             self.stages[key(event, "stage")].append(event.get("duration_ms"))
+        elif message == "tmdb_scan_authorization_failed":
+            if self.authorization:
+                self.anomalies["duplicate_tmdb_authorization_failure"] += 1
+            else:
+                self.authorization = {name: event.get(name) for name in (
+                    "time", "operation_id", "endpoint", "http_status", "reason_code",
+                    "other_in_flight", "physical_attempts_at_failure",
+                )}
+        elif message == "scan_source_cleanup":
+            self.sources.append({name: event.get(name) for name in (
+                "source_id", "source_state", "video_count", "selected_count", "known_count", "protected_count",
+                "deleted_count", "cleanup", "reason_code", "poster_cleanup", "scan_outcome",
+            )})
         elif message == "start_processing" and unit:
             if unit in self.started_units:
                 self.anomalies["duplicate_unit_start"] += 1
@@ -648,6 +663,20 @@ class Scan:
             "outcome": self.end.get("outcome") or ("cancelled" if self.end.get("cancelled") is True else "unknown"),
             "duration_ms": duration_ms(self), "stage_durations_ms": dict(self.stages), "finalization": self.end.get("finalization"),
             "disk_total": self.end.get("disk_total"), "planned_total": self.end.get("planned_total"),
+            "reliability": ({
+                "authorization_failure": self.authorization or None,
+                "tmdb_api": self.end.get("tmdb_api"),
+                "sources": self.sources,
+                "cleanup": self.end.get("cleanup"), "poster_cleanup": self.end.get("poster_cleanup"),
+                "files": {
+                    "completed": outcomes["tmdb_accepted"] + outcomes["ai_accepted"] + outcomes["unresolved"],
+                    "committed": persistence["committed"],
+                    "failed": outcomes["api_error"] + outcomes["storage_error"],
+                    "cancelled": outcomes["cancelled"],
+                    "incomplete": outcomes["incomplete"],
+                    "not_started": self.end.get("recognition_not_started"),
+                },
+            } if self.authorization or self.sources or "tmdb_api" in self.end else None),
             "recognition": ({name: self.end.get(name) for name in LEGACY_RECOGNITION} if legacy else {
                 "started": len(self.started_units), "completed": len(self.units),
                 "outcomes": {name: outcomes[name] for name in (

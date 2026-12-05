@@ -29,38 +29,70 @@ type FolderEvidence struct {
 	AuxiliaryCount int
 }
 
+type SourceState string
+
+const (
+	SourceNotStarted  SourceState = "not_started"
+	SourceNonempty    SourceState = "complete_nonempty"
+	SourceEmpty       SourceState = "complete_empty"
+	SourceUnavailable SourceState = "unavailable"
+	SourceIncomplete  SourceState = "incomplete"
+	SourceCancelled   SourceState = "cancelled"
+)
+
+type SourceResult struct {
+	Root       string
+	State      SourceState
+	Files      int
+	VideoCount int
+}
+
 func (s *Scanner) GetDiskFiles(ctx context.Context) ([]string, error) {
-	return s.getDiskFiles(ctx, nil)
+	files, _, err := s.getDiskFiles(ctx, nil)
+	return files, err
 }
 
 func (s *Scanner) GetDiskFilesWithEvidence(ctx context.Context) ([]string, map[string]FolderEvidence, error) {
-	evidence := make(map[string]FolderEvidence)
-	files, err := s.getDiskFiles(ctx, evidence)
+	files, evidence, _, err := s.GetDiskSnapshot(ctx)
 	return files, evidence, err
 }
 
-func (s *Scanner) getDiskFiles(ctx context.Context, evidence map[string]FolderEvidence) ([]string, error) {
+func (s *Scanner) GetDiskSnapshot(ctx context.Context) ([]string, map[string]FolderEvidence, []SourceResult, error) {
+	evidence := make(map[string]FolderEvidence)
+	files, sources, err := s.getDiskFiles(ctx, evidence)
+	return files, evidence, sources, err
+}
+
+func (s *Scanner) getDiskFiles(ctx context.Context, evidence map[string]FolderEvidence) ([]string, []SourceResult, error) {
 	var results []string
+	roots := s.cfg.ScanRoots()
+	sources := make([]SourceResult, len(roots))
+	for i, root := range roots {
+		sources[i] = SourceResult{Root: root, State: SourceNotStarted}
+	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, sources, err
 	}
 
-	roots := s.cfg.ScanRoots()
 	if len(roots) == 0 {
-		return nil, fmt.Errorf("Не вибрано жодної папки для сканування")
+		return nil, sources, fmt.Errorf("Не вибрано жодної папки для сканування")
 	}
-	for _, root := range roots {
+	for i := range roots {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, sources, err
 		}
-		files, err := s.scanRoot(ctx, root, evidence)
+		files, state, err := s.scanRoot(ctx, sources[i].Root, evidence, &sources[i])
+		if ctx.Err() != nil {
+			state, err = SourceCancelled, ctx.Err()
+		}
+		sources[i].State, sources[i].Files = state, len(files)
 		if err != nil {
-			return nil, err
+			return nil, sources, err
 		}
 		results = append(results, files...)
 	}
 	slog.Info("disk_scan_completed", slog.Int("total_files", len(results)))
-	return results, nil
+	return results, sources, nil
 }
 
 func (s *Scanner) excluded(path string, matchNames bool) bool {
@@ -76,23 +108,23 @@ func (s *Scanner) excluded(path string, matchNames bool) bool {
 	return false
 }
 
-func (s *Scanner) scanRoot(ctx context.Context, root string, evidence map[string]FolderEvidence) ([]string, error) {
+func (s *Scanner) scanRoot(ctx context.Context, root string, evidence map[string]FolderEvidence, source *SourceResult) ([]string, SourceState, error) {
 	var results []string
-	if _, err := os.Stat(root); os.IsNotExist(err) {
-		return nil, err
+	if _, err := os.Stat(root); err != nil {
+		return nil, SourceUnavailable, err
 	}
 	if s.excluded(root, false) {
-		return results, nil
+		return results, SourceEmpty, nil
 	}
 
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil, err
+		return nil, SourceUnavailable, err
 	}
 
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return results, SourceCancelled, err
 		}
 		name := entry.Name()
 		fullPath := filepath.Join(root, name)
@@ -105,11 +137,13 @@ func (s *Scanner) scanRoot(ctx context.Context, root string, evidence map[string
 			ext := strings.ToLower(filepath.Ext(name))
 			if videoExts[ext] {
 				results = append(results, fullPath)
+				source.VideoCount++
 			}
 		} else {
 			largestVideo, folder, err := s.getLargestVideoInDir(ctx, fullPath)
+			source.VideoCount += len(folder.MainVideos) + folder.AuxiliaryCount
 			if err != nil {
-				return nil, fmt.Errorf("scan directory %q: %w", fullPath, err)
+				return results, SourceIncomplete, fmt.Errorf("scan directory %q: %w", fullPath, err)
 			}
 			if largestVideo != "" {
 				results = append(results, largestVideo)
@@ -120,7 +154,10 @@ func (s *Scanner) scanRoot(ctx context.Context, root string, evidence map[string
 		}
 	}
 
-	return results, nil
+	if len(results) == 0 {
+		return results, SourceEmpty, nil
+	}
+	return results, SourceNonempty, nil
 }
 
 var auxiliaryVideo = regexp.MustCompile(`(?i)(?:^|[ ._-])(?:sample|trailers?|extras?|featurettes?)(?:[ ._-]*\d+)?$`)
@@ -163,7 +200,10 @@ func (s *Scanner) getLargestVideoInDir(ctx context.Context, dirPath string) (str
 					evidence.MainVideos = append(evidence.MainVideos, path)
 				}
 				info, err := d.Info()
-				if err == nil && info.Size() > maxSize {
+				if err != nil {
+					return err
+				}
+				if info.Size() > maxSize {
 					maxSize = info.Size()
 					largestVideo = path
 				}
@@ -173,7 +213,7 @@ func (s *Scanner) getLargestVideoInDir(ctx context.Context, dirPath string) (str
 	})
 	if err != nil {
 		slog.Warn("walkdir_error", slog.String("dir", dirPath), slog.Any("error", err))
-		return "", FolderEvidence{}, err
+		return "", evidence, err
 	}
 
 	return largestVideo, evidence, nil

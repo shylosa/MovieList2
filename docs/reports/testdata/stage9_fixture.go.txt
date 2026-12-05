@@ -1,0 +1,295 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"movielist-app/internal/ai"
+	"movielist-app/internal/storage"
+	"movielist-app/internal/tmdb"
+	"movielist-app/internal/utils"
+)
+
+type stage9Wire struct {
+	mu                        sync.Mutex
+	physical, auth, after, ai int
+}
+
+func TestStage9ReliabilityAB(t *testing.T) {
+	for _, scenario := range []string{"search401", "search403", "late_details", "ai_verification", "restored", "partial_empty", "healthy"} {
+		t.Run(scenario, func(t *testing.T) {
+			out := filepath.Join(os.Getenv("STAGE9_OUTPUT"), scenario)
+			oldLogger := slog.Default()
+			utils.InitLogger(out, utils.BuildMetadata{Mode: "production", Commit: os.Getenv("STAGE9_REVISION")})
+			const key = "stage9-fake-tmdb-secret"
+			utils.SetLogSecrets(key)
+			defer func() { utils.CloseLogger(); utils.SetLogSecrets(); slog.SetDefault(oldLogger) }()
+			a, dir := newTestAppDB(t, nil)
+			first, second := filepath.Join(dir, "Movies"), filepath.Join(dir, "MoviesOld")
+			a.cfg.MediaFolderPath, a.cfg.PostersDir = first, filepath.Join(dir, "posters")
+			a.cfg.TMDBAPIKey = key
+			for _, path := range []string{first, second, a.cfg.PostersDir} {
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			video := func(root, name string) string {
+				p := filepath.Join(root, name)
+				if err := os.WriteFile(p, []byte("fixture"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return a.getFileIdentifier(p)
+			}
+			base := storage.Movie{TmdbID: 9000, TitleUA: "Збережений запис", TitleEN: "Saved record",
+				Plot: "Український опис.", Genres: "Драма", Cast: "Актор", MediaType: "movie",
+				VoteAverage: 7, VoteCount: 50, NeedsReview: true, ReviewReason: "fixture_review", RecognitionSource: "manual"}
+			seed := func(movies ...storage.Movie) {
+				if err := a.db.SaveMoviesBatch(t.Context(), movies); err != nil {
+					t.Fatal(err)
+				}
+			}
+			poster := func(name string) string {
+				p := filepath.Join(a.cfg.PostersDir, name+".jpg")
+				if err := os.WriteFile(p, []byte(name), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			if scenario == "partial_empty" {
+				a.cfg.MediaFolders = []string{first, second}
+			}
+			kept := base
+			kept.Filename = video(first, "Kept.mkv")
+			protected := base
+			protected.TmdbID, protected.TitleUA, protected.TitleEN = 9001, "Ручний запис", "Manual record"
+			protected.Filename, protected.LocalPosterPath = a.getFileIdentifier(filepath.Join(second, "Removed.mkv")), poster("manual")
+			if scenario != "partial_empty" {
+				protected.Filename = a.getFileIdentifier(filepath.Join(first, "Removed.mkv"))
+			}
+			b1 := storage.Movie{Filename: filepath.Join(second, "Hint.mkv"), TitleEN: "Stored hint", NeedsReview: true, ReviewReason: "fixture_hint"}
+			if scenario == "partial_empty" {
+				b1.Filename = a.getFileIdentifier(b1.Filename)
+			} else {
+				b1.Filename = "Hint.mkv"
+			}
+			b1.LocalPosterPath = poster("hint")
+			hint := storage.ReviewCandidate{TMDBID: 9444, MediaType: "movie", Title: "Stored hint", Year: 2024}
+			seed(kept, protected)
+			if _, err := a.db.ConfirmMovieReview(t.Context(), protected.Filename, protected.TmdbID, protected.MediaType); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.db.SaveUnconfirmedRecognition(t.Context(), []storage.Movie{b1}, nil, map[string]storage.ReviewCandidate{b1.Filename: hint}); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "partial_empty" {
+				absent := base
+				absent.Filename = "Missing.mkv"
+				seed(absent)
+			}
+			if scenario == "search401" || scenario == "search403" {
+				for i := range 100 {
+					video(first, fmt.Sprintf("Fixture Film %03d (2024).mkv", i))
+				}
+			} else if scenario != "partial_empty" {
+				for i := range 92 {
+					movie := base
+					movie.TmdbID = 10000 + i
+					movie.Filename = video(first, fmt.Sprintf("Existing %03d.mkv", i))
+					seed(movie)
+				}
+				for id := 701; id <= 706; id++ {
+					video(first, fmt.Sprintf("Accepted (2024) {tmdb-%d}.mkv", id))
+				}
+				switch scenario {
+				case "ai_verification":
+					video(first, "Unknown Alpha (2024).mkv")
+					video(first, "Unknown Beta (2024).mkv")
+				default:
+					video(first, "Zeta (2024) {tmdb-799}.mkv")
+				}
+			}
+			const sentinel = "2026-01-01 00:00"
+			if err := a.db.SetState(t.Context(), "last_scan_at", sentinel); err != nil {
+				t.Fatal(err)
+			}
+			before, err := a.db.GetAllMovies(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeProtected, err := a.db.GetMovieByFilename(t.Context(), protected.Filename)
+			if err != nil || beforeProtected == nil || beforeProtected.NeedsReview {
+				t.Fatalf("manual confirmation: %v / %v", beforeProtected, err)
+			}
+			_, beforeHint, err := a.db.GetMovieAndReviewCandidate(t.Context(), b1.Filename)
+			if err != nil || !beforeHint.Valid() {
+				t.Fatalf("review candidate setup: %v / %v", beforeHint, err)
+			}
+
+			var wire stage9Wire
+			var restored atomic.Bool
+			ready := make(chan struct{})
+			detailsReturned := 0
+			a.tmdbClient = tmdb.NewClient(a.cfg)
+			defer a.tmdbClient.Close()
+			a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Hostname() != "api.themoviedb.org" {
+					return nil, fmt.Errorf("unexpected mock host")
+				}
+				wire.mu.Lock()
+				wire.physical++
+				if wire.auth > 0 {
+					wire.after++
+				}
+				wire.mu.Unlock()
+
+				id, _ := strconv.Atoi(filepath.Base(r.URL.Path))
+				query := r.URL.Query().Get("query")
+				status, body := http.StatusOK, `{"results":[]}`
+				switch {
+				case scenario == "search401":
+					status = 401
+				case scenario == "search403":
+					status = 403
+				case scenario == "ai_verification" && query == "Verified Proposal":
+					status = 401
+				case (scenario == "late_details" || (scenario == "restored" && !restored.Load())) && id == 799:
+					select {
+					case <-ready:
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+					time.Sleep(75 * time.Millisecond)
+					status = 401
+				case id > 0:
+					body = fmt.Sprintf(`{"id":%d,"title":"Назва прийнятого фільму","original_title":"Accepted","original_language":"uk","release_date":"2024-01-01","overview":"Український опис нового фільму.","vote_count":20,"vote_average":7.5,"credits":{"cast":[]}}`, id)
+					if id >= 701 && id <= 706 {
+						wire.mu.Lock()
+						detailsReturned++
+						if detailsReturned == 6 {
+							close(ready)
+						}
+						wire.mu.Unlock()
+					}
+				}
+				if status == 401 || status == 403 {
+					wire.mu.Lock()
+					wire.auth++
+					wire.mu.Unlock()
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			}))
+			if scenario == "ai_verification" {
+				a.cfg.GeminiAPIKey, a.cfg.GeminiModels = "stage9-fake-ai-secret", []string{"gemini-2.5-flash"}
+				a.aiModelsCache = a.cfg.GeminiModels
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if !strings.HasSuffix(r.URL.Path, ":generateContent") {
+						t.Errorf("unexpected AI route")
+						w.WriteHeader(404)
+						return
+					}
+					wire.mu.Lock()
+					wire.ai++
+					wire.mu.Unlock()
+					reply := `[{"request_id":"recognition-0","action":"propose","search_title":"Verified Proposal","year":2024,"media_type":"movie"},{"request_id":"recognition-1","action":"propose","search_title":"Verified Proposal","year":2024,"media_type":"movie"}]`
+					fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, reply)
+				}))
+				defer server.Close()
+				t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+				a.aiClient = ai.NewClient(a.cfg)
+			}
+
+			messages := captureScanFinishedMessages(a)
+			measure := func() map[string]any {
+				t.Helper()
+				started := time.Now()
+				a.RunScan()
+				a.wg.Wait()
+				ms := time.Since(started).Milliseconds()
+				after, err := a.db.GetAllMovies(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				lookup := make(map[string]storage.Movie)
+				for _, m := range after {
+					lookup[m.Filename] = m
+				}
+				lost, deleted, newIDs, placeholders := 0, 0, 0, 0
+				prior := make(map[string]bool)
+				for _, m := range before {
+					prior[m.Filename] = true
+					actual, ok := lookup[m.Filename]
+					if !ok {
+						deleted++
+					}
+					if m.TmdbID > 0 && (!ok || actual.TmdbID != m.TmdbID || actual.MediaType != m.MediaType) {
+						lost++
+					}
+				}
+				var newMovies []storage.Movie
+				for _, m := range after {
+					if prior[m.Filename] {
+						continue
+					}
+					if m.TmdbID > 0 {
+						newIDs++
+						newMovies = append(newMovies, m)
+					} else {
+						placeholders++
+					}
+				}
+				_, finalHint, err := a.db.GetMovieAndReviewCandidate(t.Context(), b1.Filename)
+				if err != nil {
+					t.Fatal(err)
+				}
+				posters := 0
+				for _, p := range []string{protected.LocalPosterPath, b1.LocalPosterPath} {
+					if _, err := os.Stat(p); err == nil {
+						posters++
+					} else if !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+				}
+				html, err := os.ReadFile(a.cfg.HTMLPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result := map[string]any{"duration_ms": ms, "rows_before": len(before), "rows_after": len(after),
+					"physical": wire.physical, "auth": wire.auth, "after_mock_auth_response": wire.after, "ai": wire.ai,
+					"new_identities": newIDs, "new_placeholders": placeholders, "lost_identities": lost,
+					"deleted": deleted, "posters_preserved": posters,
+					"manual_unchanged": lookup[protected.Filename] == *beforeProtected, "b1_unchanged": finalHint == beforeHint,
+					"showcase_manual":   strings.Contains(string(html), protected.TitleUA),
+					"showcase_b1":       strings.Contains(string(html), b1.TitleEN),
+					"last_scan_changed": a.db.GetState(t.Context(), "last_scan_at") != sentinel,
+					"finish_events":     len(messages()), "new_movies": newMovies}
+				wire.physical, wire.auth, wire.after, wire.ai = 0, 0, 0, 0
+				before = after
+				return result
+			}
+			result := []map[string]any{measure()}
+			if scenario == "restored" {
+				restored.Store(true)
+				result = append(result, measure())
+			}
+			data, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(out, "metrics.json"), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

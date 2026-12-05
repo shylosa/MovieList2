@@ -54,6 +54,27 @@ def legacy_scan(scan="legacy", snapshots=(), **summary):
 
 
 class AnalyzeLogsTest(unittest.TestCase):
+    def test_scan_reliability_separates_skipped_from_physical_requests(self):
+        events = schema2()
+        scope = {name: events[1][name] for name in ("scan_id", "session_id", "log_schema_version", "time")}
+        events[-1:-1] = [
+            {**scope, "msg": "tmdb_scan_authorization_failed", "operation_id": "scan",
+             "endpoint": "/3/movie/42/credits", "http_status": 403, "reason_code": "tmdb_access_forbidden",
+             "other_in_flight": 1, "physical_attempts_at_failure": 2},
+            {**scope, "msg": "scan_source_cleanup", "source_id": "hashed", "source_state": "complete_empty",
+             "video_count": 0, "known_count": 2, "protected_count": 2, "deleted_count": 0, "cleanup": "skipped"},
+        ]
+        events[-1].update(outcome="tmdb_authorization_error", planned_total=4, recognition_not_started=3,
+                          tmdb_api={"logical": 3, "physical_attempts": 2, "skipped_logical": 1})
+        scan = analyze(self.write(events))[0]["scan"]
+        reliability = scan["reliability"]
+        self.assertEqual(scan["http"]["tmdb.search"], 2)
+        self.assertEqual(reliability["tmdb_api"]["skipped_logical"], 1)
+        self.assertEqual(reliability["authorization_failure"]["http_status"], 403)
+        self.assertEqual(reliability["sources"][0]["protected_count"], 2)
+        self.assertEqual(reliability["files"]["not_started"], 3)
+        self.assertEqual(reliability["files"]["committed"], 1)
+
     def test_localization_counts_use_field_outcomes_and_persistence(self):
         events = schema2()
         shared = {"msg": "localization_result", "log_schema_version": 2, "session_id": "session",

@@ -54,6 +54,11 @@ func (a *App) recognizeAutomaticScan(ctx context.Context, paths []string) automa
 
 	// 🛡️ Єдиний Writer для SQLite: збирає батч і пише транзакцією
 	moviesToSave, geminiQueue, translationQueue := a.processScanResults(ctx, resultsChan)
+	if tmdb.ScanAuthorizationError(ctx) != nil {
+		moviesToSave = slices.DeleteFunc(moviesToSave, func(movie storage.Movie) bool {
+			return movie.TmdbID == 0
+		})
+	}
 	// Зберігаємо всіх знайдених одним запитом
 	if len(moviesToSave) > 0 {
 		guards := make(map[string]bool)
@@ -83,7 +88,13 @@ func (a *App) recognizeAutomaticScan(ctx context.Context, paths []string) automa
 	// Спроба 2: Gemini для тих що TMDB не знайшов
 	utils.LoggerWithTrace(ctx).Info("scan_stage_completed", "stage", "tmdb_recognition",
 		"duration_ms", time.Since(tmdbStarted).Milliseconds())
-	if ctx.Err() == nil && len(geminiQueue) > 0 {
+	if len(geminiQueue) > 0 && tmdb.ScanAuthorizationError(ctx) != nil {
+		for _, path := range geminiQueue {
+			unit := recognitionUnitFor(ctx, a.getFileIdentifier(path))
+			unit.outcome, unit.reason = "cancelled", "tmdb_authorization_stopped"
+			tmdb.CountStoppedFallback(ctx)
+		}
+	} else if ctx.Err() == nil && len(geminiQueue) > 0 {
 		aiStarted := time.Now()
 		slices.Sort(geminiQueue)
 		a.logFront(fmt.Sprintf("🤖 Черга Gemini: %d файлів", len(geminiQueue)))
@@ -143,9 +154,13 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 	}
 	groupTV := detectGroupedTV(ctx, groupPaths)
 
+dispatch:
 	for _, path := range paths {
 		if ctx.Err() != nil {
 			a.logFront("🛑 Процес сканування перервано.")
+			break
+		}
+		if tmdb.ScanAuthorizationError(ctx) != nil {
 			break
 		}
 
@@ -154,7 +169,10 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 		case sem <- struct{}{}:
 		case <-ctx.Done():
 			wg.Done()
-			continue
+			break dispatch
+		case <-tmdb.ScanAPIDone(ctx):
+			wg.Done()
+			break dispatch
 		}
 
 		go func() {
@@ -169,7 +187,7 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 				}
 			}()
 
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || tmdb.ScanAuthorizationError(ctx) != nil {
 				return
 			}
 
@@ -216,6 +234,17 @@ func (a *App) runTMDBScan(ctx context.Context, paths []string) <-chan scanResult
 			unit.parsed = parsed
 			unit.lookup = a.tmdbClient.NewFileRecognition(fileCtx, parsed, path)
 			info, unresolved, err := unit.lookup.Lookup()
+			var auth *tmdb.AuthorizationError
+			if errors.As(err, &auth) {
+				unit.outcome, unit.reason = "api_error", auth.Reason()
+				tmdb.CountStoppedFallback(fileCtx)
+				return
+			}
+			if err != nil && tmdb.ScanAuthorizationError(ctx) != nil {
+				unit.outcome, unit.reason = "cancelled", "tmdb_authorization_stopped"
+				tmdb.CountStoppedFallback(fileCtx)
+				return
+			}
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				unit.outcome = "cancelled"
 				return
@@ -436,6 +465,14 @@ func (a *App) processGeminiQueue(ctx context.Context, paths []string, client *ai
 func (a *App) processAIQueue(ctx, stage context.Context, paths []string, client *ai.Client) []string {
 	var accepted []string
 	for i := 0; i < len(paths) && stage.Err() == nil; i += recognitionBatchSize {
+		if tmdb.ScanAuthorizationError(stage) != nil {
+			for _, path := range paths[i:] {
+				unit := recognitionUnitFor(ctx, a.getFileIdentifier(path))
+				unit.outcome, unit.reason = "cancelled", "tmdb_authorization_stopped"
+				tmdb.CountStoppedFallback(ctx)
+			}
+			break
+		}
 		batch := paths[i:min(i+recognitionBatchSize, len(paths))]
 		a.logFront(fmt.Sprintf("AI: %d/%d (%d)", i/recognitionBatchSize+1, (len(paths)+recognitionBatchSize-1)/recognitionBatchSize, len(batch)))
 		utils.LoggerWithTrace(stage).Info("recognition_queue_batch", "size", len(batch), "index", i/recognitionBatchSize+1)
@@ -522,6 +559,11 @@ func (a *App) recognizeAIBatch(ctx, stage context.Context, paths []string, clien
 	results, batchErr := client.RecognizeBulk(batchCtx, input)
 	for i, unit := range pending {
 		name := filenames[i]
+		if tmdb.ScanAuthorizationError(stage) != nil {
+			unit.outcome, unit.reason = "cancelled", "tmdb_authorization_stopped"
+			tmdb.CountStoppedFallback(stage)
+			continue
+		}
 		if stage.Err() != nil || i >= len(results) || results[i] == nil {
 			unit.outcome, unit.reason = "incomplete", incompleteRecognitionReason(stage, batchCtx, batchErr)
 			if unit.reason == "ai_batch_failed" {
@@ -531,6 +573,11 @@ func (a *App) recognizeAIBatch(ctx, stage context.Context, paths []string, clien
 		}
 		verifyCtx := budgetedRecognitionContext(stage, name, "ai_verification")
 		movie, candidate, reason, err := verifyRecognitionAction(verifyCtx, unit.lookup, name, results[i])
+		if auth := tmdb.ScanAuthorizationError(stage); auth != nil {
+			unit.outcome, unit.reason = "api_error", auth.Reason()
+			tmdb.CountStoppedFallback(stage)
+			continue
+		}
 		if stage.Err() != nil {
 			unit.outcome, unit.reason = "incomplete", ai.BudgetReason(stage)
 			continue

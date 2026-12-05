@@ -498,8 +498,9 @@ EventsOn('scan-finished', (msg, scope) => {
     libraryScan.disabled = false;
     clearInterval(scanTimerInterval);
     if (scope === 'individual_fix') logToConsole(msg);
+    else if (scope === 'scan_incomplete') logToConsole(msg, "log-warn");
     else logToConsole(`\n✅ ${msg}`, "log-success");
-    cStatus.innerText = "Готово";
+    cStatus.innerText = scope === 'scan_incomplete' ? "Сканування не завершено" : "Готово";
 
     // 🟢 ЗМІНА 4: Робимо кнопку СТОП знову сірою після завершення (або скасування)
     const btnStop = document.getElementById('btn-stop-scan');

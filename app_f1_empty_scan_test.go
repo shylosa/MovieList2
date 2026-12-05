@@ -331,7 +331,7 @@ func TestF1SingleMissingFileStillCleaned(t *testing.T) {
 // випадок: захист окремого порожнього джерела потребує окремої користувацької
 // політики (див. docs/reports/F1_EMPTY_SCAN_FIX.md), яку не можна безпечно
 // вивести з самого факту порожньої папки.
-func TestF1PartiallyEmptySourceKeepsNormalCleanupSemantics(t *testing.T) {
+func TestF1PartiallyEmptySourceProtectsItsRecords(t *testing.T) {
 	a, dir := newTestAppDB(t, nil)
 	first := filepath.Join(dir, "first")
 	second := filepath.Join(dir, "second")
@@ -356,9 +356,19 @@ func TestF1PartiallyEmptySourceKeepsNormalCleanupSemantics(t *testing.T) {
 	if keyA == keyB {
 		t.Fatalf("keys must differ: %q", keyA)
 	}
+	poster := filepath.Join(a.cfg.PostersDir, "source-b.jpg")
+	if err := os.WriteFile(poster, []byte("poster"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	protected := storage.Movie{Filename: keyB, TmdbID: 200, TitleUA: "Другий фільм", TitleEN: "MovieB",
+		Plot: "Український опис", Genres: "Драма", Cast: "Актор", VoteAverage: 7.5, VoteCount: 10,
+		MediaType: "movie", NeedsReview: true, ReviewReason: "existing_review", RecognitionSource: "manual",
+		LocalPosterPath: poster}
+	missing := a.getFileIdentifier(filepath.Join(first, "Missing.mkv"))
 	movies := []storage.Movie{
 		{Filename: keyA, TmdbID: 100, TitleEN: "MovieA", VoteCount: 10, MediaType: "movie"},
-		{Filename: keyB, TmdbID: 200, TitleEN: "MovieB", VoteCount: 10, MediaType: "movie"},
+		protected,
+		{Filename: missing, TmdbID: 300, TitleEN: "Missing", VoteCount: 10, MediaType: "movie"},
 	}
 	if err := a.db.SaveMoviesBatch(context.Background(), movies); err != nil {
 		t.Fatal(err)
@@ -372,15 +382,27 @@ func TestF1PartiallyEmptySourceKeepsNormalCleanupSemantics(t *testing.T) {
 	if m, err := a.db.GetMovieByFilename(context.Background(), keyA); err != nil || m == nil {
 		t.Fatalf("запис наявного файлу втрачено: movie=%+v err=%v", m, err)
 	}
-	// Другий heiсточник порожній → його запис видалено за штатною семантикою.
-	if m, err := a.db.GetMovieByFilename(context.Background(), keyB); err != nil || m != nil {
-		t.Fatalf("очікувалось штатне видалення запису спорожнілого джерела: movie=%+v err=%v", m, err)
+	assertMovieFieldsPreserved(t, a, protected)
+	if _, err := os.Stat(poster); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := a.db.GetMovieByFilename(context.Background(), missing); err != nil || m != nil {
+		t.Fatalf("відсутній файл непорожнього джерела: movie=%+v err=%v", m, err)
 	}
 	msgs := getFinished()
-	if len(msgs) != 1 || msgs[0] != "Змін не знайдено." {
+	if len(msgs) != 1 || !strings.Contains(msgs[0], "Очищення пропущено") {
 		t.Fatalf("scan-finished events = %v", msgs)
 	}
+	if got := a.db.GetState(context.Background(), "last_scan_at"); got != "" {
+		t.Fatal("неповне сканування записало last_scan_at")
+	}
+	if err := os.WriteFile(filepath.Join(second, "MovieB.mkv"), []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.RunScan()
+	a.wg.Wait()
+	assertMovieFieldsPreserved(t, a, protected)
 	if got := a.db.GetState(context.Background(), "last_scan_at"); got == "" {
-		t.Fatal("успішне сканування зі змінами не записало last_scan_at")
+		t.Fatal("відновлене джерело не дало завершити штатний скан")
 	}
 }

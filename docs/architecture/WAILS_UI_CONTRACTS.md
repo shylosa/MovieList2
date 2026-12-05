@@ -20,7 +20,7 @@
 | --- | --- |
 | `scan-started` | Без payload. Скан або `FixSelected` запускає busy стан і STOP. |
 | `scan-progress` | `{current,total,filename}`. UI показує прогрес поточного етапу. |
-| `scan-finished` | Рядок повідомлення. UI знімає busy, припиняє таймер, перечитує каталог і статистику. Повернення promise від `RunScan` не замінює цю подію. |
+| `scan-finished` | Перший аргумент містить текст. Для неповного завершення другий аргумент `scan_incomplete` вмикає попередження в UI. Обидва результати знімають busy, припиняють таймер і перечитують каталог та статистику. Повернення promise від `RunScan` не замінює цю подію. |
 | `log-message` | Рядок до «Активності». |
 | `github-sync-started` / `github-sync-finished` | Початок без payload, завершення `{success,message}`. Керує станом експорту. |
 | `movie-updated` | `{filename,tmdb_id}`. Фонове доповнення кандидата або Repair повідомляє UI про оновлення. |

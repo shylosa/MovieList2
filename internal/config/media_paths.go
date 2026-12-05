@@ -66,3 +66,23 @@ func (c *Config) ResolveMediaPath(identifier string) string {
 	}
 	return filepath.Join(c.MediaFolderPath, filepath.FromSlash(identifier))
 }
+
+// ScannedMediaPath resolves a stored key only when its namespace is known.
+// ResolveMediaPath's display fallback is unsuitable for destructive cleanup.
+func (c *Config) ScannedMediaPath(identifier string) (string, bool) {
+	root, relative := c.MediaFolderPath, identifier
+	if strings.HasPrefix(identifier, "source:") {
+		root = ""
+		for _, candidate := range c.ScanRoots() {
+			if suffix, ok := strings.CutPrefix(identifier, sourcePrefix(candidate)); ok {
+				root, relative = candidate, suffix
+				break
+			}
+		}
+	}
+	relative = filepath.FromSlash(relative)
+	if root == "" || !filepath.IsLocal(relative) {
+		return "", false
+	}
+	return filepath.Join(root, relative), true
+}

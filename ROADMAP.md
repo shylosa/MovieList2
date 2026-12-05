@@ -21,8 +21,8 @@
    - **Stage 6/7.4 — PARTIAL офлайн.** Усунуто відсів доступної форми для OCR-року, додано фінальний recovery після AI propose, статистичний вибір рівнозначних movie і діагностику рішень. Повнота записаних відповідей обмежує оцінку цілей для 104 файлів. [Звіт Stage 6/7.4](docs/reports/RECOGNITION_FINALIZATION.md)
    - **Stage 6/7.5 — REJECT за коректністю.** Незалежне рев’ю відтворило хибні identity без review у бюджеті AI Details та OCR recovery. [Звіт Stage 6/7.5](docs/reports/EARLY_CANDIDATE_PRIORITIZATION.md) · [Незалежне рев’ю](docs/reports/EARLY_CANDIDATE_PRIORITIZATION_REVIEW.md)
    - **Stage 6/7.5.1.** Виправлено порядок Details, оцінку кандидатів поза бюджетом відносно підтвердженого лідера, походження OCR-доказу та діагностику. Реальне приймання на 104 файлах відкрите. [Регресійний звіт та офлайн-вердикт](docs/reports/EARLY_CANDIDATE_PRIORITIZATION_REGRESSION_FIX.md)
-4. Захист від TMDB request storm при 401/403.
-5. Захист від частково порожнього сканування. F1 покриває нульовий загальний результат за наявних записів, а частково порожній обхід є окремим сценарієм. [Звіт F1](docs/reports/F1_EMPTY_SCAN_FIX.md)
+4. **Stage 9.1** реалізує зупинку TMDB API в межах поточного скану при 401/403 і зберігає вже підтверджені результати. [Офлайн A/B і вердикт Stage 9](docs/reports/RELIABILITY_HARDENING.md)
+5. **Stage 9.2** захищає частково порожні та невизначені джерела, включно з їхніми постерами. Штатне очищення працює для повністю обстежених непорожніх джерел. [Звіт Stage 9](docs/reports/RELIABILITY_HARDENING.md) · [Історичний звіт F1](docs/reports/F1_EMPTY_SCAN_FIX.md)
 6. Передавання TMDB-кандидатів до AI. Реалізовано в Stage 6/7, підсумок офлайн-перевірок наведено в звіті.
 7. Єдиний AI-контракт і ручне відновлення. Реалізовано перевірку `select` і `propose`, B1/B2/B3, обмежену pagination та виправлення з картки. Реальне приймання відкрите. [Звіт Stage 6/7](docs/reports/AI_RECOGNITION_AND_MANUAL_RECOVERY.md)
 8. Комплексне приймання та випуск MovieList 3.1.0.

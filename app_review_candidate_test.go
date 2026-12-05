@@ -198,31 +198,44 @@ func assertNullReviewCandidate(t *testing.T, path, filename string) {
 }
 
 func TestVariantsReturnsStoredHintOnPartialTMDBError(t *testing.T) {
-	a, dir := newTestAppDB(t, nil)
-	a.ctx = t.Context()
-	a.cfg.MediaFolderPath, a.cfg.PostersDir = dir, t.TempDir()
-	a.cfg.TMDBAPIKey = "fixture"
-	a.tmdbClient = tmdb.NewClient(a.cfg)
-	const file = "Zabiraja.Chjensa.2009.mkv"
-	hint := storage.ReviewCandidate{TMDBID: 25405, MediaType: "movie", Title: "Taking Chance", Year: 2009}
-	if _, err := a.db.SaveUnconfirmedRecognition(t.Context(), []storage.Movie{buildUnresolvedMovie(file, file)},
-		nil, map[string]storage.ReviewCandidate{file: hint}); err != nil {
-		t.Fatal(err)
-	}
-	var calls []string
-	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		calls = append(calls, req.URL.Path+" "+req.URL.Query().Get("page"))
-		if req.URL.Path == "/3/search/movie" {
-			return fixtureResponse(`{"total_pages":3,"results":[{"id":2,"title":"Weak match","release_date":"2009-01-01"}]}`)
-		}
-		return &http.Response{StatusCode: 401, Body: http.NoBody}, nil
-	}))
-	got, err := a.SearchTMDBVariants(CandidateSearchRequest{Filename: file, MediaType: "auto"})
-	wantCalls := []string{"/3/search/movie ", "/3/search/tv ", "/3/search/tv ", "/3/search/tv "}
-	if err != nil || got.Warning == "" || len(got.Candidates) != 2 ||
-		got.Candidates[0].TMDBID != 2 || got.Candidates[1].TMDBID != 25405 ||
-		!slices.Equal(calls, wantCalls) {
-		t.Fatalf("result=%+v err=%v requests=%v", got, err, calls)
+	for _, tc := range []struct {
+		name               string
+		status, tvAttempts int
+	}{
+		{"retryable", http.StatusServiceUnavailable, 3},
+		{"authorization", http.StatusUnauthorized, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, dir := newTestAppDB(t, nil)
+			a.ctx = t.Context()
+			a.cfg.MediaFolderPath, a.cfg.PostersDir = dir, t.TempDir()
+			a.cfg.TMDBAPIKey = "fixture"
+			a.tmdbClient = tmdb.NewClient(a.cfg)
+			const file = "Zabiraja.Chjensa.2009.mkv"
+			hint := storage.ReviewCandidate{TMDBID: 25405, MediaType: "movie", Title: "Taking Chance", Year: 2009}
+			if _, err := a.db.SaveUnconfirmedRecognition(t.Context(), []storage.Movie{buildUnresolvedMovie(file, file)},
+				nil, map[string]storage.ReviewCandidate{file: hint}); err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls = append(calls, req.URL.Path+" "+req.URL.Query().Get("page"))
+				if req.URL.Path == "/3/search/movie" {
+					return fixtureResponse(`{"total_pages":3,"results":[{"id":2,"title":"Weak match","release_date":"2009-01-01"}]}`)
+				}
+				return &http.Response{StatusCode: tc.status, Body: http.NoBody}, nil
+			}))
+			got, err := a.SearchTMDBVariants(CandidateSearchRequest{Filename: file, MediaType: "auto"})
+			wantCalls := []string{"/3/search/movie "}
+			for range tc.tvAttempts {
+				wantCalls = append(wantCalls, "/3/search/tv ")
+			}
+			if err != nil || got.Warning == "" || len(got.Candidates) != 2 ||
+				got.Candidates[0].TMDBID != 2 || got.Candidates[1].TMDBID != 25405 ||
+				!slices.Equal(calls, wantCalls) {
+				t.Fatalf("result=%+v err=%v requests=%v", got, err, calls)
+			}
+		})
 	}
 }
 

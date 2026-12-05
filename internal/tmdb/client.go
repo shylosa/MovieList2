@@ -175,6 +175,10 @@ func (c *Client) waitForRateLimit(ctx context.Context) error {
 }
 
 func searchCancellation(ctx context.Context, err error) error {
+	var authorization *AuthorizationError
+	if errors.As(err, &authorization) {
+		return authorization
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -191,6 +195,10 @@ func (c *Client) doRequestWithRetry(ctx context.Context, url string, target any)
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		err := c.doRequestAttempt(ctx, url, target, attempt+1)
 		if canceled := searchCancellation(ctx, err); canceled != nil {
+			if attempt > 0 && errors.Is(err, errScanAPIStopped) ||
+				attempt < maxRetries-1 && !errors.Is(err, errScanAPIStopped) {
+				countStoppedRetry(ctx)
+			}
 			return canceled
 		}
 		if err == nil {
@@ -219,6 +227,10 @@ func (c *Client) doRequestWithRetry(ctx context.Context, url string, target any)
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case <-ScanAPIDone(ctx):
+			timer.Stop()
+			countStoppedRetry(ctx)
+			return context.Canceled
 		}
 		backoff *= 2 // експоненціальний backoff
 	}
@@ -658,18 +670,47 @@ func (c *Client) doRequest(ctx context.Context, url string, target any) error {
 }
 
 func (c *Client) doRequestAttempt(ctx context.Context, url string, target any, attempt int) (requestErr error) {
-	if err := c.waitForRateLimit(ctx); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return fmt.Errorf("doRequest: %w", err)
 	}
 	path := req.URL.Path
+	api := req.URL.Hostname() == "api.themoviedb.org"
+	var scope *ScanAuthorization
+	requestCtx := ctx
+	if api {
+		scope = scanAuthorization(ctx)
+	}
+	if scope != nil {
+		scope.startLogical(attempt)
+		if scope.ctx.Err() != nil {
+			return scope.reject(attempt)
+		}
+		child, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(scope.ctx, cancel)
+		defer cancel()
+		defer stop()
+		requestCtx = child
+		req = req.WithContext(requestCtx)
+	}
+	if err := c.waitForRateLimit(requestCtx); err != nil {
+		if scope != nil && ScanAuthorizationError(ctx) != nil {
+			return scope.reject(attempt)
+		}
+		return err
+	}
+	if err := requestCtx.Err(); err != nil {
+		if scope != nil && ScanAuthorizationError(ctx) != nil {
+			return scope.reject(attempt)
+		}
+		return err
+	}
+	if scope != nil {
+		if err := scope.admit(ctx, attempt); err != nil {
+			return err
+		}
+		defer scope.complete()
+	}
 	if strings.HasSuffix(path, "/search/movie") || strings.HasSuffix(path, "/search/tv") {
 		c.searchCalls.Add(1)
 	} else if isDetailsRequestPath(path) {
@@ -695,6 +736,17 @@ func (c *Client) doRequestAttempt(ctx context.Context, url string, target any, a
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		redirectedAway := resp.Request != nil && resp.Request.Response != nil &&
+			resp.Request.URL.Hostname() != req.URL.Hostname()
+		if api && !redirectedAway &&
+			(resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			authorization := &AuthorizationError{Status: resp.StatusCode, Endpoint: path}
+			// Close admission as soon as the status is known, before response cleanup.
+			if scope != nil {
+				scope.fail(ctx, authorization)
+			}
+			return authorization
+		}
 		if resp.StatusCode == http.StatusNotFound {
 			return ErrNotFound
 		}

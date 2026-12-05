@@ -97,7 +97,7 @@ func TestScanInventoryGroupsEpisodesBehindOneRepresentative(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	paths, folders, err := a.getDiskFiles(t.Context())
+	paths, folders, _, err := a.getDiskFiles(t.Context())
 	if err != nil || len(paths) != 1 || filepath.Base(paths[0]) != "Beacon.02.mkv" {
 		t.Fatalf("disk paths = %v, error = %v", paths, err)
 	}

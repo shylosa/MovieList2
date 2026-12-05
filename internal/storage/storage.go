@@ -645,22 +645,40 @@ func (db *DB) CleanMissingMovies(ctx context.Context, actualFiles []string) (int
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	deleted, err := db.DeleteMissingMovieKeys(ctx, toDelete)
+	return len(deleted), err
+}
+
+// DeleteMissingMovieKeys removes only the keys selected from a verified scan.
+func (db *DB) DeleteMissingMovieKeys(ctx context.Context, keys []string) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, ctx.Err()
+	}
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer tx.Rollback()
-	for _, fname := range toDelete {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM movies WHERE filename = ?", fname); err != nil {
+	var deleted []string
+	for _, fname := range keys {
+		result, err := tx.ExecContext(ctx, "DELETE FROM movies WHERE filename = ?", fname)
+		if err != nil {
 			slog.Warn("clean_missing_delete_failed",
 				slog.String("file", fname), slog.Any("error", err))
-			return 0, err
+			return nil, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			deleted = append(deleted, fname)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return nil, err
 	}
-	return len(toDelete), nil
+	return deleted, nil
 }
 
 func (db *DB) CleanOrphanPosters(ctx context.Context, cfg *config.Config) (int, int, error) {
