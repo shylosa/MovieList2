@@ -1,0 +1,261 @@
+{
+  "control_revision": "dbf61d0f99c5589a9a775db1a1857a42ecb02223",
+  "version": "3.0.5",
+  "evidence": "Synthetic TMDB and Gemini HTTP responses; no live traffic",
+  "A": {
+    "metrics": {
+      "CorrectNeeds": 7,
+      "AcceptedTranslations": 2,
+      "FalseUnchangedSuccess": 2,
+      "MisclassifiedRussian": 4,
+      "TrustedRejected": 0,
+      "StylizedPreserved": 1,
+      "SuccessfulRepair": 2,
+      "IdentityChanged": 0,
+      "HTTPGet": 14,
+      "AIInference": 7,
+      "BulkNewPrompt": 0,
+      "RepairNewPrompt": 0
+    },
+    "cases": [
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "bulk_ghosts_unchanged",
+        "needed": true,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Ghosts: The Possession of Button House",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "bulk_coven_localized",
+        "needed": true,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Академія відьом",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "bulk_stylized",
+        "needed": true,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "xXx",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "bulk_master_misclassified",
+        "needed": true,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Мастер и Маргарита",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "bulk_trusted_plot_only",
+        "needed": true,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Аватар",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "repair_ghosts_localized",
+        "needed": true,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Привиди: Одержимість Баттон-хауса",
+        "tmdb_get": 3
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "repair_coven_untranslated",
+        "needed": true,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Coven Academy",
+        "tmdb_get": 3
+      },
+      {
+        "ai_inference": 0,
+        "completed": true,
+        "name": "repair_master_mislabeled",
+        "needed": false,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Мастер и Маргарита",
+        "tmdb_get": 1
+      },
+      {
+        "ai_inference": 0,
+        "completed": true,
+        "name": "repair_gift_ru_fallback",
+        "needed": false,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Подарок",
+        "tmdb_get": 3
+      },
+      {
+        "ai_inference": 0,
+        "completed": true,
+        "name": "repair_lake_ru_fallback",
+        "needed": false,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Дом у озера",
+        "tmdb_get": 3
+      },
+      {
+        "ai_inference": 0,
+        "completed": true,
+        "name": "repair_trusted_fast",
+        "needed": false,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Форсаж",
+        "tmdb_get": 1
+      }
+    ]
+  },
+  "B": {
+    "metrics": {
+      "CorrectNeeds": 11,
+      "AcceptedTranslations": 6,
+      "FalseUnchangedSuccess": 0,
+      "MisclassifiedRussian": 0,
+      "TrustedRejected": 0,
+      "StylizedPreserved": 1,
+      "SuccessfulRepair": 5,
+      "IdentityChanged": 0,
+      "HTTPGet": 16,
+      "AIInference": 10,
+      "BulkNewPrompt": 5,
+      "RepairNewPrompt": 5
+    },
+    "cases": [
+      {
+        "ai_inference": 1,
+        "completed": false,
+        "name": "bulk_ghosts_unchanged",
+        "needed": true,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "Ghosts: The Possession of Button House",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "bulk_coven_localized",
+        "needed": true,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "Академія відьом",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "bulk_stylized",
+        "needed": true,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "xXx",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "bulk_master_misclassified",
+        "needed": true,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "Майстер і Маргарита",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "bulk_trusted_plot_only",
+        "needed": false,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "Аватар",
+        "tmdb_get": 0
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "repair_ghosts_localized",
+        "needed": true,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "Привиди: Одержимість Баттон-хауса",
+        "tmdb_get": 3
+      },
+      {
+        "ai_inference": 1,
+        "completed": false,
+        "name": "repair_coven_untranslated",
+        "needed": true,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "Coven Academy",
+        "tmdb_get": 3
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "repair_master_mislabeled",
+        "needed": true,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "Майстер і Маргарита",
+        "tmdb_get": 3
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "repair_gift_ru_fallback",
+        "needed": true,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "Дарунок",
+        "tmdb_get": 3
+      },
+      {
+        "ai_inference": 1,
+        "completed": true,
+        "name": "repair_lake_ru_fallback",
+        "needed": true,
+        "new_prompt": true,
+        "plot_localized": true,
+        "title": "Будинок біля озера",
+        "tmdb_get": 3
+      },
+      {
+        "ai_inference": 0,
+        "completed": true,
+        "name": "repair_trusted_fast",
+        "needed": false,
+        "new_prompt": false,
+        "plot_localized": true,
+        "title": "Форсаж",
+        "tmdb_get": 1
+      }
+    ]
+  }
+}

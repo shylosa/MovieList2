@@ -2,6 +2,7 @@ package tmdb
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,27 @@ import (
 
 	"golang.org/x/time/rate"
 )
+
+func TestCatalogLocalizationEmbeddedUkrainianTranslation(t *testing.T) {
+	raw := json.RawMessage(`{"id":42,"translations":[
+		{"iso_639_1":"ru","data":{"title":"Подарок","overview":"Что-то произошло."}},
+		{"iso_639_1":"uk","data":{"title":"Дарунок","overview":"Справжня українська історія."}}
+	]}`)
+	title, plot := ukrainianDetailTranslation(raw, MediaTypeMovie, 42)
+	info := MovieInfo{TitleEN: "Gift"}
+	selectCatalogLocalization(&info, map[string]string{"uk-UA": "Подарок"}, nil, title, plot, "en", true)
+	if info.TitleUA != "Дарунок" || info.TitleSource != SourceUKTranslation ||
+		info.Plot != "Справжня українська історія." || info.PlotSource != SourceUKTranslation {
+		t.Fatalf("confirmed Ukrainian translation not used: %+v", info)
+	}
+	if title, plot := ukrainianDetailTranslation(raw, MediaTypeMovie, 43); title != "" || plot != "" {
+		t.Fatalf("ignored mismatched translation ID: %q %q", title, plot)
+	}
+	tv := json.RawMessage(`{"translations":[{"iso_639_1":"uk","data":{"name":"Дарунок"}}]}`)
+	if title, _ := ukrainianDetailTranslation(tv, MediaTypeTV, 42); title != "Дарунок" {
+		t.Fatalf("TV translation was not read: %q", title)
+	}
+}
 
 func TestRefreshDetailsOnlyStoredEntityAndFreshData(t *testing.T) {
 	for _, kind := range []MediaType{MediaTypeMovie, MediaTypeTV} {

@@ -12,7 +12,7 @@ import noPosterUrl from './assets/images/no-poster.jpg';
 import { metadataValues, matchesCollectionSearch } from './metadata.js';
 import { createMetadataPopover } from './metadata-popover.js';
 import { RepairMetadata } from '../wailsjs/go/main/App.js';
-import { candidateConfirmPayload, candidateSearchPayload, fixPayload, reviewReasonLabel, mediaTypeLabel, candidateTMDBURL, formatRuntime, formatTMDBRating, candidateStatus, scanLifecycleTransition, cacheEditorValue, filterAndSortEditorMovies, shouldKeepEditorInspector, updateEditorSelection as changeEditorSelection } from './editor-state.js';
+import { candidateConfirmPayload, candidateSearchPayload, fixPayload, reviewReasonLabel, mediaTypeLabel, candidateTMDBURL, formatRuntime, formatTMDBRating, candidateStatus, scanLifecycleTransition, cacheEditorValue, filterAndSortEditorMovies, shouldKeepEditorInspector, applyMetadataRepair, updateEditorSelection as changeEditorSelection } from './editor-state.js';
 
 document.querySelector('#app').innerHTML = `
   <div class="titlebar">
@@ -698,7 +698,12 @@ async function repairMovieMetadata(filename) {
     refreshRepairViews();
     try {
         const result = await RepairMetadata(filename);
-        allMovies = allMovies.map(item => item.filename === filename ? result.movie : item);
+        const repaired = applyMetadataRepair(allMovies, movie, result.movie);
+        if (repaired === allMovies) {
+            metadataRepairFeedback.delete(filename);
+            return;
+        }
+        allMovies = repaired;
         metadataRepairFeedback.set(filename, result.warning ? `Метадані оновлено частково. ${result.warning}` : 'Метадані оновлено.');
         renderLibrary();
         renderFilteredMovies(true);

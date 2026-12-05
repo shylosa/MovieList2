@@ -17,12 +17,13 @@ const maxCastMembers = 5
 var errDetailsIdentity = errors.New("TMDB details identity mismatch")
 
 type detailsIdentity struct {
-	ID            int       `json:"id"`
-	MediaType     MediaType `json:"media_type"`
-	Title         *string   `json:"title"`
-	OriginalTitle *string   `json:"original_title"`
-	Name          *string   `json:"name"`
-	OriginalName  *string   `json:"original_name"`
+	ID               int       `json:"id"`
+	MediaType        MediaType `json:"media_type"`
+	Title            *string   `json:"title"`
+	OriginalTitle    *string   `json:"original_title"`
+	Name             *string   `json:"name"`
+	OriginalName     *string   `json:"original_name"`
+	OriginalLanguage string    `json:"original_language"`
 }
 
 func (d detailsIdentity) verify(kind MediaType, id int) error {
@@ -174,6 +175,7 @@ func (c *Client) catalogMovieDetails(ctx context.Context, id int, originalFilena
 	var firstErr error
 	titles := make(map[string]string, len(langs))
 	plots := make(map[string]string, len(langs))
+	var explicitTitle, explicitPlot, originalLanguage string
 
 	for _, lang := range langs {
 		if err := ctx.Err(); err != nil {
@@ -201,6 +203,10 @@ func (c *Client) catalogMovieDetails(ctx context.Context, id int, originalFilena
 		title := detailsTitle(d.Title)
 		titles[lang] = strings.TrimSpace(title)
 		plots[lang] = strings.TrimSpace(d.Overview)
+		originalLanguage = cmp.Or(originalLanguage, d.OriginalLanguage)
+		if lang == "uk-UA" {
+			explicitTitle, explicitPlot = ukrainianDetailTranslation(d.Translations, MediaTypeMovie, id)
+		}
 
 		if finalInfo == nil {
 			finalInfo = &MovieInfo{
@@ -239,7 +245,8 @@ func (c *Client) catalogMovieDetails(ctx context.Context, id int, originalFilena
 		}
 
 		// Якщо зібрали якісні українські дані - можемо переривати цикл
-		if utils.IsGoodUkrainian(titles["uk-UA"]) && plots["uk-UA"] != "" && utils.IsGoodUkrainian(plots["uk-UA"]) {
+		if (explicitTitle != "" || trustedUKDetails(titles["uk-UA"], finalInfo.TitleEN, originalLanguage, titles["ru-RU"])) &&
+			(explicitPlot != "" || trustedUKDetails(plots["uk-UA"], "", originalLanguage, plots["ru-RU"])) {
 			utils.LoggerWithTrace(ctx).Debug("localization_selected",
 				slog.String("language", lang),
 				slog.String("title", finalInfo.TitleUA),
@@ -252,12 +259,7 @@ func (c *Client) catalogMovieDetails(ctx context.Context, id int, originalFilena
 	if finalInfo == nil {
 		return nil, fmt.Errorf("не вдалося отримати деталі фільму %d: %w", id, firstErr)
 	}
-	finalInfo.TitleUA = preferredLocalizedText(titles["uk-UA"], titles["en-US"], titles["ru-RU"])
-	finalInfo.Plot = preferredLocalizedText(plots["uk-UA"], plots["ru-RU"], plots["en-US"])
-	if root != nil {
-		finalInfo.TitleUA = coalesce(finalInfo.TitleUA, titles["uk-UA"], finalInfo.TitleEN)
-		finalInfo.Plot = coalesce(finalInfo.Plot, plots["uk-UA"])
-	}
+	selectCatalogLocalization(finalInfo, titles, plots, explicitTitle, explicitPlot, originalLanguage, root != nil)
 
 	if finalInfo.PosterURL != "" && originalFilename != "" {
 		lp, err := c.DownloadPoster(ctx, finalInfo.PosterURL, fmt.Sprintf("%d_%s", finalInfo.TMDBID, originalFilename))
@@ -273,6 +275,7 @@ func (c *Client) catalogMovieDetails(ctx context.Context, id int, originalFilena
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	noteCatalogLocalization(ctx, finalInfo)
 	return finalInfo, nil
 }
 
@@ -287,6 +290,7 @@ func (c *Client) catalogTVDetails(ctx context.Context, id int, originalFilename 
 	var firstErr error
 	titles := make(map[string]string, len(langs))
 	plots := make(map[string]string, len(langs))
+	var explicitTitle, explicitPlot, originalLanguage string
 
 	for _, lang := range langs {
 		if err := ctx.Err(); err != nil {
@@ -314,6 +318,10 @@ func (c *Client) catalogTVDetails(ctx context.Context, id int, originalFilename 
 		title := detailsTitle(d.Name)
 		titles[lang] = strings.TrimSpace(title)
 		plots[lang] = strings.TrimSpace(d.Overview)
+		originalLanguage = cmp.Or(originalLanguage, d.OriginalLanguage)
+		if lang == "uk-UA" {
+			explicitTitle, explicitPlot = ukrainianDetailTranslation(d.Translations, MediaTypeTV, id)
+		}
 
 		if finalInfo == nil {
 			finalInfo = &MovieInfo{
@@ -349,7 +357,8 @@ func (c *Client) catalogTVDetails(ctx context.Context, id int, originalFilename 
 			}
 		}
 
-		if utils.IsGoodUkrainian(titles["uk-UA"]) && plots["uk-UA"] != "" && utils.IsGoodUkrainian(plots["uk-UA"]) {
+		if (explicitTitle != "" || trustedUKDetails(titles["uk-UA"], finalInfo.TitleEN, originalLanguage, titles["ru-RU"])) &&
+			(explicitPlot != "" || trustedUKDetails(plots["uk-UA"], "", originalLanguage, plots["ru-RU"])) {
 			utils.LoggerWithTrace(ctx).Debug("localization_selected",
 				slog.String("language", lang),
 				slog.String("title", finalInfo.TitleUA),
@@ -362,12 +371,7 @@ func (c *Client) catalogTVDetails(ctx context.Context, id int, originalFilename 
 	if finalInfo == nil {
 		return nil, fmt.Errorf("не вдалося отримати деталі серіалу %d: %w", id, firstErr)
 	}
-	finalInfo.TitleUA = preferredLocalizedText(titles["uk-UA"], titles["en-US"], titles["ru-RU"])
-	finalInfo.Plot = preferredLocalizedText(plots["uk-UA"], plots["ru-RU"], plots["en-US"])
-	if root != nil {
-		finalInfo.TitleUA = coalesce(finalInfo.TitleUA, titles["uk-UA"], finalInfo.TitleEN)
-		finalInfo.Plot = coalesce(finalInfo.Plot, plots["uk-UA"])
-	}
+	selectCatalogLocalization(finalInfo, titles, plots, explicitTitle, explicitPlot, originalLanguage, root != nil)
 
 	if finalInfo.PosterURL != "" && originalFilename != "" {
 		lp, err := c.DownloadPoster(ctx, finalInfo.PosterURL, fmt.Sprintf("%d_%s", finalInfo.TMDBID, originalFilename))
@@ -383,6 +387,7 @@ func (c *Client) catalogTVDetails(ctx context.Context, id int, originalFilename 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	noteCatalogLocalization(ctx, finalInfo)
 	return finalInfo, nil
 }
 
@@ -399,21 +404,6 @@ func (c *Client) detailsURL(kind MediaType, id int, language, appendResources st
 		u += "&append_to_response=" + appendResources
 	}
 	return u
-}
-
-func preferredLocalizedText(ukrainian, firstFallback, secondFallback string) string {
-	if !needsInternetTranslation(ukrainian) {
-		return ukrainian
-	}
-	if firstFallback != "" {
-		return firstFallback
-	}
-	return secondFallback
-}
-
-func needsInternetTranslation(text string) bool {
-	language := utils.DetectTextLanguage(text)
-	return language == utils.LanguageUnknown || language == utils.LanguageEnglish || language == utils.LanguageRussian
 }
 
 // loadTypedDetails — єдине завантаження повних деталей через typed movie/tv

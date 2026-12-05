@@ -2,66 +2,62 @@ package main
 
 import (
 	"context"
-	"log/slog"
-	"strings"
+	"errors"
 
-	"movielist-app/internal/storage"
+	"movielist-app/internal/ai"
 	"movielist-app/internal/utils"
 )
 
-func localizationTitleOutcome(movie storage.Movie, title string) string {
-	if title == "" {
-		return "empty"
+func localizationResponseIssue(err error, delivered, duplicate bool) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case err != nil:
+		return "technical_error"
+	case duplicate:
+		return "duplicate_response"
+	case !delivered:
+		return "missing_response"
+	default:
+		return ""
 	}
-	if strings.HasPrefix(strings.TrimSpace(title), "<think>") {
-		return "reasoning_rejected"
-	}
-	if title == movie.TitleUA {
-		if title == movie.TitleEN && needsTranslation(title) {
-			return "original_preserved"
-		}
-		return "unchanged"
-	}
-	if utils.IsGoodUkrainian(movie.TitleUA) {
-		return "trusted_title_preserved"
-	}
-	if utils.HasCyrillic(movie.TitleUA) && !utils.HasCyrillic(title) {
-		return "downgrade_rejected"
-	}
-	if !validLocalizationTitle(title, movie.TitleEN) {
-		return "non_ukrainian_rejected"
-	}
-	if title == movie.TitleEN {
-		return "original_selected"
-	}
-	return "applied"
 }
 
-func (a *App) logLocalizationSnapshot(ctx context.Context, movies []storage.Movie) {
+func logLocalizationResult(ctx context.Context, update localizationUpdate, item, result ai.BulkTranslateItem, sources localizationSources, request ai.LocalizationRequest, persistence string) {
+	ctx = utils.LogScope(ctx, nil, "file_key", utils.FileKey(update.Before.Filename), "batch_id", request.BatchID)
 	logger := utils.LoggerWithTrace(ctx)
-	if !logger.Enabled(ctx, slog.LevelDebug) || ctx.Err() != nil {
-		return
+	saved := persistence == "committed" || persistence == "unchanged"
+	titleSource := sources.title
+	if item.Title != "" && update.Before.TitleUA == "" {
+		titleSource = "original"
 	}
-	filenames := make([]string, 0, len(movies))
-	for _, movie := range movies {
-		if ctx.Err() != nil {
-			return
-		}
-		filenames = append(filenames, movie.Filename)
+	reason := update.TitleOutcome
+	if persistence == "stale_snapshot" || persistence == "write_error" {
+		reason = persistence
+	} else if item.Plot != "" && update.PlotOutcome != "applied" && (item.Title == "" || update.TitleOutcome == "applied" || update.TitleOutcome == "original_preserved") {
+		reason = update.PlotOutcome
 	}
-	saved, err := a.db.GetMoviesByFilenames(ctx, filenames)
-	if err != nil {
-		logger.Debug("localization_snapshot_failed", slog.Bool("cancelled", ctx.Err() != nil))
-		return
+	initialTitle := update.Before.TitleUA
+	if item.Title != "" {
+		initialTitle = item.Title
 	}
-	for _, filename := range filenames {
-		if ctx.Err() != nil {
-			return
-		}
-		if movie, ok := saved[filename]; ok {
-			logger.Debug("localization_saved", slog.String("file", filename), slog.Int("tmdb_id", movie.TmdbID),
-				slog.String("media_type", movie.MediaType), slog.String("title_ua", movie.TitleUA),
-				slog.Bool("title_ukrainian", utils.IsGoodUkrainian(movie.TitleUA)))
-		}
+	fields := []any{
+		"tmdb_id", update.Before.TmdbID, "media_type", update.Before.MediaType,
+		"provider", request.Provider, "model", request.Model,
+		"title_source", titleSource, "plot_source", sources.plot,
+		"initial_title", utils.DiagnosticText(initialTitle),
+		"original_title", utils.DiagnosticText(item.OriginalTitle),
+		"need_title", item.Title != "", "need_plot", item.Plot != "",
+		"returned_title", utils.DiagnosticText(result.Title), "returned_title_language", utils.LocalizationLanguage(result.Title),
+		"returned_plot_language", utils.LocalizationLanguage(result.Plot),
+		"title_outcome", update.TitleOutcome, "plot_outcome", update.PlotOutcome, "reason_code", reason,
+		"persistence", persistence, "localization_complete", saved && localizationCompleted(update),
 	}
+	if saved {
+		fields = append(fields, "saved_title", utils.DiagnosticText(update.Movie.TitleUA),
+			"saved_title_language", utils.LocalizationLanguage(update.Movie.TitleUA))
+	}
+	logger.Info("localization_result", fields...)
 }

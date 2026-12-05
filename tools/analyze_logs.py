@@ -29,6 +29,7 @@ FILE_EVENTS = (
     "locale_candidate_selected", "candidate_selected", "preview_candidate_evaluated",
     "preview_candidate_selected", "manual_exact_candidate_evaluated", "manual_exact_candidate_selected",
     "recognition_saved", "recognition_completed", "manual_correction_completed", "api_request_completed",
+    "localization_result",
     "ai_recognition_contract", "ai_recognition_slot", "ai_recognition_payload", "ai_missing_slots_fallback",
     "ai_tmdb_search", "ai_typed_details_reused", "ai_verification_result", "fix_individual_completed",
     "candidate_search_pagination", "candidate_search_reverse_transliteration",
@@ -85,6 +86,9 @@ TIMELINE_FIELDS = (
     "dominant_candidate", "unverified_competitor", "statistical_tiebreaker",
     "file_title_class", "hypothesis_title_class", "year_class",
     "vote_count", "vote_count_state", "vote_source", "row_vote_count", "row_vote_count_state",
+    "title_source", "plot_source", "initial_title", "need_title", "need_plot", "returned_title",
+    "returned_title_language", "returned_plot_language", "title_outcome", "plot_outcome",
+    "saved_title", "saved_title_language", "localization_complete",
     "pool_size", "details_limit", "outside_budget", "unverified_candidates", "details_slot", "priority_reason",
     "leader_tmdb_id", "leader_vote_count", "winner_vote_count", "hypothesis_title",
     "first_source", "first_vote_count", "second_source", "second_vote_count",
@@ -774,6 +778,21 @@ def manual_report(manual, selected, scans):
     return list(groups.values())
 
 
+def count_localization(counts, event):
+    counts["observed"] += 1
+    title, plot = event.get("title_outcome"), event.get("plot_outcome")
+    persisted = event.get("persistence") in ("committed", "unchanged")
+    counts["titles_requested"] += event.get("need_title") is True
+    counts["titles_localized"] += persisted and title == "applied"
+    counts["trusted_titles_preserved"] += persisted and title == "trusted_title_preserved"
+    counts["original_titles_intentionally_preserved"] += persisted and title == "original_preserved"
+    counts["untranslated_titles"] += title in ("untranslated", "subtitle_untranslated")
+    counts["rejected_titles"] += title in ("reasoning_rejected", "non_ukrainian_rejected")
+    counts["plots_requested"] += event.get("need_plot") is True
+    counts["plots_localized"] += persisted and plot == "applied"
+    counts["incomplete_localization"] += event["localization_complete"] is False
+
+
 def analyze(path, selected_id=None, selected_file=None):
     scans = {}
     session_versions = {}
@@ -781,6 +800,8 @@ def analyze(path, selected_id=None, selected_file=None):
     manual = []
     snapshots = {}
     operations = defaultdict(Counter)
+    scan_localization = defaultdict(Counter)
+    operation_localization = defaultdict(Counter)
     matched_traces, matched_units, matched_batches = set(), set(), set()
     matched_operations = set()
     matched_slots = set()
@@ -792,6 +813,12 @@ def analyze(path, selected_id=None, selected_file=None):
         session, scan_id, schema = scope.session, scope.scan_id, scope.schema
         trace = key(event, "trace_id")
         operation = key(event, "operation_id")
+        if (message == "localization_result" and isinstance(event.get("localization_complete"), bool)
+                and (wanted is None or wanted in catalog_keys(event, schema))):
+            if scan_id:
+                count_localization(scan_localization[(session, scan_id)], event)
+            else:
+                count_localization(operation_localization[(session, operation, key(event, "operation"))], event)
         is_manual = message == "manual_correction_completed" or (message in MANUAL and schema == 1)
         if message == "app_started" and session:
             session_versions[session] = event.get("version")
@@ -861,6 +888,8 @@ def analyze(path, selected_id=None, selected_file=None):
         for line, event, scope in scoped_records(path):
             if event["msg"] not in FILE_EVENTS or (scope.scan_id and not in_selection(scope)):
                 continue
+            if event["msg"] == "localization_result" and wanted not in catalog_keys(event, scope.schema):
+                continue
             batch = key(event, "batch_id")
             request = key(event, "request_id")
             if batch and request and (scope, batch, request) not in matched_slots:
@@ -878,6 +907,13 @@ def analyze(path, selected_id=None, selected_file=None):
         "scans": [{"scan_id": scan.scan_id, "session_id": scan.session_id or None,
                    "started": bool(scan.start), "end_event_seen": bool(scan.end)} for scan in scans.values()],
         "log_anomalies": dict(errors), "manual_corrections": manual,
+        "localization": {
+            "selected_scan": dict(scan_localization[(selected.session_id, selected.scan_id)]) or None if selected else None,
+            "other_operations": [
+                {"session_id": session, "operation_id": operation, "operation": kind, **counts}
+                for (session, operation, kind), counts in operation_localization.items()
+            ],
+        },
         "recognition_recovery_other_operations": recovery_operations.report(),
         "manual_correction_scopes": manual_report(manual, selected, scans),
         "other_operations": [{"session_id": session, "operation_id": operation, "operation": kind, "http": dict(counts)}

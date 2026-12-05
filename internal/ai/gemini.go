@@ -345,32 +345,30 @@ type BulkTranslateItem struct {
 	Plot          string `json:"plot"`
 }
 
+const localizationRules = `Localize metadata for already identified movies and TV series into natural Ukrainian. Do not identify another work.
+For "title", use a known official Ukrainian release title when available. Otherwise translate the original title into natural Ukrainian, using "original_title" as context when provided. Transliterate proper names using Ukrainian conventions. Preserve a brand, acronym, or stylized name only if translation or transliteration is inappropriate. Translate meaningful words and subtitles around it. Keep the meaning, tone and structure. Do not invent an unrelated title or claim an unofficial translation is official.
+Translate the supplied "plot" faithfully. Do not summarize, rewrite or invent facts, characters or events.
+Leave empty "title" and "plot" fields empty. Return one object per input, with the exact "filename" and the fields "title" and "plot". Return only the raw JSON array without explanations.
+Input:
+`
+
 // TranslateBulk виконує пакетний переклад назв та описів за один HTTP-запит.
 func (c *Client) TranslateBulk(ctx context.Context, items []BulkTranslateItem) ([]BulkTranslateItem, error) {
-	if len(items) == 0 {
-		return nil, nil
-	}
-
-	// safe to ignore: BulkTranslateItem contains only JSON-marshalable primitive fields.
-	inputJSON, _ := json.Marshal(items)
-
-	prompt := fmt.Sprintf(`Localize each item to official Ukrainian title (and plot when provided). Keep "filename" unchanged. Use original_title (when provided) as context to find the correct official Ukrainian title. If no official UA title exists, keep original_title in "title". Input:
-%s
-Return ONLY a raw JSON array.`, string(inputJSON))
-	return c.translateObserved(ctx, "localization", items, prompt)
+	return c.translateLocalization(ctx, "localization", items)
 }
 
 // TranslateMetadata localizes supplied fields only; it cannot identify entities.
 func (c *Client) TranslateMetadata(ctx context.Context, items []BulkTranslateItem) ([]BulkTranslateItem, error) {
+	return c.translateLocalization(ctx, "metadata_repair", items)
+}
+
+func (c *Client) translateLocalization(ctx context.Context, operation string, items []BulkTranslateItem) ([]BulkTranslateItem, error) {
 	if len(items) == 0 {
 		return nil, nil
 	}
 	inputJSON, _ := json.Marshal(items)
-	prompt := fmt.Sprintf(`Translate supplied non-empty fields into Ukrainian. This is metadata repair for already identified entities, not movie identification. Keep filename unchanged. Leave empty title/plot fields empty. Translate plot faithfully without inventing facts or creatively rewriting it. Do not generate a plot when the input plot is empty. For title use only a known official Ukrainian title; if unknown preserve original_title, never invent a localized title. Do not translate person names. Return ONLY a raw JSON array with filename, title, plot. Input:
-%s`, string(inputJSON))
-	return c.translateObserved(ctx, "metadata_repair", items, prompt)
+	return c.translateObserved(ctx, operation, items, localizationRules+string(inputJSON))
 }
-
 func (c *Client) translateObserved(ctx context.Context, operation string, items []BulkTranslateItem, prompt string) ([]BulkTranslateItem, error) {
 	ctx, cancel := WithBatchBudget(ctx)
 	defer cancel()

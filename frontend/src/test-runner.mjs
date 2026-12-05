@@ -8,7 +8,7 @@ import './about-dialog.test.mjs';
 import './individual-fix.test.mjs';
 import './editor-variants.test.mjs';
 import { metadataValues, matchesCollectionSearch } from './metadata.js';
-import { shouldKeepEditorInspector } from './editor-state.js';
+import { applyMetadataRepair, shouldKeepEditorInspector } from './editor-state.js';
 
 assert.deepStrictEqual(metadataValues('Драма'), ['Драма']);
 assert.deepStrictEqual(metadataValues('Драма, Фантастика · Трилер'), ['Драма', 'Фантастика', 'Трилер']);
@@ -72,6 +72,22 @@ assert.strictEqual(shouldKeepEditorInspector('A.mkv', repairedMovies, [], true),
 // A deleted record must close its inspector even during a data refresh.
 assert.strictEqual(shouldKeepEditorInspector('C.mkv', repairedMovies.filter(movie => movie.filename !== 'C.mkv'), [], true), false);
 assert.strictEqual(shouldKeepEditorInspector('C.mkv', repairedMovies, filterAndSortEditorMovies(repairedMovies, 'інший запит')), false);
+const repairTarget = {id: 1, filename: 'coven.mkv', tmdb_id: 298505, media_type: 'tv', title_ua: 'Coven Academy'};
+const currentTarget = {...repairTarget, file_path: 'fixture/coven.mkv', needs_review: false};
+const repairResult = {...repairTarget, title_ua: 'Академія відьом', needs_review: true};
+const repairedCatalog = applyMetadataRepair([currentTarget, editorMovies[0]], repairTarget, repairResult);
+assert.deepStrictEqual(repairedCatalog[0], {...currentTarget, title_ua: 'Академія відьом'});
+assert.strictEqual(repairedCatalog[1], editorMovies[0]);
+assert.strictEqual(shouldKeepEditorInspector(repairTarget.filename, repairedCatalog, [], true), true);
+for (const replacement of [
+    {...currentTarget, media_type: 'movie'},
+    {...currentTarget, tmdb_id: 123},
+    {...currentTarget, id: 2},
+    editorMovies[0],
+]) {
+    const catalog = [replacement];
+    assert.strictEqual(applyMetadataRepair(catalog, repairTarget, repairResult), catalog);
+}
 assert.deepStrictEqual(filterAndSortEditorMovies(editorMovies, '', 'all', 'title').map(movie => movie.filename), ['A.mkv', 'B.mkv', 'C.mkv']);
 assert.deepStrictEqual(filterAndSortEditorMovies(editorMovies, '', 'review', 'year').map(movie => movie.filename), ['A.mkv', 'C.mkv']);
 assert.deepStrictEqual(filterAndSortEditorMovies(editorMovies, 'невідомий', 'unresolved').map(movie => movie.filename), ['C.mkv']);

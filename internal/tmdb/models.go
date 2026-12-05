@@ -45,11 +45,13 @@ type MovieInfo struct {
 	TMDBID               int
 	TitleUA              string
 	TitleEN              string // Це насправді OriginalTitle (за базою)
+	TitleSource          string // Походження тексту каталогу, окремо від title evidence.
 	SearchTitle          string // Знайдена локалізована назва (для TitleSimilarity)
 	MatchedAlias         string // Назва-аліас, яка дала найкращий бал при пошуку
 	Year                 string
 	Genres               string
 	Plot                 string
+	PlotSource           string
 	Cast                 string
 	PosterURL            string
 	LocalPosterPath      string

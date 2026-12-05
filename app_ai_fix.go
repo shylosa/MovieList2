@@ -27,7 +27,7 @@ func (a *App) beginScanOperation(operation string) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(a.modelContext(utils.WithOperation(a.ctx, operation)))
 	a.isScanning, a.scanCancel = true, cancel
 	a.wg.Add(1)
-	return ctx, func() {
+	return withCatalogLocalization(ctx), func() {
 		cancel()
 		a.scanMutex.Lock()
 		a.isScanning, a.scanCancel = false, nil
@@ -77,7 +77,7 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 		}
 		if result.Outcome == "accepted" {
 			if a.aiClient != nil {
-				a.processTranslationQueue(ctx, []string{request.Filename}, a.aiClient, map[string]int{request.Filename: movie.TmdbID})
+				a.processTranslationQueue(ctx, []string{request.Filename}, a.aiClient, map[string]localizationIdentity{request.Filename: {movie.TmdbID, movie.MediaType}})
 			}
 			if updated, err := a.db.GetMovieByFilename(a.ctx, request.Filename); err == nil && updated != nil {
 				movie = updated

@@ -1223,7 +1223,7 @@ func candidateSearchYear(parsedYear int, current *storage.Movie) int {
 }
 
 func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr error) {
-	ctx := a.modelContext(utils.WithOperation(a.ctx, "candidate_confirm", "file_key", utils.FileKey(request.Filename)))
+	ctx := withCatalogLocalization(a.modelContext(utils.WithOperation(a.ctx, "candidate_confirm", "file_key", utils.FileKey(request.Filename))))
 	startedAt := time.Now()
 	change := manualCorrection{ctx: ctx, started: startedAt}
 	defer func() { change.finish(resultErr) }()
@@ -1265,7 +1265,7 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr e
 	utils.LoggerWithTrace(ctx).Info("candidate_confirmed",
 		slog.String("file", request.Filename), slog.Int("tmdb_id", request.TMDBID), slog.String("media_type", string(mediaType)),
 		slog.Duration("details_duration", detailsDuration), slog.Duration("foreground_duration", time.Since(startedAt)))
-	needsTranslation := a.aiClient != nil && (existing.TitleUA == "" || needsTranslation(existing.TitleUA) || existing.Plot == "" || needsTranslation(existing.Plot))
+	needsTranslation := a.aiClient != nil && movieNeedsLocalization(ctx, *existing)
 	if info.PosterURL != "" || needsTranslation {
 		filename, expectedID, expectedMediaType := request.Filename, request.TMDBID, string(mediaType)
 		posterURL := info.PosterURL
@@ -1293,7 +1293,7 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr e
 				if a.candidateTranslationRunner != nil {
 					a.candidateTranslationRunner(backgroundCtx, []string{filename}, map[string]int{filename: expectedID})
 				} else {
-					a.processTranslationQueue(backgroundCtx, []string{filename}, a.aiClient, map[string]int{filename: expectedID})
+					a.processTranslationQueue(backgroundCtx, []string{filename}, a.aiClient, map[string]localizationIdentity{filename: {expectedID, expectedMediaType}})
 				}
 			}
 			if backgroundCtx.Err() == nil {
@@ -1387,7 +1387,7 @@ func (a *App) FixSelected(selected []FixRequest) {
 			continue
 		}
 		succeeded++
-		if m.TitleUA != "" && m.Plot != "" && !needsTranslation(m.TitleUA) && !needsTranslation(m.Plot) {
+		if !movieNeedsLocalization(ctx, *m) {
 			utils.LoggerWithTrace(ctx).Debug("localization_skipped", slog.String("file", fix.Filename), slog.String("reason", "already_localized"))
 			a.logFront(fmt.Sprintf("🎯 [TMDB Істина] Пропуск черги локалізації для '%s' (офіційний переклад та опис вже є)", m.TitleUA))
 			continue
@@ -1440,7 +1440,7 @@ func fixSelectedCompletion(ctx context.Context, succeeded, failed int) (string, 
 
 // UpdateMovie — Wails API: оновлення одного запису за hint від користувача.
 func (a *App) UpdateMovie(filename, hint string) error {
-	ctx := a.modelContext(utils.WithOperation(a.ctx, "manual_update"))
+	ctx := withCatalogLocalization(a.modelContext(utils.WithOperation(a.ctx, "manual_update")))
 	if err := a.updateMovie(ctx, filename, hint); err != nil {
 		return err
 	}
@@ -1451,8 +1451,8 @@ func (a *App) UpdateMovie(filename, hint string) error {
 	if err != nil {
 		return err
 	}
-	if movie != nil && movie.TmdbID > 0 && (movie.TitleUA == "" || needsTranslation(movie.TitleUA) || movie.Plot == "" || needsTranslation(movie.Plot)) {
-		a.processTranslationQueue(ctx, []string{filename}, a.aiClient, map[string]int{filename: movie.TmdbID})
+	if movie != nil && movie.TmdbID > 0 && movieNeedsLocalization(ctx, *movie) {
+		a.processTranslationQueue(ctx, []string{filename}, a.aiClient, map[string]localizationIdentity{filename: {movie.TmdbID, movie.MediaType}})
 	}
 	return nil
 }
@@ -1656,10 +1656,10 @@ func applyTMDBToMovie(movie *storage.Movie, info *tmdb.MovieInfo) {
 	movie.TitleUA = info.TitleUA
 	movie.Plot = info.Plot
 	if sameIdentity {
-		if oldTitle != "" && !needsTranslation(oldTitle) && needsTranslation(movie.TitleUA) {
+		if !needsTranslation(oldTitle) && !trustedLocalizationText(movie.TitleUA, info.TitleSource) {
 			movie.TitleUA = oldTitle
 		}
-		if oldPlot != "" && !needsTranslation(oldPlot) && needsTranslation(movie.Plot) {
+		if !needsTranslation(oldPlot) && !trustedLocalizationText(movie.Plot, info.PlotSource) {
 			movie.Plot = oldPlot
 		}
 	}
@@ -1822,216 +1822,118 @@ func needsStoredLocalization(titleUA, plot string) bool {
 
 // needsTranslation повертає true, якщо текст треба перекласти (англійська або підозріла кирилиця)
 func needsTranslation(s string) bool {
-	lang := utils.DetectTextLanguage(s)
-	return lang == utils.LanguageUnknown || lang == utils.LanguageEnglish || lang == utils.LanguageRussian
+	return !trustedLocalizationText(s, "catalog")
 }
 
-func (a *App) processTranslationQueue(ctx context.Context, filenames []string, aiClient *ai.Client, expectedTMDBIDs map[string]int) {
+func (a *App) processTranslationQueue(ctx context.Context, filenames []string, aiClient *ai.Client, expected map[string]localizationIdentity) {
 	stageCtx, cancel := ai.WithStageBudget(ctx, ai.LocalizationTimeout)
 	defer cancel()
-	a.processTranslationQueueWithinBudget(ctx, stageCtx, filenames, aiClient, expectedTMDBIDs)
+	a.processTranslationQueueWithinBudget(ctx, stageCtx, filenames, aiClient, expected)
 }
 
-func (a *App) processTranslationQueueWithinBudget(ctx, stageCtx context.Context, filenames []string, aiClient *ai.Client, expectedTMDBIDs map[string]int) {
-	if stageCtx.Err() != nil {
+func (a *App) processTranslationQueueWithinBudget(ctx, stageCtx context.Context, filenames []string, aiClient *ai.Client, expected map[string]localizationIdentity) {
+	if aiClient == nil || stageCtx.Err() != nil {
 		return
 	}
+
 	logger := utils.LoggerWithTrace(ctx)
-	logger.Debug("localization_started", slog.Int("requested", len(filenames)))
+	logger.Debug("localization_started", "requested", len(filenames))
 	a.logFront(fmt.Sprintf("🌍 Аналіз локалізації для %d файлів...", len(filenames)))
-
-	var itemsToTranslate []ai.BulkTranslateItem
-	movieMap := make(map[string]storage.Movie)
-
-	// 1. Фільтруємо чергу: збираємо ТІЛЬКИ те, що дійсно треба перекладати
-	// 🟢 ОПТИМІЗАЦІЯ: Один масований запит замість N окремих
 	movies, err := a.db.GetMoviesByFilenames(stageCtx, filenames)
 	if err != nil {
-		slog.Error("failed_to_fetch_movies_for_translation", slog.Any("error", err))
+		logger.Warn("localization_read_failed", "error", err)
 		return
 	}
 
-	for _, fname := range filenames {
-		if ctx.Err() != nil {
-			a.logFront("🛑 Підготовку перервано.")
-			return
-		}
-
-		movie, ok := movies[fname]
-		if !ok {
-			logger.Debug("localization_skipped", slog.String("file", fname), slog.String("reason", "record_missing"))
-			continue
-		}
-
-		needTitle := movie.TitleUA == "" || needsTranslation(movie.TitleUA)
-		needPlot := movie.Plot == "" || needsTranslation(movie.Plot)
-		logger.Debug("localization_prepared", slog.String("file", fname), slog.Int("tmdb_id", movie.TmdbID),
-			slog.Bool("need_title", needTitle), slog.Bool("need_plot", needPlot))
-
-		if needTitle || needPlot {
-			fallbackTitle := movie.TitleUA
-			if fallbackTitle == "" {
-				fallbackTitle = movie.TitleEN
-				if fallbackTitle == "" {
-					fallbackTitle = filepath.Base(fname)
-				}
-			}
-
-			item := ai.BulkTranslateItem{
-				Filename:      fname,
-				Title:         fallbackTitle,
-				OriginalTitle: movie.TitleEN,
-			}
-			if needPlot {
-				item.Plot = movie.Plot
-			}
-			itemsToTranslate = append(itemsToTranslate, item)
-			movieMap[fname] = movie
-		}
-	}
-
-	// Diagnostic: серед файлів поточної черги рахуємо скільки потребують перекладу,
-	// але не потрапили до payload (наприклад, записи відсутні у БД або вже оброблені).
-	needCount := 0
-	for _, m := range movies {
-		if m.TitleUA == "" || needsTranslation(m.TitleUA) || m.Plot == "" || needsTranslation(m.Plot) {
-			needCount++
-		}
-	}
-	skipped := needCount - len(itemsToTranslate)
-	if skipped > 0 {
-		slog.Warn("translation_candidates_skipped",
-			slog.Int("need_count", needCount),
-			slog.Int("queued", len(itemsToTranslate)),
-			slog.Int("skipped", skipped))
-		a.logFront(fmt.Sprintf("⚠️ Пропущено %d файлів, які, можливо, потребують перекладу (див. logs).", skipped))
-	}
-
-	if len(itemsToTranslate) == 0 {
-		a.logFront("✅ Усі файли вже мають коректну локалізацію.")
-		return
-	}
-
-	a.logFront(fmt.Sprintf("🚀 Відправка в Gemini: %d файлів...", len(itemsToTranslate)))
-
-	const batchSize = 20
-	totalItems := len(itemsToTranslate)
-	totalBatches := (totalItems + batchSize - 1) / batchSize
-	updatedCount := 0
-
-	for i := 0; i < totalItems; i += batchSize {
+	var items []ai.BulkTranslateItem
+	for _, filename := range filenames {
 		if stageCtx.Err() != nil {
 			return
 		}
-
-		end := i + batchSize
-		if end > totalItems {
-			end = totalItems
-		}
-		batch := itemsToTranslate[i:end]
-		currentBatchIdx := i/batchSize + 1
-
-		a.logFront(fmt.Sprintf("📦 Переклад: пачка %d/%d (%d файлів)...", currentBatchIdx, totalBatches, len(batch)))
-
-		results, err := aiClient.TranslateBulk(stageCtx, batch)
-		if err != nil {
-			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && stageCtx.Err() == nil {
-				utils.CountRequest(ctx, "localization.timeout")
-			}
-			logger.Debug("localization_batch_failed", slog.Int("batch", currentBatchIdx), slog.Bool("cancelled", ctx.Err() != nil))
-			a.logFront(fmt.Sprintf("⚠️ Помилка перекладу пачки %d: %v", currentBatchIdx, err))
+		movie, exists := movies[filename]
+		if !exists || movie.TmdbID <= 0 {
 			continue
 		}
-		logger.Debug("localization_batch_received", slog.Int("batch", currentBatchIdx), slog.Int("requested", len(batch)), slog.Int("returned", len(results)))
-		returned := make(map[string]bool, len(results))
-		for _, res := range results {
-			if ctx.Err() != nil {
-				return
-			}
-			returned[res.Filename] = true
+		if identity, guarded := expected[filename]; guarded && (movie.TmdbID != identity.id || movie.MediaType != identity.kind) {
+			logger.Info("candidate_translation_stale_skipped", "file", filename, "expected_tmdb_id", identity.id)
+			continue
 		}
-		for _, item := range batch {
-			if ctx.Err() != nil {
-				return
-			}
-			if !returned[item.Filename] {
-				logger.Debug("localization_result_missing", slog.String("file", item.Filename))
-			}
-		}
-
-		var localizationUpdates []localizationUpdate
-		var completedLocalizations []storage.Movie
-		currentMovies := movies
-		if len(expectedTMDBIDs) > 0 {
-			currentMovies, err = a.db.GetMoviesByFilenames(ctx, filenames)
-			if err != nil {
-				slog.Error("translation_guard_fetch_failed", slog.Any("error", err))
-				continue
-			}
-		}
-		for _, res := range results {
-			if ctx.Err() != nil {
-				return
-			}
-			movie, ok := movieMap[res.Filename]
-			if !ok {
-				continue
-			}
-			if expectedID, guarded := expectedTMDBIDs[res.Filename]; guarded {
-				expectedMediaType := movie.MediaType
-				current, currentTarget := translationTargetCurrent(currentMovies, res.Filename, expectedID, expectedMediaType)
-				if !currentTarget {
-					utils.LoggerWithTrace(ctx).Info("candidate_translation_stale_skipped", slog.String("file", res.Filename), slog.Int("expected_tmdb_id", expectedID))
-					continue
-				}
-				movie = current
-			}
-
-			update, titleOutcome := prepareLocalizationUpdate(movie, res)
-			if localizationCompleted(movie, res, update) {
-				completedLocalizations = append(completedLocalizations, update.Movie)
-			}
-			changed := update.TitleChanged || update.PlotChanged
-			if titleOutcome == "non_ukrainian_rejected" {
-				logger.Warn("translation_title_not_ukrainian", slog.String("file", res.Filename))
-			}
-			if res.Plot != "" && needsTranslation(res.Plot) {
-				utils.LoggerWithTrace(ctx).Warn("translation_plot_not_ukrainian", slog.String("file", res.Filename))
-			}
-
-			if changed {
-				localizationUpdates = append(localizationUpdates, update)
-			} else {
-				a.logFront(localizationUnchangedMessage(movie, titleOutcome))
-			}
-			logger.Debug("localization_result", slog.String("file", movie.Filename), slog.Int("tmdb_id", movie.TmdbID),
-				slog.String("title_outcome", titleOutcome), slog.Bool("changed", changed),
-				slog.Bool("returned_plot", res.Plot != ""), slog.Bool("returned_plot_ukrainian", res.Plot != "" && !needsTranslation(res.Plot)))
-		}
-
-		if len(localizationUpdates) > 0 {
-			committed, err := a.saveLocalizationUpdates(ctx, localizationUpdates)
-			if err != nil {
-				slog.Error("translation_batch_save_failed", slog.Any("error", err))
-				a.logFront("⚠️ Локалізацію не збережено через помилку запису.")
-				continue
-			} else {
-				updatedCount += committed
-			}
-		}
-		for _, movie := range completedLocalizations {
-			if err := a.db.MarkLocalizationCompleted(ctx, movie); err != nil {
-				logger.Warn("localization_completion_save_failed", slog.Bool("cancelled", ctx.Err() != nil))
-			}
+		item := localizationInput(movie, catalogLocalizationSources(ctx, movie))
+		if item.Title != "" || item.Plot != "" {
+			items = append(items, item)
 		}
 	}
+	if len(items) == 0 {
+		return
+	}
 
+	const batchSize = 20
+	totalBatches := (len(items) + batchSize - 1) / batchSize
+	updatedCount := 0
+	for i := 0; i < len(items); i += batchSize {
+		if stageCtx.Err() != nil {
+			return
+		}
+		batch := items[i:min(i+batchSize, len(items))]
+		a.logFront(fmt.Sprintf("📦 Переклад: пачка %d/%d (%d файлів)...", i/batchSize+1, totalBatches, len(batch)))
+
+		var request ai.LocalizationRequest
+		results, err := aiClient.TranslateBulk(ai.ObserveLocalizationRequest(stageCtx, &request), batch)
+		if stageCtx.Err() != nil {
+			err = stageCtx.Err()
+		}
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && stageCtx.Err() == nil {
+			utils.CountRequest(ctx, "localization.timeout")
+		}
+		returned := make(map[string]ai.BulkTranslateItem, len(results))
+		duplicates := make(map[string]bool)
+		for _, result := range results {
+			if _, exists := returned[result.Filename]; exists {
+				duplicates[result.Filename] = true
+			}
+			returned[result.Filename] = result
+		}
+		updates := make([]localizationUpdate, 0, len(batch))
+		for _, item := range batch {
+			result, found := returned[item.Filename]
+			issue := localizationResponseIssue(err, found, duplicates[item.Filename])
+			updates = append(updates, prepareLocalizationUpdate(movies[item.Filename], item, result, issue))
+		}
+
+		persistence := "not_written"
+		var saved []bool
+		if err == nil && stageCtx.Err() == nil {
+			saved, err = a.saveLocalizationUpdates(stageCtx, updates)
+			persistence = "stale_snapshot"
+			if err != nil {
+				persistence = "write_error"
+				logger.Warn("translation_batch_save_failed", "error", err)
+				a.logFront("⚠️ Локалізацію не збережено через помилку запису.")
+			}
+		} else if stageCtx.Err() == nil {
+			a.logFront("⚠️ Не вдалося отримати переклад пачки.")
+		}
+		for j, update := range updates {
+			item := batch[j]
+			state := persistence
+			if saved != nil && saved[j] {
+				state = "unchanged"
+				if update.TitleChanged || update.PlotChanged {
+					state = "committed"
+					updatedCount++
+					a.logFront(localizationSavedMessage(update))
+				} else {
+					a.logFront(localizationUnchangedMessage(update))
+				}
+			}
+			logLocalizationResult(ctx, update, item, returned[item.Filename], catalogLocalizationSources(ctx, update.Before), request, state)
+		}
+	}
 	if stageCtx.Err() == nil {
-		logger.Debug("localization_completed", slog.Int("updated_records", updatedCount))
-		a.logFront(fmt.Sprintf("✅ Фаза перекладу завершена! Оновлено записів: %d", updatedCount))
+		logger.Debug("localization_completed", "updated_records", updatedCount)
+		a.logFront(fmt.Sprintf("Фаза перекладу завершена. Оновлено записів: %d", updatedCount))
 	}
 }
-
 func translationTargetCurrent(movies map[string]storage.Movie, filename string, expectedTMDBID int, expectedMediaType string) (storage.Movie, bool) {
 	movie, exists := movies[filename]
 	return movie, exists && movie.TmdbID == expectedTMDBID && movie.MediaType == expectedMediaType

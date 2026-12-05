@@ -5,11 +5,62 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"movielist-app/internal/ai"
 	"movielist-app/internal/storage"
 	"movielist-app/internal/tmdb"
 )
+
+func TestRepairLocalizationDoesNotSaveLateResponse(t *testing.T) {
+	for _, scenario := range []string{"deadline", "cancelled", "changed_identity", "changed_metadata"} {
+		t.Run(scenario, func(t *testing.T) {
+			before := storage.Movie{Filename: "film.mkv", TmdbID: 42, MediaType: "tv", TitleEN: "Foreign", TitleUA: "Foreign"}
+			a := repairTestApp(t, before)
+			if scenario == "deadline" {
+				ctx, cancel := context.WithTimeout(a.ctx, 150*time.Millisecond)
+				t.Cleanup(cancel)
+				a.ctx = ctx
+			}
+			a.repairDetailsFetcher = func(_ context.Context, kind tmdb.MediaType, id int) (*tmdb.MovieInfo, error) {
+				return &tmdb.MovieInfo{TMDBID: id, MediaType: kind, TitleUA: "Foreign", TitleEN: "Foreign"}, nil
+			}
+			want := before
+			calls := 0
+			a.repairTranslator = func(ctx context.Context, items []ai.BulkTranslateItem) ([]ai.BulkTranslateItem, error) {
+				calls++
+				switch scenario {
+				case "deadline":
+					<-ctx.Done()
+				case "cancelled":
+					a.repairCancel()
+				case "changed_identity":
+					want.MediaType = "movie"
+				case "changed_metadata":
+					want.TitleUA = "Назва від користувача"
+				}
+				if want != before {
+					if err := a.db.SaveMovie(ctx, want); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return []ai.BulkTranslateItem{{Filename: items[0].Filename, Title: "Українська назва"}}, nil
+			}
+			result, err := a.RepairMetadata(before.Filename)
+			if calls != 1 || result != nil || err == nil {
+				t.Fatalf("late result accepted: calls=%d, result=%+v err=%v", calls, result, err)
+			}
+			got, err := a.db.GetMovieByFilename(context.Background(), before.Filename)
+			if err != nil || got == nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			want.ID = got.ID
+			if *got != want {
+				t.Fatalf("late result changed catalog: %+v", got)
+			}
+		})
+	}
+}
 
 func repairTestApp(t *testing.T, movie storage.Movie) *App {
 	t.Helper()
@@ -159,30 +210,33 @@ func TestRepairMetadataFailuresAndConcurrentChange(t *testing.T) {
 }
 
 func TestRepairTranslationValidation(t *testing.T) {
-	movie := storage.Movie{TitleUA: "English", Plot: "Keep existing plot"}
+	movie := storage.Movie{TitleUA: "English", TitleEN: "Original", Plot: "Keep existing plot"}
 	request := ai.BulkTranslateItem{Filename: "a", Title: "English", OriginalTitle: "Original", Plot: "Source"}
-	if applyRepairTranslation(&movie, request, []ai.BulkTranslateItem{{Filename: "a", Title: "Український фільм", Plot: "Русский сюжет ы"}}) {
-		t.Fatal("invalid plot accepted")
+	update, _ := applyRepairTranslation(movie, request, []ai.BulkTranslateItem{{Filename: "a", Title: "Український фільм", Plot: "Русский сюжет ы"}}, nil)
+	if localizationCompleted(update) || update.Movie.TitleUA != "Український фільм" || update.Movie.Plot != movie.Plot {
+		t.Fatalf("partial fields corrupted: %+v", update)
 	}
-	if movie.TitleUA != "Український фільм" || movie.Plot != "Keep existing plot" {
-		t.Fatalf("partial fields corrupted: %+v", movie)
+	update, _ = applyRepairTranslation(movie, request, []ai.BulkTranslateItem{{Filename: "other", Plot: "Український опис"}}, nil)
+	if localizationCompleted(update) || update.TitleOutcome != "missing_response" || update.Movie != movie {
+		t.Fatalf("wrong filename accepted: %+v", update)
 	}
-	if applyRepairTranslation(&movie, request, []ai.BulkTranslateItem{{Filename: "other", Plot: "Український опис"}}) {
-		t.Fatal("wrong filename accepted")
+	request.Title, request.Plot = "Original", ""
+	update, _ = applyRepairTranslation(movie, request, []ai.BulkTranslateItem{{Filename: "a", Title: "Original", Plot: "Вигаданий опис"}}, nil)
+	if localizationCompleted(update) || update.TitleOutcome != "untranslated" || update.Movie != movie {
+		t.Fatalf("ordinary foreign title completed or unrequested plot changed: %+v", update)
 	}
-	if !applyRepairTranslation(&movie, ai.BulkTranslateItem{Filename: "a", Title: "Original", OriginalTitle: "Original"}, []ai.BulkTranslateItem{{Filename: "a", Title: "Original", Plot: "Invented plot"}}) {
-		t.Fatal("original title rejected")
-	}
-	if movie.TitleUA != "Original" || movie.Plot != "Keep existing plot" {
-		t.Fatal("unrequested plot changed")
+	request.Title, request.OriginalTitle = "xXx", "xXx"
+	update, _ = applyRepairTranslation(movie, request, []ai.BulkTranslateItem{{Filename: "a", Title: "xXx", Plot: "Вигаданий опис"}}, nil)
+	if !localizationCompleted(update) || update.Movie.TitleUA != "xXx" || update.Movie.Plot != movie.Plot {
+		t.Fatalf("stylized original rejected or unrequested plot changed: %+v", update)
 	}
 	for _, text := range []string{"<think>Український опис</think>", "```Український опис```", "English", "Русский текст ы", ""} {
-		if validRepairLocalization(text) {
+		update, _ = applyRepairTranslation(movie, ai.BulkTranslateItem{Filename: "a", Title: "English"}, []ai.BulkTranslateItem{{Filename: "a", Title: text}}, nil)
+		if localizationCompleted(update) || update.Movie != movie {
 			t.Fatalf("invalid translation accepted: %q", text)
 		}
 	}
 }
-
 func TestRepairDuplicateAndShutdownCancellation(t *testing.T) {
 	a := repairTestApp(t, storage.Movie{Filename: "a", TmdbID: 42, MediaType: "tv"})
 	started := make(chan struct{})

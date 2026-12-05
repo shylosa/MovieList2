@@ -1,0 +1,191 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"movielist-app/internal/ai"
+	"movielist-app/internal/config"
+	"movielist-app/internal/storage"
+	"movielist-app/internal/tmdb"
+	"movielist-app/internal/utils"
+)
+
+// Install this file as stage8_ab_test.go in separate A and B copies.
+// All responses are synthetic, including responses for the named production IDs.
+func TestStage8OfflineAB(t *testing.T) {
+	type sample struct {
+		name, kind, title, original, originalLanguage, remoteUK, remoteRU, remoteEN string
+		aiTitle, goldTitle                                                          string
+		id                                                                          int
+		need, wantsTranslation, expectComplete                                      bool
+	}
+	cases := []sample{
+		{"bulk_ghosts_unchanged", "movie", "Ghosts: The Possession of Button House", "Ghosts: The Possession of Button House", "en", "", "", "", "Ghosts: The Possession of Button House", "Ghosts: The Possession of Button House", 1643567, true, false, false},
+		{"bulk_coven_localized", "tv", "Coven Academy", "Coven Academy", "en", "", "", "", "Академія відьом", "Академія відьом", 298505, true, true, true},
+		{"bulk_stylized", "movie", "xXx", "xXx", "en", "", "", "", "xXx", "xXx", 1001, true, false, true},
+		{"bulk_master_misclassified", "movie", "Мастер и Маргарита", "Мастер и Маргарита", "ru", "", "", "", "Майстер і Маргарита", "Майстер і Маргарита", 586353, true, true, true},
+		{"bulk_trusted_plot_only", "movie", "Аватар", "Avatar", "en", "", "", "", "Аватар", "Аватар", 1002, false, false, true},
+		{"repair_ghosts_localized", "movie", "Ghosts: The Possession of Button House", "Ghosts: The Possession of Button House", "en", "Ghosts: The Possession of Button House", "", "Ghosts: The Possession of Button House", "Привиди: Одержимість Баттон-хауса", "Привиди: Одержимість Баттон-хауса", 1643567, true, true, true},
+		{"repair_coven_untranslated", "tv", "Coven Academy", "Coven Academy", "en", "Coven Academy", "", "Coven Academy", "Coven Academy", "Coven Academy", 298505, true, false, false},
+		{"repair_master_mislabeled", "movie", "Мастер и Маргарита", "Мастер и Маргарита", "ru", "Мастер и Маргарита", "Мастер и Маргарита", "Master and Margarita", "Майстер і Маргарита", "Майстер і Маргарита", 586353, true, true, true},
+		{"repair_gift_ru_fallback", "movie", "Подарок", "The Gift", "en", "", "Подарок", "", "Дарунок", "Дарунок", 1003, true, true, true},
+		{"repair_lake_ru_fallback", "movie", "Дом у озера", "The Lake House", "en", "", "Дом у озера", "", "Будинок біля озера", "Будинок біля озера", 1004, true, true, true},
+		{"repair_trusted_fast", "movie", "Форсаж", "The Fast and the Furious", "en", "Форсаж", "Форсаж", "", "Стороння назва", "Форсаж", 1005, false, false, true},
+	}
+	var metrics struct {
+		CorrectNeeds, AcceptedTranslations, FalseUnchangedSuccess, MisclassifiedRussian, TrustedRejected, StylizedPreserved int
+		SuccessfulRepair, IdentityChanged, HTTPGet, AIInference, BulkNewPrompt, RepairNewPrompt                             int
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := storage.Movie{Filename: tc.name + ".mkv", TmdbID: tc.id, MediaType: tc.kind, TitleUA: tc.title, TitleEN: tc.original,
+				Plot: "English source plot", NeedsReview: true, ReviewReason: "retained", RecognitionSource: "manual_id",
+				VerificationScore: .7, Year: "2022", VoteCount: 20, VoteAverage: 7}
+			app := repairTestApp(t, before)
+			cfg := &config.Config{GeminiAPIKey: "fixture-key", GeminiModels: []string{"gemini-2.5-flash"},
+				TMDBAPIKey: "fixture-key", PostersDir: filepath.Join(t.TempDir(), "posters")}
+			app.aiClient = ai.NewClient(cfg)
+			isRepair := strings.HasPrefix(tc.name, "repair_")
+			var needed, newPrompt bool
+			gets, inferences := 0, 0
+			previous := http.DefaultTransport
+			http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				inferences++
+				if r.Method != "POST" || r.URL.Host != "generativelanguage.googleapis.com" || !strings.Contains(r.URL.Path, ":generateContent") {
+					t.Fatalf("unexpected provider endpoint")
+				}
+				var payload struct {
+					Contents []struct{ Parts []struct{ Text string } }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Fatal(err)
+				}
+				prompt := payload.Contents[0].Parts[0].Text
+				inputStart := strings.Index(prompt, "\n[")
+				if inputStart < 0 {
+					t.Fatal("missing prompt input")
+				}
+				var inputs []ai.BulkTranslateItem
+				if err := json.NewDecoder(strings.NewReader(prompt[inputStart:])).Decode(&inputs); err != nil {
+					t.Fatal(err)
+				}
+				if len(inputs) != 1 || inputs[0].Filename != before.Filename {
+					t.Fatal("invalid localization correlation")
+				}
+				needed = inputs[0].Title != ""
+				newPrompt = strings.Contains(prompt, "Otherwise translate the original title into natural Ukrainian") &&
+					strings.Contains(prompt, "Do not identify another work") &&
+					strings.Contains(prompt, "Leave empty") &&
+					!strings.Contains(prompt, "if unknown preserve original_title")
+				body, _ := json.Marshal([]ai.BulkTranslateItem{{Filename: before.Filename, Title: tc.aiTitle, Plot: "Це перекладений український опис."}})
+				envelope, _ := json.Marshal(map[string]any{"candidates": []any{map[string]any{
+					"content": map[string]any{"parts": []any{map[string]string{"text": string(body)}}},
+				}}})
+				return stage8ABResponse(envelope), nil
+			})
+			t.Cleanup(func() { http.DefaultTransport = previous })
+			ctx := utils.WithOperation(context.Background(), "localization_ab")
+			if isRepair {
+				app.tmdbClient = tmdb.NewClient(cfg)
+				t.Cleanup(app.tmdbClient.Close)
+				app.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.Method != "GET" || r.URL.Path != fmt.Sprintf("/3/%s/%d", tc.kind, tc.id) {
+						t.Fatalf("unexpected TMDB endpoint")
+					}
+					gets++
+					title := map[string]string{"uk-UA": tc.remoteUK, "ru-RU": tc.remoteRU, "en-US": tc.remoteEN}[r.URL.Query().Get("language")]
+					plot := "Це якісний український опис."
+					if tc.name == "repair_coven_untranslated" {
+						plot = "English source plot"
+					}
+					titleKey, originalKey := "title", "original_title"
+					if tc.kind == "tv" {
+						titleKey, originalKey = "name", "original_name"
+					}
+					response, _ := json.Marshal(map[string]any{"id": tc.id, titleKey: title, originalKey: tc.original,
+						"original_language": tc.originalLanguage, "overview": plot})
+					return stage8ABResponse(response), nil
+				}))
+			}
+
+			var complete bool
+			if isRepair {
+				result, err := app.RepairMetadata(before.Filename)
+				if err != nil {
+					t.Fatal(err)
+				}
+				complete = result.Warning == ""
+			} else {
+				app.processTranslationQueue(ctx, []string{before.Filename}, app.aiClient, nil)
+				complete = true
+				err := app.db.ForEachRecognizedLocalization(ctx, func(filename, _, _ string) error {
+					if filename == before.Filename {
+						complete = false
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := app.db.GetMovieByFilename(ctx, before.Filename)
+			if err != nil || got == nil {
+				t.Fatalf("read: %v", err)
+			}
+			if needed == tc.need {
+				metrics.CorrectNeeds++
+			}
+			if tc.wantsTranslation && got.TitleUA == tc.goldTitle {
+				metrics.AcceptedTranslations++
+			}
+			if !tc.expectComplete && complete && got.TitleUA == tc.original {
+				metrics.FalseUnchangedSuccess++
+			}
+			if (tc.originalLanguage == "ru" || tc.remoteRU == tc.title && tc.remoteUK == "") && complete && got.TitleUA == tc.title {
+				metrics.MisclassifiedRussian++
+			}
+			if !tc.need && (got.TitleUA != tc.goldTitle || !complete) {
+				metrics.TrustedRejected++
+			}
+			if tc.name == "bulk_stylized" && got.TitleUA == tc.goldTitle && complete {
+				metrics.StylizedPreserved++
+			}
+			if isRepair && complete && tc.expectComplete && got.TitleUA == tc.goldTitle {
+				metrics.SuccessfulRepair++
+			}
+			if got.TmdbID != before.TmdbID || got.MediaType != before.MediaType {
+				metrics.IdentityChanged++
+			}
+			if got.TitleEN != before.TitleEN || got.NeedsReview != before.NeedsReview || got.ReviewReason != before.ReviewReason ||
+				got.RecognitionSource != before.RecognitionSource || got.VerificationScore != before.VerificationScore ||
+				got.VoteAverage != before.VoteAverage || got.VoteCount != before.VoteCount || got.Year != before.Year {
+				t.Fatalf("protected catalog values changed: %+v", got)
+			}
+			metrics.HTTPGet += gets
+			metrics.AIInference += inferences
+			if newPrompt && isRepair {
+				metrics.RepairNewPrompt++
+			}
+			if newPrompt && !isRepair {
+				metrics.BulkNewPrompt++
+			}
+			row, _ := json.Marshal(map[string]any{"name": tc.name, "needed": needed, "new_prompt": newPrompt, "completed": complete,
+				"tmdb_get": gets, "ai_inference": inferences, "title": got.TitleUA, "plot_localized": got.Plot != before.Plot})
+			fmt.Printf("stage8_case %s\n", row)
+		})
+	}
+	result, _ := json.Marshal(metrics)
+	fmt.Printf("stage8_metrics %s\n", result)
+}
+
+func stage8ABResponse(body []byte) *http.Response {
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}},
+		Body: io.NopCloser(strings.NewReader(string(body)))}
+}

@@ -14,6 +14,19 @@ import (
 
 type recognitionMembersKey struct{}
 type aiBatchKey struct{}
+type localizationRequestKey struct{}
+
+type LocalizationRequest struct {
+	BatchID  string
+	Provider string
+	Model    string
+}
+
+// ObserveLocalizationRequest correlates the caller's field decisions with the
+// provider attempt, including an empty, failed, or undelivered response.
+func ObserveLocalizationRequest(ctx context.Context, observation *LocalizationRequest) context.Context {
+	return context.WithValue(ctx, localizationRequestKey{}, observation)
+}
 
 // WithRecognitionMembers maps existing prompt request IDs to catalog keys.
 // It only affects diagnostic events, including subset fallback.
@@ -69,6 +82,9 @@ func startRecognitionBatch(ctx context.Context, operation string, inputs []FileR
 
 func startLocalizationBatch(ctx context.Context, operation string, items []BulkTranslateItem) *aiBatch {
 	batch := startAIBatch(ctx, operation, len(items))
+	if observation, ok := ctx.Value(localizationRequestKey{}).(*LocalizationRequest); ok {
+		observation.BatchID = batch.id
+	}
 	logger := utils.LoggerWithTrace(batch.ctx)
 	for _, item := range items {
 		logger.Info("ai_batch_member", "member_file_key", utils.FileKey(item.Filename))
@@ -133,6 +149,9 @@ func (r *aiRequest) finish(err error) {
 		"stage_remaining_ms", remainingMillis(budget.stage), "thinking_or_reasoning", r.thinking}
 	if batch, ok := r.ctx.Value(aiBatchKey{}).(*aiBatch); ok {
 		batch.attempts++
+		if observation, ok := r.ctx.Value(localizationRequestKey{}).(*LocalizationRequest); ok {
+			observation.Provider, observation.Model = r.provider, r.model
+		}
 		if r.results != nil {
 			batch.received += *r.results
 		}

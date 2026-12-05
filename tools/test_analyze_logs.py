@@ -54,6 +54,38 @@ def legacy_scan(scan="legacy", snapshots=(), **summary):
 
 
 class AnalyzeLogsTest(unittest.TestCase):
+    def test_localization_counts_use_field_outcomes_and_persistence(self):
+        events = schema2()
+        shared = {"msg": "localization_result", "log_schema_version": 2, "session_id": "session",
+                  "scan_id": "scan", "batch_id": "batch", "need_title": True, "need_plot": True,
+                  "title_outcome": "untranslated", "plot_outcome": "applied",
+                  "persistence": "committed", "localization_complete": False}
+        file = file_key("source:one/Example.mkv")
+        events[-1:-1] = [
+            {**shared, "file_key": file, "saved_title": "Coven Academy"},
+            {**shared, "file_key": file_key("other"), "title_outcome": "applied", "persistence": "stale_snapshot"},
+            {**shared, "file_key": file_key("trusted"), "need_title": False, "title_outcome": "trusted_title_preserved",
+             "localization_complete": True},
+        ]
+        events.append({**shared, "scan_id": "", "operation_id": "repair", "operation": "metadata_repair",
+                       "file_key": file, "need_plot": False, "title_outcome": "original_preserved",
+                       "plot_outcome": "not_requested", "localization_complete": True})
+        path = self.write(events)
+        report = analyze(path)[0]["localization"]
+        counts = report["selected_scan"]
+        self.assertEqual(counts, {"observed": 3, "titles_requested": 2, "titles_localized": 0,
+                                  "trusted_titles_preserved": 1, "original_titles_intentionally_preserved": 0,
+                                  "untranslated_titles": 1, "rejected_titles": 0, "plots_requested": 3,
+                                  "plots_localized": 2, "incomplete_localization": 2})
+        self.assertEqual(report["other_operations"][0]["original_titles_intentionally_preserved"], 1)
+        report = analyze(path, selected_file=file)[0]
+        self.assertEqual(report["localization"]["selected_scan"]["observed"], 1)
+        rows = [row for row in report["file"]["timeline"] if row["msg"] == "localization_result"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["saved_title"], "Coven Academy")
+        legacy = [{k: v for k, v in row.items() if k != "localization_complete"} for row in events]
+        self.assertIsNone(analyze(self.write(legacy))[0]["localization"]["selected_scan"])
+
     def test_finalization_vote_states_and_logical_ai_search_are_reported(self):
         events = schema2()
         unit = events[-2]

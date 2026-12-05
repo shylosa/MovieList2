@@ -9,14 +9,63 @@ import (
 type TextLanguage string
 
 const (
-	LanguageUnknown   TextLanguage = "unknown"
-	LanguageUkrainian TextLanguage = "uk"
-	LanguageRussian   TextLanguage = "ru"
-	LanguageEnglish   TextLanguage = "en"
+	LanguageUnknown           TextLanguage = "unknown"
+	LanguageUkrainian         TextLanguage = "uk"
+	LanguageRussian           TextLanguage = "ru"
+	LanguageEnglish           TextLanguage = "en"
+	LanguageAmbiguousCyrillic TextLanguage = "ambiguous_cyrillic"
+	LanguageOther             TextLanguage = "non_cyrillic"
 )
 
 // Go's \b is ASCII-only, so use Unicode letter boundaries for Cyrillic words.
 var russianWordMarkersRE = regexp.MustCompile(`(?i)(?:^|[^\p{L}])(?:из|как|что|это|бы|вот)(?:$|[^\p{L}])`)
+
+var localizationRussianWordsRE = regexp.MustCompile(`(?i)(?:^|[^\p{L}])(?:и|или|но|из|как|что|это|бы|вот)(?:$|[^\p{L}])`)
+
+// LocalizationLanguage reports textual evidence only. Callers decide whether
+// ambiguous Cyrillic is acceptable based on the source of the metadata.
+func LocalizationLanguage(text string) TextLanguage {
+	if strings.TrimSpace(text) == "" {
+		return LanguageUnknown
+	}
+	if localizationRussianWordsRE.MatchString(text) {
+		return LanguageRussian
+	}
+	var cyrillic, ukrainian bool
+	for _, r := range text {
+		cyrillic = cyrillic || IsCyrillic(r)
+		switch r {
+		case 'ы', 'э', 'ъ', 'ё', 'Ы', 'Э', 'Ъ', 'Ё':
+			return LanguageRussian
+		case 'і', 'ї', 'є', 'ґ', 'І', 'Ї', 'Є', 'Ґ':
+			ukrainian = true
+		}
+	}
+	if ukrainian {
+		return LanguageUkrainian
+	}
+	if cyrillic {
+		return LanguageAmbiguousCyrillic
+	}
+	return LanguageOther
+}
+
+// AcceptLocalizationText checks the language and rejects common reasoning
+// wrappers. Ambiguous text requires contextual support from the caller.
+func AcceptLocalizationText(text string, allowAmbiguous bool) bool {
+	if IsLocalizationReasoning(text) {
+		return false
+	}
+	language := LocalizationLanguage(text)
+	return language == LanguageUkrainian || (allowAmbiguous && language == LanguageAmbiguousCyrillic)
+}
+
+func IsLocalizationReasoning(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	return strings.Contains(lower, "<think") || strings.Contains(lower, "</think") ||
+		strings.Contains(lower, "<analysis") || strings.Contains(lower, "</analysis") ||
+		strings.HasPrefix(lower, "reasoning:") || strings.Contains(text, "```")
+}
 
 // cyrToLatDoubles — подвоєні кириличні приголосні (BGN/PCGN: зберігаються у латиниці).
 // Обробляються ПЕРЕД одинарними, щоб "тт" не розпався на два "t" через інший механізм.

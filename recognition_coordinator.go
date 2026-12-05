@@ -662,7 +662,7 @@ func (a *App) movieInfoNeedsTranslation(info *tmdb.MovieInfo) bool {
 	if info == nil {
 		return false
 	}
-	needTitle := info.TitleUA == "" || needsTranslation(info.TitleUA)
-	needPlot := info.Plot == "" || needsTranslation(info.Plot)
+	needTitle := !trustedLocalizationText(info.TitleUA, info.TitleSource)
+	needPlot := info.Plot != "" && !trustedLocalizationText(info.Plot, info.PlotSource)
 	return needTitle || needPlot
 }

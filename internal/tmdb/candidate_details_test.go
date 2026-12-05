@@ -51,14 +51,18 @@ func TestGetCandidateDetailsShortFilmAndFreshReads(t *testing.T) {
 }
 
 func TestPreferredLocalizedTextPriorities(t *testing.T) {
-	if got := preferredLocalizedText("Суперкопы 80", "Super Troopers 80", "Суперкопы 80"); got != "Super Troopers 80" {
-		t.Fatalf("title source=%q", got)
+	var info MovieInfo
+	titles := map[string]string{"uk-UA": "Суперкопы 80", "en-US": "Super Troopers 80", "ru-RU": "Суперкопы 80"}
+	plots := map[string]string{"uk-UA": "Russian plot with ы", "en-US": "English plot", "ru-RU": "Російський опис"}
+	selectCatalogLocalization(&info, titles, plots, "", "", "en", false)
+	if info.TitleUA != "Super Troopers 80" || info.TitleSource != SourceENLocale ||
+		info.Plot != "Російський опис" || info.PlotSource != SourceRULocale {
+		t.Fatalf("unexpected fallback metadata: %+v", info)
 	}
-	if got := preferredLocalizedText("Russian plot with ы", "Російський опис", "English plot"); got != "Російський опис" {
-		t.Fatalf("plot source=%q", got)
-	}
-	if got := preferredLocalizedText("Українська назва", "English", "Русская"); got != "Українська назва" {
-		t.Fatalf("ukrainian source=%q", got)
+	titles["uk-UA"] = "Українська назва"
+	selectCatalogLocalization(&info, titles, plots, "", "", "en", false)
+	if info.TitleUA != "Українська назва" || info.TitleSource != SourceUKLocale {
+		t.Fatalf("unexpected Ukrainian metadata: %+v", info)
 	}
 }
 

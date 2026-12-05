@@ -81,6 +81,17 @@ export function shouldKeepEditorInspector(filename, movies, visibleMovies, prese
     return (preserveInspector ? movies : visibleMovies).some(movie => movie.filename === filename);
 }
 
+export function applyMetadataRepair(movies, expected, refreshed) {
+    const isTarget = movie => movie?.filename === expected.filename && movie.id === expected.id &&
+        movie.tmdb_id === expected.tmdb_id && movie.media_type === expected.media_type;
+    const current = movies.find(isTarget);
+    if (!current || !isTarget(refreshed)) return movies;
+    const fields = ['title_ua', 'title_en', 'plot', 'year', 'genres', 'cast', 'poster_url', 'local_poster_path',
+        'vote_average', 'vote_count'];
+    const metadata = Object.fromEntries(fields.filter(field => field in refreshed).map(field => [field, refreshed[field]]));
+    return movies.map(movie => movie === current ? {...current, ...metadata} : movie);
+}
+
 export function candidateStatus(candidates, error = null) {
     if (error?.name === 'AbortError' || /\bcontext cancel(?:l)?ed\b/i.test(String(error))) {
         return {kind: 'cancelled', text: 'Пошук скасовано'};

@@ -408,22 +408,25 @@ func (db *DB) SaveRepairedMovie(ctx context.Context, before, after Movie) error 
 	if before.TmdbID <= 0 || before.Filename != after.Filename || before.TmdbID != after.TmdbID || before.MediaType != after.MediaType {
 		return fmt.Errorf("repair cannot change identity")
 	}
-	after.RecognitionSource = before.RecognitionSource
-	after.RecognitionConfidence = before.RecognitionConfidence
-	after.VerificationScore = before.VerificationScore
-	after.NeedsReview = before.NeedsReview
-	after.ReviewReason = before.ReviewReason
-	_, err := db.saveMoviesBatch(ctx, []Movie{after}, func(tx *sql.Tx) error {
-		current, err := getMovieByFilename(ctx, tx, before.Filename)
-		if err != nil {
-			return err
-		}
-		if current == nil || *current != before {
-			return fmt.Errorf("запис змінився під час оновлення; повторіть дію")
-		}
-		return nil
-	}, nil, nil)
-	return err
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	current, err := getMovieByFilename(ctx, tx, before.Filename)
+	if err != nil {
+		return err
+	}
+	if current == nil || *current != before {
+		return fmt.Errorf("запис змінився під час оновлення; повторіть дію")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE movies SET title_ua = ?, title_en = ?, year = ?, plot = ?,
+		genres = ?, "cast" = ?, poster_url = ?, local_poster_path = ?, vote_average = ?, vote_count = ?
+		WHERE filename = ?`, after.TitleUA, after.TitleEN, after.Year, after.Plot, after.Genres, after.Cast,
+		after.PosterURL, after.LocalPosterPath, after.VoteAverage, after.VoteCount, before.Filename); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ConfirmMovieReview atomically clears the review flag of a recognized record.
