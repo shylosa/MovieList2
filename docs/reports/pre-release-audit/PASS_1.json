@@ -1,0 +1,94 @@
+{
+  "revision": "6e6d59eff6236e43c8247359f6ac5dc3012a4988",
+  "baseline": "cac0da9b248a52c8fca2140344072218cfbcd444",
+  "pass": "PASS_1",
+  "scope": "дані, lifecycle, файлова система, оновлення (upgrade/downgrade)",
+  "version": "3.0.5",
+  "target_release": "3.1.0",
+  "os": "windows/amd64",
+  "toolchain": "go1.27.1 windows/amd64, node v24.19.0, CGO_ENABLED=0 (no gcc)",
+  "date_utc": "2026-12-05T10:02:12Z",
+  "initial_git_status": "clean; HEAD matched audit revision 6e6d59eff6236e43c8247359f6ac5dc3012a4988 on main",
+  "tests_run": [
+    "go build ./... (GOPROXY=off, GOFLAGS=-mod=readonly, API-key env vars unset) -> OK",
+    "go vet ./... -> OK, no findings",
+    "go test -count=1 ./internal/... -> all ok (ai, config, scanner, sheets, storage, tmdb, utils, version, web)",
+    "go test -count=1 . -> ok movielist-app 87.003s (live gates MOVIELIST_LIVE_TMDB etc. unset, skipped)",
+    "go test -overlay=docs/reports/pre-release-audit/testdata/pass1/overlay.json -run TestPass1 -v ./internal/storage/ -> 3/3 PASS (upgrade 3.0.5, downgrade-to-3.0.5 SQL, legacy 2.0 migration)",
+    "go test -race ... -> NOT RUN: requires cgo, CGO_ENABLED=0 and no gcc (tool absence, not a failure)"
+  ],
+  "tests_not_run": [
+    "-race detector (no cgo/gcc in environment)",
+    "live TMDB/AI/Sheets/Pages (0 by mandate; env gates unset)",
+    "production EXE / native first run / EXE replacement (forbidden, left to owner)",
+    "downgrade executed with exact 3.0.5 SQL from git show cac0da9..., not with the old binary (old binary execution forbidden)"
+  ],
+  "findings": [
+    {
+      "id": "PASS1-F01",
+      "title": "Гонка scan poster-cleanup vs фоновий постер ручного confirm: завантажений постер може бути видалений до запису шляху в БД",
+      "severity": "P2",
+      "confidence": "Medium",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/storage/storage.go:684-727 (CleanOrphanPosters, os.Remove at :721)",
+        "app.go:836 (cleanOrphanPostersAfterSuccess after successful scan)",
+        "app.go:1299-1320 (ConfirmTMDBCandidate background goroutine: DownloadPoster at :1306, SaveMoviesBatch with LocalPosterPath at :1310)",
+        "internal/tmdb/client.go:838-865 (CreateTemp + os.Rename of poster file)",
+        "internal/storage/storage.go:699 (legacy stem.jpg protection does not cover '<id>_<sanitized>.jpg')"
+      ],
+      "execution_path": "RunScan reaches cleanOrphanPostersAfterSuccess -> CleanOrphanPosters reads movies.local_poster_path (still empty/old for the row being confirmed) -> os.ReadDir(PostersDir) sees the just-renamed poster file -> file not in allValid -> os.Remove -> background goroutine then commits local_poster_path pointing at the deleted file. ConfirmTMDBCandidate is not serialized with scan (isScanning is checked only by RunScan/Fix*/RepairMetadata/SetFolders).",
+      "impact": "Dangling local_poster_path; broken poster image in UI until next repair/confirm re-downloads. Only the downloaded artifact is lost — catalog record, identity and media files are intact. Narrow timing window between os.Rename and the batch commit.",
+      "reproduction": "Start a scan that will succeed; during it call ConfirmTMDBCandidate for a candidate with a poster URL; CleanOrphanPosters must run in the window between DownloadPoster's rename and the SaveMoviesBatch commit. Unit-level: place a poster file on disk that is not yet referenced in DB and run CleanOrphanPosters — it is deleted.",
+      "recommendation": "Serialize the confirm background phase with scan (same isScanning guard), or make poster cleanup skip files not yet referenced but recently created (mtime grace), or persist the reserved local_poster_path before downloading so cleanup protects it, or re-snapshot DB references after background writes. Minimal: protect '<id>_'-prefixed files created during the active scan.",
+      "release_blocker": false,
+      "how_to_refute": "Show a backend-level serialization that prevents ConfirmTMDBCandidate's background goroutine from overlapping cleanOrphanPostersAfterSuccess (none exists in code), or that the UI bridge makes the confirm call impossible during scan in a way the backend cannot be invoked directly."
+    },
+    {
+      "id": "PASS1-F02",
+      "title": "web.Generate перезаписує HTML-вітрину неатомарно (os.Create truncate); паралельні генерації або креш mid-write можуть пошкодити local_index.html",
+      "severity": "P3",
+      "confidence": "High (mechanism), Low (impact)",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/web/generator.go:50 (os.Create(cfg.HTMLPath))",
+        "app.go:1773 (web.Generate in finalizeScanWithStateContext)",
+        "app.go OpenShowcase (~line 330, web.Generate on the same cfg.HTMLPath) — no shared mutex between callers"
+      ],
+      "execution_path": "OpenShowcase runs while a scan finalizes (or process crashes mid-template-execute): two writers truncate/write the same HTMLPath without mutual exclusion; no temp+rename.",
+      "impact": "Truncated/corrupt local showcase HTML until the next successful generation; regenerable artifact — no catalog or media data affected. GitHub Pages publish writes into a disposable temp clone and is unaffected.",
+      "reproduction": "Two concurrent web.Generate calls into the same temp HTMLPath, or kill the process between os.Create and tmpl.Execute; resulting file is invalid HTML.",
+      "recommendation": "Write to a temp file in the same directory and os.Rename (same pattern as SaveEnvConfig), optionally under a mutex.",
+      "release_blocker": false,
+      "how_to_refute": "Show that all web.Generate call sites are serialized by a shared lock (they are not in the current code)."
+    }
+  ],
+  "verified_guarantees": [
+    "F1 empty-scan protection blocks catalog cleanup when disk scan finds 0 files but catalog is non-empty (app.go:769-777); covered by app_f1_empty_scan_test.go in the passing root suite",
+    "Cleanup blocked on disk error, catalog read error, TMDB authorization failure (app.go:760-767, deferred finalization)",
+    "DeleteMissingMovieKeys deletes only keys from the verified scan plan and only for sources in state complete_nonempty (app_scan_cleanup.go:28-72, storage.go:653-682); transactional with ctx checks",
+    "Merge-upsert protects confirmed identity (tmdb_id>0) from empty/partial writes; INSERT OR REPLACE не використовується (storage.go:57-103); proven by overlay fixture test",
+    "SaveRepairedMovie CAS (full-row compare in tx, metadata-only UPDATE), ConfirmMovieReviewWithChange guarded UPDATE by filename+tmdb_id+media_type, SaveLocalizationBatch CAS on identity+input text (storage.go:407-487, internal/storage/localization.go:26-59)",
+    "All SQL parameterized; no string-built SQL with user data",
+    "WAL + synchronous=NORMAL + busy_timeout=5000 + foreign_keys=ON + SetMaxOpenConns(1) (storage.go:127-201)",
+    "Schema migrations idempotent; upgrade from exact 3.0.5 DDL preserves all fields incl. review_candidate/localization_fingerprint/ai_resolutions/app_state; downgrade to 3.0.5 works with the release's exact SQL; legacy 2.0 schema migrates (overlay tests PASS)",
+    "Internal paths (DB/HTML/posters) constrained inside BaseDir (internal/config/internal_paths.go:10-21); destructive cleanup resolves keys only via ScannedMediaPath with namespace+IsLocal validation (media_paths.go:72-87)",
+    ".env editor: single EnvPath, sha256 revision CAS, atomic temp+rename, syntax validation (app_env.go:40-87)",
+    "Secrets masked in logs (utils.SetLogSecrets/safeLogText, internal/utils/logger.go); error attrs not logged raw",
+    "last_scan_at written only on full success (app.go:1764-1799); STOP/disk error do not update it",
+    "Shutdown cancels repair/github/scan then waits App.wg before closing tmdb/db (app.go:167-186); scan cancel registered before goroutine start (app_ai_fix.go:21-40)",
+    "Version consistency: internal/version/VERSION=3.0.5 = frontend/package.json=3.0.5, synced by scripts/sync-version.mjs"
+  ],
+  "coverage": {
+    "internal/storage": "повністю",
+    "internal/config": "повністю",
+    "internal/scanner": "повністю",
+    "internal/web": "повністю (генерація)",
+    "internal/utils (logger/observability)": "повністю/побіжно",
+    "internal/tmdb (client posters, scan_authorization)": "побіжно у зоні PASS 1",
+    "root package app*.go, recognition_coordinator.go, main.go": "повністю у зоні lifecycle/даних/ФС",
+    "internal/ai, internal/tmdb recognition/search, internal/sheets, frontend, build scripts": "не відкривалися / побіжно (поза PASS 1)",
+    "docs/reports (історичні), ROADMAP.md, CHANGELOG.md, checklist-и": "не відкривалися (незалежність проходу)"
+  },
+  "final_git_status": "only untracked docs/reports/pre-release-audit/ added; no production/test/config files modified; no git write operations performed"
+}

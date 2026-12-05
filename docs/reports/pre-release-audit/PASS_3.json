@@ -1,0 +1,223 @@
+{
+  "revision": "6e6d59eff6236e43c8247359f6ac5dc3012a4988",
+  "baseline": "cac0da9b248a52c8fca2140344072218cfbcd444",
+  "pass": "PASS_3",
+  "scope": "frontend, Wails bindings, Sheets/Pages integrations, security, resources, test quality",
+  "version": "3.0.5",
+  "target_release": "3.1.0",
+  "environment": {
+    "os": "Windows 10 (MINGW64_NT-10.0-19045)",
+    "go": "go1.27.1 windows/amd64",
+    "node": "v24.19.0",
+    "npm": "11.17.0",
+    "python": "3.13.12",
+    "c_compiler": "absent (cgo/-race unavailable)",
+    "date_utc": "2026-12-05T11:32:38Z"
+  },
+  "initial_repo_state": {
+    "toplevel": "D:/movielist2/movielist-app",
+    "head": "6e6d59eff6236e43c8247359f6ac5dc3012a4988",
+    "status_short": ["?? docs/reports/pre-release-audit/"],
+    "note": "HEAD matches audit revision; no foreign changes to production code/tests; reports dir of previous passes not opened"
+  },
+  "tests_run": [
+    {"command": "go vet ./...", "result": "pass (RC=0, no diagnostics)"},
+    {"command": "go test -count=1 -timeout 240s ./... (env -u for API keys and MOVIELIST_* live gates)", "result": "pass (RC=0, all packages ok; movielist-app 89.7s)"},
+    {"command": "go test -race -count=1 . ./internal/...", "result": "not run: requires cgo, no C compiler in environment (tool absence, not a test failure)"},
+    {"command": "npm --prefix frontend test", "result": "pass (RC=0, 10 frontend test groups passed)"},
+    {"command": "python -B -m unittest discover -s tools -p test_analyze_logs.py", "result": "pass (Ran 18 tests, OK)"},
+    {"command": "git diff --check", "result": "clean for working tree"},
+    {"command": "git diff --check cac0da9b248a52c8fca2140344072218cfbcd444 HEAD", "result": "6 trailing-whitespace lines in generated frontend/wailsjs/go/models.ts + 1 pre-existing blank line in historical docs report (see PASS3-F05)"},
+    {"command": "go test -overlay docs/reports/pre-release-audit/testdata/pass3/overlay.json -run TestPass3 -v ./internal/web/", "result": "PASS (showcase HTML escaping verified with XSS fixture; production files untouched)"},
+    {"command": "git log --all -p | grep -cE key-shaped secret patterns (counts only, values never printed)", "result": "0 unique matches for AIza*/gh[pousr]_*/github_pat_*/gsk_*/xai-*/sk-* ; .env/credentials.json/movies.db never tracked"},
+    {"command": "read-only fetch https://shylosa.github.io/MovieList2/", "result": "live public showcase serves 101 catalog entries incl. per-file name badges (evidence for PASS3-F01)"}
+  ],
+  "tests_not_run": [
+    "live TMDB/Groq/Pages/Sheets (prohibited, 0 calls)",
+    "production EXE launch (prohibited)",
+    "Wails build (would overwrite frontend/dist and wailsjs working artifacts)",
+    "go test -race (no C compiler / cgo in environment)",
+    "GitHub API repo-visibility check (blocks automated access; inferred via search index + live Pages)",
+    "mutation testing (not performed by design)"
+  ],
+  "findings": [
+    {
+      "id": "PASS3-F01",
+      "title": "Public showcase and tracked root index.html expose real media-library filenames (privacy)",
+      "severity": "P1",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "index.html@6e6d59e (tracked, 102 cards with real filenames incl. release-group/tracker tags)",
+        "internal/web/generator.go:478-479@6e6d59e (file-path-badge renders {{.FileLabel}} in both local and mobile variants)",
+        "internal/utils/path_display.go:11-24@6e6d59e (DisplayFileLabel returns full filename for flat files)",
+        "app_github.go:111@6e6d59e (publish uses web.Generate(..., true) to gh-pages branch)"
+      ],
+      "execution_path": "User clicks Publish (SyncToGitHub) -> app_github.go publishPagesAttempt -> web.Generate(isMobile=true) -> git push to GITHUB_PAGES_BRANCH of public repo shylosa/MovieList2 -> served at https://shylosa.github.io/MovieList2/ ; additionally the generated index.html is committed to main (commits 'Update mobile showcase': 5fad578, b46e750, 5873ab6, 8da4860)",
+      "impact": "User's real file names (revealing download sources, e.g. rutracker.org/Hurtom/NNMClub tags) are public on GitHub Pages and retained in the repo's main-branch git history. No absolute paths are exposed (only FileLabel). Pre-existing at baseline 3.0.5, not a regression of this diff.",
+      "reproduction": "git show HEAD:index.html | grep -o '📁 [^<]*' | head  -> real filenames; read-only fetch of https://shylosa.github.io/MovieList2/ returns the same 101-entry catalog with 📁 badges",
+      "recommendation": "In the mobile/public variant of web.Generate, omit the file-path badge (or render a non-identifying label); stop tracking generated index.html on main (keep it only on the Pages branch the app pushes to). Do not rewrite git history without a separate decision. Confirm with owner whether public file names are intended.",
+      "release_blocker": false,
+      "how_to_refute": "Provide evidence that github.com/shylosa/MovieList2 is private and Pages is not publicly served (GitHub API was unavailable to automation); then downgrade to P3 (local history only)."
+    },
+    {
+      "id": "PASS3-F02",
+      "title": "OpenURL Wails binding passes arbitrary URL to BrowserOpenURL without scheme/host allowlist",
+      "severity": "P2",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "app.go:290-292@6e6d59e",
+        "frontend/src/editor-state.js:17-20@6e6d59e (candidateTMDBURL constructs only https://www.themoviedb.org/{movie|tv}/{id>0})",
+        "frontend/src/main.js:663,1134,1351@6e6d59e (only call sites, all constructed URLs)"
+      ],
+      "execution_path": "Any JS running in the Wails webview can call window.go.main.App.OpenURL(<any string>) -> wailsRuntime.BrowserOpenURL opens it with the system browser. Current frontend call sites only pass constructed TMDB URLs, so exploitation requires an XSS first (none found, see guarantees).",
+      "impact": "Defense-in-depth gap: if future code passes an unvalidated string (e.g. from external data), file:// or other schemes would be opened by the OS browser.",
+      "reproduction": "Code reading: binding has no validation; frontend grep shows only safe constructed URLs.",
+      "recommendation": "Allowlist in the binding: accept only https://www.themoviedb.org/ (or at minimum scheme https).",
+      "release_blocker": false,
+      "how_to_refute": "Show the webview cannot execute attacker-controlled JS (no remote content, CSP) AND that no current/future call site passes untrusted URLs — then it is P3 hardening only."
+    },
+    {
+      "id": "PASS3-F03",
+      "title": "Google Sheets sync is destructive clear-then-write; partial failure leaves remote sheet cleared; retry sleeps ignore context",
+      "severity": "P2",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/sheets/sheets.go:57-110@6e6d59e (Clear at :63, Update at :88-90)",
+        "internal/sheets/sheets.go:127-136@6e6d59e (retry with time.Sleep(5s), not ctx-aware)",
+        "app.go:393-430@6e6d59e (SyncToCloud reads DB snapshot once before Clear)"
+      ],
+      "execution_path": "SyncToCloud -> GetAllMovies snapshot (consistent, in-memory) -> Values.Clear -> retry(Update x3, 5s non-ctx sleeps). If Clear succeeds and all Update attempts fail (network/quota), the remote sheet stays empty/partial until the next successful sync. Local SQLite is intact, so data is recoverable by re-syncing. Formula injection is NOT possible: ValueInputOption(\"RAW\") at sheets.go:89 stores values as text.",
+      "impact": "Temporary loss of the remote Google Sheet contents on mid-write failure; up to ~10s of uncancelled sleep during retries.",
+      "reproduction": "Code path is direct; mock-transport test would show Clear-then-failing-Update leaving the sheet empty (not executed against live Sheets — prohibited).",
+      "recommendation": "Make retry sleeps context-aware (select on ctx.Done()); consider writing to a staging range/sheet first or a single batchUpdate instead of Clear+Update; at minimum document the recovery (re-run sync).",
+      "release_blocker": false,
+      "how_to_refute": "Show Google Sheets API guarantees atomicity of the Clear+Update pair (it does not — they are separate requests), or that the product explicitly accepts this window with documented recovery."
+    },
+    {
+      "id": "PASS3-F04",
+      "title": "logs/app.jsonl grows without rotation or size cap",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/utils/logger.go:50@6e6d59e (O_CREATE|O_WRONLY|O_APPEND, no rotation)",
+        "internal/utils/logger.go:63@6e6d59e (periodicSync every 3s)"
+      ],
+      "execution_path": "Every run appends structured events; per-file scan events at debug level make the file grow unbounded over months for a 100-200 item library.",
+      "impact": "Unbounded disk growth of the log file; no data-loss risk.",
+      "reproduction": "Code reading: no rotation/limit logic anywhere in internal/utils.",
+      "recommendation": "Size-based rotation (e.g. 10 MB x N) or a startup cap.",
+      "release_blocker": false,
+      "how_to_refute": "Show an existing rotation mechanism outside the code (none found in repo)."
+    },
+    {
+      "id": "PASS3-F05",
+      "title": "Generated frontend/wailsjs/go/models.ts adds trailing-whitespace lines (git diff --check fails on release range)",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "frontend/wailsjs/go/models.ts:52,56,62,117,121,128@6e6d59e (trailing whitespace in Wails-generated boilerplate)",
+        "docs/reports/EARLY_CANDIDATE_PRIORITIZATION_REVIEW.md:63 (pre-existing, historical report, non-production)"
+      ],
+      "execution_path": "git diff --check cac0da9..HEAD flags the generated file; hand-editing generated bindings is wrong, the fix belongs to generation/post-processing.",
+      "impact": "Cosmetic; release-range whitespace check fails.",
+      "reproduction": "git diff --check cac0da9b248a52c8fca2140344072218cfbcd444 HEAD",
+      "recommendation": "Post-process generated bindings (strip trailing whitespace) or mark the generated dir accordingly; leave historical docs untouched.",
+      "release_blocker": false,
+      "how_to_refute": "n/a"
+    },
+    {
+      "id": "PASS3-F06",
+      "title": "DownloadPoster copies response body without size limit or content-type check",
+      "severity": "P3",
+      "confidence": "Medium",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/tmdb/client.go:796-860@6e6d59e, specifically :851 io.Copy(f, resp.Body) without io.LimitReader"
+      ],
+      "execution_path": "Poster downloads go only to https://image.tmdb.org (imageBaseURL, client.go:29); filename is sanitized (:800-803) and written via temp+rename inside postersDir, so path traversal is impossible. A compromised/nonstandard endpoint could still write an unbounded file.",
+      "impact": "Low: unbounded disk write and arbitrary bytes stored as .jpg only if the TMDB image endpoint misbehaves.",
+      "reproduction": "Code reading of DownloadPoster.",
+      "recommendation": "Wrap with io.LimitReader(resp.Body, ~20MB) and reject empty/oversized bodies (empty already rejected at :853-855).",
+      "release_blocker": false,
+      "how_to_refute": "If TMDB formally guarantees bounded image responses (no such formal guarantee), downgrade to hardening note."
+    },
+    {
+      "id": "PASS3-F07",
+      "title": "Frontend double initialization: both wails:ready handler and 500ms setTimeout call loadAppVersion/loadStats/loadMovies",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "frontend/src/main.js:1579-1593@6e6d59e"
+      ],
+      "execution_path": "On startup both EventsOn('wails:ready') and setTimeout(...,500) fire the same three loaders -> duplicate GetMovies/GetStats bridge calls. No data corruption; wasted work only.",
+      "impact": "Duplicate initial DB reads/bridge round-trips.",
+      "reproduction": "Code reading; run dev frontend and observe duplicate GetMovies calls.",
+      "recommendation": "Keep only one init path (wails:ready) or guard with a flag.",
+      "release_blocker": false,
+      "how_to_refute": "If wails:ready is not guaranteed in this Wails config, the setTimeout is an intentional fallback — then add a guard flag instead of removing it."
+    },
+    {
+      "id": "PASS3-F08",
+      "title": "Scan orchestration goroutine lacks panic recovery; two unit dereferences without nil check",
+      "severity": "P3",
+      "confidence": "Low",
+      "evidence_status": "SUSPECTED",
+      "files": [
+        "recognition_coordinator.go:92-95@6e6d59e and :469-472@6e6d59e (unit := recognitionUnitFor(...); unit.outcome = ... without nil check)",
+        "main.go:23-33@6e6d59e (recover only in main(), not in RunScan goroutine at app.go:641+)",
+        "recognition_coordinator.go:181-187@6e6d59e (worker goroutines DO have recover)"
+      ],
+      "execution_path": "If recognitionUnitFor returns nil for a geminiQueue path (units are created per dispatched path at :198, and geminiQueue is filled only from dispatched workers at :426, so nil is currently unreachable), a nil dereference in the scan goroutine would panic the whole process since main()'s recover does not cover goroutines.",
+      "impact": "Hypothetical full-app crash on a future code path that violates the unit invariant.",
+      "reproduction": "Not reproduced; reachability analysis only.",
+      "recommendation": "Add nil guards at :93/:470 and a recover in the RunScan goroutine that still emits scan-finished.",
+      "release_blocker": false,
+      "how_to_refute": "Prove the invariant 'every geminiQueue path has a unit' with a test (e.g. dispatch with auth-error short-circuit); then only the missing recover remains as a hardening note."
+    }
+  ],
+  "verified_guarantees": [
+    "G1: frontend XSS surface minimal — only static innerHTML (main.js:17) and console clear (:441); all dynamic values via textContent/innerText; poster URLs validated by safePosterURL (https + image.tmdb.org) at main.js:573-578,609,758,894,1098; candidate popover poster is backend-constructed https://image.tmdb.org (details.go:227, client.go:29). CONFIRMED BY CODE.",
+    "G2: showcase HTML escaping REPRODUCED via overlay test testdata/pass3/zz_pass3_audit_test.go (raw XSS markers absent, escaped forms present, javascript: neutralized in src/href) for both mobile and local variants; html/template with template.HTML only for static SVG icons (generator.go:70-73).",
+    "G3: Sheets formula injection impossible — ValueInputOption(\"RAW\") sheets.go:89. CONFIRMED BY CODE.",
+    "G4: secrets — no key-shaped strings in git history (0 unique matches for AIza*/gh*/github_pat_*/gsk_*/xai-*/sk-*; .env/credentials.json/movies.db never tracked); SetLogSecrets registers all 4 API keys (main.go:48); safeLogAttr drops url/stack/panic/body/response/prompt and omits errors, hashes path keys (logger.go:88-128); safeLogText redacts URLs/paths/api_key=/authorization:/bearer/registered secrets (logger.go:138-153); TMDB api_key masked in errors (client.go:50,60-71,734); git diagnostics masked incl. tokens/URLs/Windows paths with 8KB cap (app_git_log.go:14-27); analyze_logs.py is read-only, allowlisted fields, backtick-escaped markdown, duplicate-key and malformed-line detection (18 unit tests pass).",
+    "G5: Pages publish hardened — validPagesRepository, branch validation (check-ref-format, rejects '-', HEAD, '@', NUL), temp clone with deferred RemoveAll and cleanup-error surfacing, clone --depth 1 --single-branch --no-tags --template= with '--', show-ref verify, symlink/submodule guard for index.html, env scrubbed of GIT_* injection vars, hooks/askpass disabled, GIT_TERMINAL_PROMPT=0, WaitDelay 2s, process-tree kill on cancel (taskkill /T /F Windows, Setpgid+SIGKILL unix), non-fast-forward retry <=3 with fresh clone, push --no-follow-tags origin HEAD:refs/heads/branch. Git tests use only local bare file:// origins with insteadOf in temp GIT_CONFIG_GLOBAL and GIT_ALLOW_PROTOCOL=file (app_github_test.go:46-76) — working repo untouched. CONFIRMED BY CODE + tests.",
+    "G6: .env editor — sha256 revision optimistic concurrency, size/UTF-8/NUL validation, godotenv syntax check, atomic temp+fsync+rename preserving mode, mutex, only cfg.EnvPath (app_env.go). CONFIRMED BY CODE.",
+    "G7: lifecycle/cancellation — beginScanOperation busy-guard (app_ai_fix.go:21-37), StopScan cancels registered ctx (app.go:210-222,902-909), shutdown cancels repair/github/scan then wg.Wait then closes clients/DB (app.go:167-192), last_scan_at only on full success (app.go:1773-1789). CONFIRMED BY CODE.",
+    "G8: DeleteMovie poster removal constrained to BaseDir/PostersDir via filepath.IsLocal (internal/config/internal_paths.go:41-52) — traversal impossible. CONFIRMED BY CODE.",
+    "G9: TMDB client context-aware, rate-limited, no result caching, logical/physical counters separated, key never logged (client.go doRequest; scan_authorization.go). CONFIRMED BY CODE.",
+    "G10: frontend stale-response guards — variants only applied when operation and selection unchanged (main.js:1333-1347,1362-1371), repair/fix results applied only if record unchanged (main.js:1450-1460), busy flags block duplicate actions; covered by frontend tests. CONFIRMED BY CODE + tests."
+  ],
+  "coverage_matrix": {
+    "fully_reviewed": [
+      "frontend/src/main.js", "frontend/src/editor-state.js", "frontend/src/metadata.js", "frontend/src/metadata-popover.js",
+      "frontend/src/model-tables.js", "frontend/src/folder-tables.js", "frontend/src/config-editor.js", "frontend/src/settings-menu.js",
+      "frontend/src/about-dialog.js", "frontend/src/test-runner.mjs", "frontend/src/*.test.mjs",
+      "frontend/wailsjs/go/main/App.js", "frontend/wailsjs/go/main/App.d.ts", "frontend/wailsjs/go/models.ts", "frontend/index.html",
+      "app.go (bindings/lifecycle parts)", "app_github.go", "app_git_log.go", "app_pages_process_windows.go", "app_pages_process_unix.go",
+      "app_env.go", "app_confirm.go", "app_ai_fix.go", "app_repair.go", "app_manual_observability.go", "app_scan_observability.go", "app_recognition_log.go",
+      "internal/sheets/sheets.go", "internal/web/generator.go", "internal/utils/logger.go", "internal/utils/observability.go",
+      "internal/utils/path_display.go", "internal/config/config.go", "internal/config/internal_paths.go", "internal/config/media_paths.go",
+      "internal/config/buildmode_*.go", "tools/analyze_logs.py", "tools/test_analyze_logs.py", "main.go", "wails.json", "index.html (tracked artifact)"
+    ],
+    "partially_reviewed": [
+      "app.go (recognition internals — other pass)", "internal/ai/* (observability/key handling only)",
+      "internal/tmdb/client.go (HTTP layer; search/recognition — other pass)", "scripts/sync-version.mjs", "go.mod/go.sum (diff only)",
+      "internal/config/* remaining files"
+    ],
+    "not_opened": [
+      "docs/reports/** (independence)", "ROADMAP.md", "CHANGELOG.md", "CHECKLIST.md", "DESIGN_CHECKLIST.md", "DEEP_REVIEW_CHECKLIST.md", "*_HANDOFF.md",
+      "internal/storage/*", "internal/scanner/scanner.go", "internal/tmdb search/recognition internals (other pass)",
+      ".env, credentials.json, movies.db, logs/, posters/, local_index.html (private working files — never opened)"
+    ]
+  },
+  "independence_limitations": [
+    "During a git grep secret-pattern scan across tracked files, matches surfaced inside historical report testdata (docs/reports/testdata/minimal-metadata-retrieval/test_probe.py, synthetic fake secret); historical report contents were not read or used.",
+    "GitHub repo visibility could not be confirmed via API (automated access blocked); public exposure evidenced via search-engine indexing and the live Pages site."
+  ]
+}

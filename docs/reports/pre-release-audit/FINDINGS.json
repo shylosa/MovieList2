@@ -1,0 +1,256 @@
+{
+  "revision": "6e6d59eff6236e43c8247359f6ac5dc3012a4988",
+  "baseline": "cac0da9b248a52c8fca2140344072218cfbcd444",
+  "pass": "consolidation",
+  "version": "3.0.5",
+  "target_release": "3.1.0",
+  "os": "Windows 10 (MINGW64_NT-10.0-19045), windows/amd64",
+  "toolchain": "go1.27.1 windows/amd64, node v24.19.0, npm 11.17.0, python 3.13.12; CGO_ENABLED=0 (no C compiler, -race unavailable)",
+  "sources": ["PASS_1.json (revision match: 6e6d59e)", "PASS_2.json (revision match: 6e6d59e)", "PASS_3.json (revision match: 6e6d59e)", "independent re-verification of all P0/P1 and key P2 against code at 6e6d59e by the consolidation pass"],
+  "verdict": "CONDITIONAL GO",
+  "findings": [
+    {
+      "id": "F01",
+      "source_ids": ["PASS3-F01"],
+      "title": "Публічна вітрина GitHub Pages і треканий у main index.html розкривають реальні назви файлів медіатеки (з тегами трекерів/реліз-груп)",
+      "severity": "P1",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "index.html@6e6d59e (треканий у main, 102 бейджи 📁 із реальними іменами файлів, git show HEAD:index.html; коміти 'Update mobile showcase' 5fad578, b46e750, 5873ab6, 8da4860)",
+        "internal/web/generator.go:46 (m.FileLabel = utils.DisplayFileLabel(m.Filename)), :478-479 (бейдж 📁 {{.FileLabel}} в обох варіантах шаблону)",
+        "internal/web/generator.go:34-36 (mobile-режим: posterSrc береться з LocalPosterPath як є)",
+        "internal/utils/path_display.go:11-24 (DisplayFileLabel повертає ім'я файлу для плоских файлів)",
+        "app_github.go:175 (web.Generate(&cfg, movies, true) у publishPagesAttempt), app_github.go:196 (push HEAD:refs/heads/<GITHUB_PAGES_BRANCH>)",
+        "internal/config/config.go:160 (GITHUB_PAGES_BRANCH за дефолтом 'main')",
+        "git remote: https://github.com/shylosa/MovieList2.git — публічний репозиторій (індексується пошуком, rank 0); PASS_3 зафіксував read-only fetch https://shylosa.github.io/MovieList2/ із 101 записом і бейджами файлів"
+      ],
+      "execution_path": "Користувач натискає Publish -> SyncToGitHub (app.go:432) -> syncToGitHub -> publishPagesAttempt -> web.Generate(isMobile=true) генерує index.html із бейджами реальних назв файлів -> git commit 'Update mobile showcase' + push у гілку Pages (дефолт = main) публічного репозиторію shylosa/MovieList2; той самий файл трекається в main і в історії git.",
+      "impact": "Реальні імена файлів бібліотеки користувача (з тегами rutracker.org/Hurtom/NNMClub тощо) стають публічними: у вмісті index.html на Pages, у треканому файлі main та в git-історії. Абсолютні шляхи не розкриваються (лише FileLabel). Існувало і на базі cac0da9 (3.0.5) — не регресія цього diff, але дефект штатного сценарію публікації. Секрети/ключі не розкриваються.",
+      "reproduction": "git show HEAD:index.html | grep -oE '📁 [^<]+' | head -> реальні назви файлів (виконано, 102 бейджи). Пошуковий індекс підтверджує публічність github.com/shylosa/MovieList2; PASS_3 отримав live-сторінку Pages із тими ж бейджами (read-only).",
+      "recommendation": "У mobile/public варіанті web.Generate не рендерити file-path-badge (або рендерити неідентифікуючу мітку); припинити трекати згенерований index.html у main (лише у гілці Pages); не переписувати історію git без окремого рішення власника. Підтвердити з власником, чи публічні назви файлів є свідомою функцією.",
+      "release_blocker": false,
+      "how_to_refute": "Надати доказ, що репозиторій shylosa/MovieList2 приватний і Pages не обслуговується публічно (GitHub API блокує автоматизований доступ; заперечити через налаштування Pages у власника), — тоді знахідка знижується до P3 (історія локального git)."
+    },
+    {
+      "id": "F02",
+      "source_ids": ["PASS1-F01"],
+      "title": "Гонка scan poster-cleanup vs фоновий постер ручного confirm: щойно завантажений постер може бути видалений до запису шляху в БД (історичний F10)",
+      "severity": "P2",
+      "confidence": "Medium",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/storage/storage.go:684-727 (CleanOrphanPosters; захист лише DB-шляхів і legacy stem+\".jpg\"; os.Remove at :721)",
+        "app.go:836 (cleanOrphanPostersAfterSuccess після успішного скану), app.go:890-901",
+        "app.go:1299 (a.wg.Add(1) + go func() у ConfirmTMDBCandidate — без isScanning/scanMutex), app.go:1306 (DownloadPoster fmt.Sprintf(\"%d_%s\", id, filename)), app.go:1310 (SaveMoviesBatch із LocalPosterPath)",
+        "internal/tmdb/client.go:796-865 (CreateTemp + os.Rename at :858)"
+      ],
+      "execution_path": "RunScan завершується успішно -> cleanOrphanPostersAfterSuccess -> CleanOrphanPosters читає local_poster_path (для запису, що підтверджується, ще порожній/старий) -> os.ReadDir бачить щойно перейменований файл '<id>_<name>.jpg' -> файла немає в allValid -> os.Remove. Фоновий горутин confirm паралельно качає постер і лише після цього комітує шлях. isScanning перевіряють лише RunScan/Fix*/Repair/SetFolders (app.go:317, app_folders.go:36,153, app_repair.go:33), не ConfirmTMDBCandidate.",
+      "impact": "Dangling local_poster_path: пошкоджене/відсутнє зображення постера в UI до наступного confirm/repair. Запис каталогу, identity і медіафайли не зачіпаються. Вікно — між os.Rename і комітом batch.",
+      "reproduction": "Unit-рівень: файл у PostersDir, якого ще немає в БД, видаляється CleanOrphanPosters (немає захисту для '<id>_'-префікса). Інтеграційно: scan + одночасний ConfirmTMDBCandidate із poster URL у вікні між rename і SaveMoviesBatch.",
+      "recommendation": "Серіалізувати фонову фазу confirm зі сканом (той самий guard), або пропускати у cleanup файли, створені під час активного скану (mtime grace), або резервувати local_poster_path до завантаження. Мінімально: захистити файли з префіксом '<id>_' активного скану.",
+      "release_blocker": false,
+      "how_to_refute": "Показати захист на рівні бекенда, що виключає перекриття фонового confirm із cleanOrphanPostersAfterSuccess (у коді його немає), або що UI-брідж робить виклик confirm неможливим під час скану так, що бекенд не можна викликати напряму."
+    },
+    {
+      "id": "F03",
+      "source_ids": ["PASS2-F01"],
+      "title": "У детермінованому каскаді 404 деталей одного кандидата перериває розпізнавання всього файла як технічну помилку і блокує AI-відновлення (AI-шлях трактує той самий 404 як candidate_not_found)",
+      "severity": "P2",
+      "confidence": "High",
+      "evidence_status": "REPRODUCED",
+      "files": [
+        "internal/tmdb/recognition_rank.go:231-233 (if err := r.verify(p, appendResources); err != nil { return err })",
+        "internal/tmdb/file_recognition.go:226 (recognize повертає err), recognition_coordinator.go (tmdbFailed -> unresolved placeholder, файл поза AI-чергою)",
+        "internal/tmdb/client.go:209-211 (ErrNotFound повертається без ретраю)",
+        "internal/tmdb/recognition_ai.go:311-316 (AI-шлях: errors.Is(err, ErrNotFound) -> lastRejection = \"candidate_not_found\" -> continue)",
+        "docs/reports/pre-release-audit/testdata/pass2/zz_pass2_repro_test.go (overlay-фікстура; production-файли не змінювалися)"
+      ],
+      "execution_path": "RecognizeFromParsed -> recognize -> readSearch -> verifyCandidates -> verify -> typed Details -> HTTP 404 -> ErrNotFound -> verifyCandidates повертає err -> recognize -> (nil, \"\", ErrNotFound) -> runTMDBScan ставить tmdbFailed -> processScanResults зберігає unresolved placeholder із outcome api_error; файл не потрапляє до geminiQueue і на кожному скані лишається unresolved+api_error.",
+      "impact": "Файли, чиї search-хіти дають 404 на typed Details, назавжди unresolved+api_error і не доходять до AI-стадії. Хибної identity і втрати даних немає (fail-safe), але втрачається розрізнення clean-miss vs API-error і блокується AI-відновлення для таких файлів.",
+      "reproduction": "PASS_2: go test ./internal/tmdb/ -run TestPASS2 -overlay ... -> search повертає id 42, /3/movie/42 -> 404; спостережено err=\"TMDB HTTP 404: resource not found\", calls=[\"/3/search/movie\" \"/3/movie/42\"]; контроль: 500 дав рівно 3 спроби (retry bound працює). Код шляху повторно звірено на 6e6d59e у цій консолідації.",
+      "recommendation": "У verifyCandidates (і ensureTitleEvidence для опційних секцій) трактувати errors.Is(err, ErrNotFound) як per-candidate skip (кандидат ineligible, continue); решту помилок лишити fatальними. Узгодити з AI-шляхом (candidate_not_found).",
+      "release_blocker": false,
+      "how_to_refute": "Показати, що TMDB search у принципі не повертає ID, які дають 404 на typed Details, або що RECOGNITION.md свідомо робить 404 root-fatal для всього файла — тоді це лише неузгодженість документації з AI-шляхом, не дефект."
+    },
+    {
+      "id": "F04",
+      "source_ids": ["PASS3-F03"],
+      "title": "Google Sheets sync — destructive clear-then-write: partial failure лишає віддалений аркуш порожнім; retry-паузи не враховують context (історичний F6)",
+      "severity": "P2",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/sheets/sheets.go:63 (Values.Clear), :88-90 (Values.Update із ValueInputOption(\"RAW\") at :89), :127-136 (retry 3x із time.Sleep(5s), не ctx-aware)",
+        "app.go:393-430 (SyncToCloud: snapshot GetAllMovies перед Clear)"
+      ],
+      "execution_path": "SyncToCloud -> GetAllMovies (консистентний знімок) -> Values.Clear -> retry(Update x3, паузи 5s поза ctx). Якщо Clear успішний, а всі Update впали (мережа/quota), аркуш лишається порожнім до наступної успішної синхронізації. Локальна SQLite неушкоджена. Ін'єкції формул немає (RAW).",
+      "impact": "Тимчасова втрата вмісту віддаленого аркуша при partial failure; до ~10 с некancelable sleep у retry. Відновлення — повторний sync (локальні дані цілі).",
+      "reproduction": "Шлях коду прямий; mock-транспорт міг би показати Clear->failing Update (live Sheets заборонено, не виконувалося).",
+      "recommendation": "Зробити паузи retry ctx-aware (select на ctx.Done()); розглянути staging-діапазон або single batchUpdate замість Clear+Update; щонайменше задокументувати відновлення повторним sync.",
+      "release_blocker": false,
+      "how_to_refute": "Показати, що Google Sheets API гарантує атомарність пари Clear+Update (вона не гарантує — це два окремі запити), або що продукт свідомо приймає це вікно з документованим відновленням."
+    },
+    {
+      "id": "F05",
+      "source_ids": ["PASS3-F02"],
+      "title": "Wails-брідж OpenURL передає довільний URL у BrowserOpenURL без allowlist схеми/хоста (історичний F15, частина)",
+      "severity": "P2",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "app.go:290-292 (func (a *App) OpenURL(url string) { wailsRuntime.BrowserOpenURL(a.ctx, url) } — без валідації)",
+        "frontend/src/main.js:663,1134,1351 (єдині call sites; усі будують лише https://www.themoviedb.org/{movie|tv}/{id>0}), frontend/src/editor-state.js:17-20"
+      ],
+      "execution_path": "Будь-який JS у webview може викликати window.go.main.App.OpenURL(<any string>) -> системний браузер відкриває довільний URL/scheme. Поточні фронтові call sites передають лише сконструйовані TMDB URL, тому експлуатація потребує спершу XSS (вразливості не знайдено — див. гарантії PASS_3 G1/G2).",
+      "impact": "Defense-in-depth прогалина: майбутній код, що передає неконтрольований рядок (file:// тощо), відкриє його у системному браузері.",
+      "reproduction": "Читання коду: у біндингу немає валідації; grep фронтенду показує лише безпечні сконструйовані URL.",
+      "recommendation": "Allowlist у біндингу: лише https://www.themoviedb.org/ (або щонайменше scheme https).",
+      "release_blocker": false,
+      "how_to_refute": "Показати, що webview не може виконати чужий JS (немає remote content/CSP) І що жоден поточний/майбутній call site не передає недовірених URL — тоді це лише P3-hardening."
+    },
+    {
+      "id": "F06",
+      "source_ids": ["PASS1-F02"],
+      "title": "web.Generate перезаписує HTML-вітрину неатомарно (os.Create truncate); паралельні генерації або креш mid-write псують local_index.html",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/web/generator.go:50 (os.Create(cfg.HTMLPath))",
+        "app.go:1771 (web.Generate у finalize), app.go:385 (OpenShowcase) — спільного mutex між callers немає"
+      ],
+      "execution_path": "OpenShowcase під час finalize scan (або креш процесу між os.Create і tmpl.Execute): два writer-y пишуть у той самий HTMLPath без взаємовиключення і без temp+rename.",
+      "impact": "Пошкоджений локальний HTML до наступної успішної генерації; артефакт регенерабельний, дані каталогу не зачіпаються. Публікація Pages пише у disposable temp clone і не зачіпається.",
+      "reproduction": "Два паралельні web.Generate у той самий temp HTMLPath або kill процесу mid-write -> невалідний HTML.",
+      "recommendation": "Писати у temp-файл у тій самій директорії + os.Rename (як у SaveEnvConfig), за потреби під mutex.",
+      "release_blocker": false,
+      "how_to_refute": "Показати, що всі call sites web.Generate серіалізовані спільним lock (у коді його немає)."
+    },
+    {
+      "id": "F07",
+      "source_ids": ["PASS2-F02"],
+      "title": "Нередагований помилок http.NewRequestWithContext може містити api_key (повний URL) у логах і UI-логу",
+      "severity": "P3",
+      "confidence": "Medium",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/tmdb/client.go:673-676 (return fmt.Errorf(\"doRequest: %w\", err) — без redactAPIKeyError)",
+        "internal/tmdb/client.go:53-63,748-750 (редакція лише на шляху client.Do), :215-219 (Warn-лог сирої помилки)",
+        "recognition_coordinator.go (logFront виносить err у UI)"
+      ],
+      "execution_path": "doRequestAttempt -> NewRequestWithContext падає (URL із контрольним символом — можливий лише через malformed api_key у конфігурації; query QueryEscape'd) -> url.Error містить raw URL з api_key -> Warn 'tmdb_request_attempt_failed' і logFront у фронтенд.",
+      "impact": "Malformed (control-character) ключ міг би потрапити в логи/UI; валідні ключі парсяться і в цю гілку не потрапляють — витоку валідного секрету немає. Цілісність даних не зачіпається.",
+      "reproduction": "Аналіз шляху; unit-repro задав би apiKey із контрольним символом і перевірив, що err.Error() не містить ключа (поточний код падає).",
+      "recommendation": "Обгорнути помилку NewRequest у redactAPIKeyError, як на шляху client.Do.",
+      "release_blocker": false,
+      "how_to_refute": "Показати, що текст помилки net/url ніколи не містить raw URL, або що завантаження конфіга відхиляє ключі з контрольними символами."
+    },
+    {
+      "id": "F08",
+      "source_ids": ["PASS2-F03", "PASS3-F06"],
+      "title": "Небмежені читання тіла відповіді на TMDB, Grok і poster-шляхах (Groq уже має LimitReader 4MB) — об'єднано за першопричиною",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/tmdb/client.go:756 (io.ReadAll(resp.Body) без ліміту), :851 (io.Copy(f, resp.Body) у DownloadPoster без LimitReader/content-type check)",
+        "internal/ai/grok.go:105 (io.ReadAll тіла помилки), :124 (json.NewDecoder(resp.Body).Decode без ліміту)",
+        "internal/ai/groq.go:96 (контраст: io.LimitReader(resp.Body, 4<<20))"
+      ],
+      "execution_path": "doRequestAttempt читає все тіло перед json.Unmarshal; callGrokModel декодить все тіло; DownloadPoster копіює все тіло у файл. Хости фіксовані (api.themoviedb.org, api.x.ai, image.tmdb.org) over TLS; ім'я файла постера санітизується (:800-803), запис temp+rename всередині postersDir — path traversal неможливий.",
+      "impact": "Сплеск пам'яті/диска на oversized/malformed відповіді провайдера; цілісність не страждає (JSON-валідація після читання). Ймовірність низька.",
+      "reproduction": "Читання коду; локальний сервер із багатогігабайтним тілом продемонстрував би алокацію (не запускався — код однозначний).",
+      "recommendation": "io.LimitReader(resp.Body, N) на кожному читанні відповіді провайдера (дзеркало groq.go:96); для постера — LimitReader ~20MB + відхилення порожнього/завеликого тіла.",
+      "release_blocker": false,
+      "how_to_refute": "Продемонструвати, що host pinning + TLS роблять oversized body неможливим окрім як від реального провайдера з обмеженими відповідями."
+    },
+    {
+      "id": "F09",
+      "source_ids": ["PASS3-F04"],
+      "title": "logs/app.jsonl росте без ротації чи кепу розміру (історичний F16)",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/utils/logger.go:50 (os.OpenFile(..., O_CREATE|O_WRONLY|O_APPEND, 0666) — без ротації), :63 (periodicSync 3s)"
+      ],
+      "execution_path": "Кожен запуск дописує структуровані події; per-file scan-події на debug-рівні роблять безмежне зростання файла за місяці для бібліотеки 100-200 творів.",
+      "impact": "Безмежне зростання лог-файла; ризику втрати даних немає. ROADMAP відклав ротацію (Stage 1 ACCEPT із задокументованим обмеженням).",
+      "reproduction": "Читання коду: механізму ротації/кепу немає ніде в internal/utils.",
+      "recommendation": "Ротація за розміром (напр. 10MB x N) або стартовий cap.",
+      "release_blocker": false,
+      "how_to_refute": "Показати наявний механізм ротації поза кодом (у репозиторії його немає)."
+    },
+    {
+      "id": "F10",
+      "source_ids": ["PASS3-F05"],
+      "title": "Згенеровані Wails-біндинги frontend/wailsjs/go/models.ts містять рядки з trailing whitespace (git diff --check на релізному діапазоні падає)",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "frontend/wailsjs/go/models.ts:52,56,62,117,121,128@6e6d59e (trailing whitespace у згенерованому boilerplate)",
+        "docs/reports/EARLY_CANDIDATE_PRIORITIZATION_REVIEW.md:63 (історичний звіт, non-production)"
+      ],
+      "execution_path": "git diff --check cac0da9..HEAD фіксує 6 рядків у згенерованому файлі; ручне редагування згенерованих біндингів неправильне — фікс має бути у генерації/пост-обробці.",
+      "impact": "Косметика; чек whitespace у релізному діапазоні падає.",
+      "reproduction": "git diff --check cac0da9b248a52c8fca2140344072218cfbcd444 HEAD",
+      "recommendation": "Пост-обробка згенерованих біндингів (strip trailing whitespace) або відповідне маркування директорії; історичні docs не чіпати.",
+      "release_blocker": false,
+      "how_to_refute": "n/a"
+    },
+    {
+      "id": "F11",
+      "source_ids": ["PASS3-F07"],
+      "title": "Подвійна ініціалізація фронтенду: і wails:ready, і setTimeout(500ms) запускають loadAppVersion/loadStats/loadMovies",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "frontend/src/main.js:1579-1593@6e6d59e"
+      ],
+      "execution_path": "При старті спрацьовують і EventsOn('wails:ready'), і setTimeout(...,500) — ті самі три loader-и -> дубльовані bridge-виклики GetMovies/GetStats.",
+      "impact": "Подвійні початкові читання БД/bridge round-trips; без корупції даних.",
+      "reproduction": "Читання коду; у dev-фронтенді видно дубль GetMovies.",
+      "recommendation": "Залишити один шлях ініціалізації (wails:ready) або guard-flag.",
+      "release_blocker": false,
+      "how_to_refute": "Якщо wails:ready у цій конфігурації Wails не гарантований, setTimeout — свідомий fallback; тоді додати guard-flag замість видалення."
+    },
+    {
+      "id": "F12",
+      "source_ids": ["PASS3-F08"],
+      "title": "Горутин-оркестратор скану без panic-recovery; чотири deref unit без nil-перевірки",
+      "severity": "P3",
+      "confidence": "Low",
+      "evidence_status": "SUSPECTED",
+      "files": [
+        "recognition_coordinator.go:93, :385, :470, :503 (unit := recognitionUnitFor(...); unit.outcome = ... без nil-перевірки)",
+        "main.go:23-33 (recover лише в main(), не в RunScan-goroutine app.go:641+); worker-gorутини мають recover (:181-187)"
+      ],
+      "execution_path": "Якщо recognitionUnitFor поверне nil для шляху з geminiQueue (units створюються per dispatched path; інваріант зараз виконується), nil-deref у scan-goroutine занапастить увесь процес, бо recover у main() не покриває gorутини.",
+      "impact": "Гіпотетичний креш усього застосунку на майбутньому шляху, що порушить інваріант unit. Недосяжний у поточному коді.",
+      "reproduction": "Не відтворено; аналіз досяжності.",
+      "recommendation": "Nil-guards у :93/:385/:470/:503 і recover у RunScan-goroutine, що все одно емітить scan-finished.",
+      "release_blocker": false,
+      "how_to_refute": "Довести тестом інваріант 'кожен шлях geminiQueue має unit' (напр. dispatch з auth-error short-circuit) — тоді лишається лише відсутній recover як hardening-нота."
+    },
+    {
+      "id": "F13",
+      "source_ids": ["PASS2-F04"],
+      "title": "Мертві хелпери політики AutomaticPolicyReason/AutomaticMovieReview без жодного виклику; чинна політика — inline у choose()/recognitionReview",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/tmdb/recognition_metadata.go:168-197@6e6d59e (визначені, zero callers repo-wide), recognition_rank.go:414 (choose — де політика насправді живе)"
+      ],
+      "execution_path": "grep -rn 'AutomaticPolicyReason|AutomaticMovieReview' --include=*.go повертає лише визначення; політика застосовується inline у choose() і recognitionReview().",
+      "impact": "Технічний борг/ризик розходження між мертвою копією політики (year/country/type/runtime) і чинною; runtime-ефекту і ризику даних немає.",
+      "reproduction": "grep по репозиторію — немає call sites.",
+      "recommendation": "Або видалити хелпери, або під'єднати їх до координатора як pre-commit re-check політики.",
+      "release_blocker": false,
+      "how_to_refute": "Знайти call site поза репозиторієм (неможливо) або обґрунтувати збереження як документацію."
+    }
+  ]
+}

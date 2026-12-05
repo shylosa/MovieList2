@@ -1,0 +1,138 @@
+{
+  "revision": "6e6d59eff6236e43c8247359f6ac5dc3012a4988",
+  "baseline": "cac0da9b248a52c8fca2140344072218cfbcd444",
+  "pass": "PASS_2",
+  "scope": "recognition, TMDB transport, AI contract/correlation, localization",
+  "os": "Windows 10 MINGW64_NT-10.0-19045",
+  "toolchain": "go1.27.1 windows/amd64, git (Msys)",
+  "audited_at_utc": "2026-12-05T10:46:20Z",
+  "initial_git_status": "?? docs/reports/pre-release-audit/ (untracked only; HEAD matched audit revision)",
+  "findings": [
+    {
+      "id": "PASS2-F01",
+      "title": "Deterministic cascade treats a per-candidate Details 404 as a whole-file technical failure, blocking AI recovery (AI path treats the same 404 as candidate_not_found)",
+      "severity": "P2",
+      "confidence": "High",
+      "evidence_status": "REPRODUCED",
+      "files": [
+        "internal/tmdb/recognition_rank.go:231-233@6e6d59e (verifyCandidates returns verify error fatally)",
+        "internal/tmdb/file_recognition.go:226@6e6d59e (recognize propagates error)",
+        "internal/tmdb/client.go:191-234@6e6d59e (doRequestWithRetry passes ErrNotFound through without retry)",
+        "internal/tmdb/recognition_ai.go:311-316@6e6d59e (AI path: ErrNotFound -> candidate_not_found, continue)",
+        "recognition_coordinator.go@6e6d59e (tmdbFailed -> unresolved placeholder, file excluded from AI queue)",
+        "docs/reports/pre-release-audit/testdata/pass2/zz_pass2_repro_test.go (overlay repro fixture)"
+      ],
+      "execution_path": "RecognizeFromParsed -> recognize() -> readSearch -> verifyCandidates -> verify -> loadMovieDetails -> HTTP 404 -> ErrNotFound -> Lookup returns (nil, \"\", ErrNotFound) -> runTMDBScan tmdbFailed=true -> processScanResults saves unresolved placeholder with outcome api_error; file never reaches geminiQueue; scan outcome degraded",
+      "impact": "Files whose search hit 404s on typed Details get stuck as unresolved+api_error on every scan and are excluded from AI recovery; no wrong identity and no data loss (fail-safe), but the clean-miss-vs-API-error distinction is lost for this case and the AI stage is blocked for the affected file",
+      "reproduction": "go test ./internal/tmdb/ -run 'TestPASS2' -overlay /tmp/pass2_overlay.json -count=1 -v  (fixture: search returns id 42, /3/movie/42 returns 404). Observed: info=<nil> unresolved=\"\" err=\"TMDB HTTP 404: resource not found\" calls=[\"/3/search/movie\" \"/3/movie/42\"]. Control: 500 on details produced exactly 3 attempts (retry bound works)",
+      "recommendation": "In verifyCandidates (and ensureTitleEvidence for optional sections), treat errors.Is(err, ErrNotFound) as a per-candidate skip (mark candidate ineligible, continue); keep all other errors fatal. Align with the AI path's candidate_not_found handling",
+      "release_blocker": false,
+      "how_to_refute": "Show that TMDB search never returns IDs that 404 on typed Details in practice, or that RECOGNITION.md ('Помилка root, від якого залежить рішення, завершує розпізнавання') intentionally makes a 404 root fatal for the whole file — in that case this is only a documentation inconsistency with the AI path, not a defect"
+    },
+    {
+      "id": "PASS2-F02",
+      "title": "Unredacted http.NewRequestWithContext error can embed api_key (full URL) into logs and the UI log",
+      "severity": "P3",
+      "confidence": "Medium",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/tmdb/client.go:673-676@6e6d59e (NewRequest error returned without redactAPIKeyError)",
+        "internal/tmdb/client.go:53-63,748-750@6e6d59e (redaction exists only on the client.Do path)",
+        "internal/tmdb/client.go:215-219@6e6d59e (Warn log with raw error)",
+        "recognition_coordinator.go@6e6d59e (logFront surfaces err to UI)"
+      ],
+      "execution_path": "doRequestAttempt -> http.NewRequestWithContext fails (URL with control character, only possible via malformed configured api_key; query is QueryEscape'd) -> url.Error contains raw URL with api_key -> logged at Warn 'tmdb_request_attempt_failed' and via logFront to the frontend log",
+      "impact": "A malformed (control-character) API key value could leak into log files and UI; valid keys parse fine and never reach this branch, so no valid-secret leak; no data-integrity impact",
+      "reproduction": "Code-path analysis; unit repro would set Client.apiKey to a value with a control character and assert err.Error() contains no key (current code fails that assertion)",
+      "recommendation": "Wrap the NewRequest error with redactAPIKeyError, same as the client.Do path: fmt.Errorf(\"doRequest: %w\", redactAPIKeyError(err))",
+      "release_blocker": false,
+      "how_to_refute": "Show that net/url error text never includes the raw URL, or that config loading rejects API keys containing control characters"
+    },
+    {
+      "id": "PASS2-F03",
+      "title": "Unbounded response-body reads on TMDB and Grok paths (Groq already uses a 4MB LimitReader)",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/tmdb/client.go:756@6e6d59e (io.ReadAll(resp.Body) without limit)",
+        "internal/ai/grok.go:105@6e6d59e (io.ReadAll of error body)",
+        "internal/ai/grok.go:124@6e6d59e (json.NewDecoder(resp.Body).Decode without limit)",
+        "internal/ai/groq.go:96@6e6d59e (contrast: io.LimitReader(resp.Body, 4<<20))"
+      ],
+      "execution_path": "doRequestAttempt reads the whole body into memory before json.Unmarshal; callGrokModel decodes the whole body; only hosts are pinned (api.themoviedb.org, api.x.ai) over TLS",
+      "impact": "Memory spike on an oversized/malformed provider response; no integrity impact (JSON parse validates shape afterwards); likelihood low because hosts are fixed and TLS-protected",
+      "reproduction": "Code-path analysis; a local test server returning a multi-GB body would demonstrate allocation (not run — no need, code is unambiguous)",
+      "recommendation": "Use io.LimitReader(resp.Body, N) on every provider response read, mirroring groq.go:96",
+      "release_blocker": false,
+      "how_to_refute": "Demonstrate that host pinning + TLS makes an oversized body impossible except from the real provider, whose responses are bounded"
+    },
+    {
+      "id": "PASS2-F04",
+      "title": "Dead policy helpers AutomaticPolicyReason/AutomaticMovieReview have no callers; live policy is inline in choose()/recognitionReview",
+      "severity": "P3",
+      "confidence": "High",
+      "evidence_status": "CONFIRMED BY CODE",
+      "files": [
+        "internal/tmdb/recognition_metadata.go:168-197@6e6d59e (defined, zero callers repo-wide incl. tests)",
+        "internal/tmdb/recognition_rank.go:414@6e6d59e (choose, where policy actually lives)"
+      ],
+      "execution_path": "grep -rn 'AutomaticPolicyReason|AutomaticMovieReview' --include=*.go returns only the definition comment; policy is enforced inline in choose() and recognitionReview()",
+      "impact": "Technical debt / drift risk between the dead copy of year/country/type/runtime policy and the live one; no runtime effect, no data risk",
+      "reproduction": "grep across the repo shows no call sites",
+      "recommendation": "Either delete the helpers or wire them into the coordinator as a pre-commit policy re-check",
+      "release_blocker": false,
+      "how_to_refute": "Find a call site outside the repository (impossible) or justify keeping them as documentation"
+    }
+  ],
+  "verified_guarantees": [
+    "Merge-upsert protects confirmed identity (placeholder tmdb_id=0 never overwrites tmdb_id>0 fields) and scan batch guard skips confirmed rows inside the transaction — internal/storage/storage.go:56-105,524-532@6e6d59e; storage tests + TestR3AppTMDBIdentity passed",
+    "review_candidate written only when COALESCE(tmdb_id,0)=0 and cleared on identity set — internal/storage/review_candidate.go:48-75, storage.go upsert CASE; app_review_candidate_test passed",
+    "AI select whitelist enforced at response parse (candidate_not_in_whitelist, typed format, strict TV) and VerifyHypothesis only accepts identities among the file's candidates — internal/ai/recognition_response.go:381-400, internal/tmdb/recognition_ai.go:186-193@6e6d59e; app_ai_correlation_test passed",
+    "AI-proposed title never proves identity: independentAIProof uses only details/alias/translation titles — internal/tmdb/recognition_ai.go:614-616@6e6d59e; TestRecognitionActionsUseIndependentEvidenceAndReuseDetails passed",
+    "Statistical tiebreaker bounded: known votes, leader >=100 and >=10x each competitor, leader runtime >=60, known short competitor blocks, exact independent title required — internal/tmdb/recognition_votes.go:82-135@6e6d59e; votes/prioritization tests incl. order reversal passed",
+    "Order independence of Details verification pinned by permutations test — internal/tmdb/recognition_stage675_regression_test.go:48@6e6d59e (all permutations of [42,41,43,44]) passed",
+    "401/403 stop admission of new API attempts at attempt start under lock, dispatch loop checks before each worker, backoff watches ScanAPIDone; 404 not retried, 5xx/429 retried max 3 with 1s/2s backoff — internal/tmdb/scan_authorization.go:110-159, client.go:191-240, recognition_coordinator.go runTMDBScan@6e6d59e; scan_authorization_test (4) passed; repro confirmed 3 attempts on 500",
+    "Cancellation: searchCancellation maps AuthorizationError/ctx; finishModelAttempt discards post-deadline bodies — client.go:177-186, internal/ai/budget.go:66-71@6e6d59e; cancellation_test and r8 cancellation tests passed",
+    "TMDB api_key masked in transport errors (redactAPIKeyError/maskAPIKey) — client.go:53-63,748-750@6e6d59e; TestRedactAPIKeyErrorHidesSecretAndPreservesCause and TestDoRequestCancellationErrorDoesNotLeakAPIKey passed (residual gap = PASS2-F02)",
+    "Details responses identity-verified (id, media_type, title-field shape) — internal/tmdb/details.go:30-46@6e6d59e; details_identity_test passed",
+    "vote_count pool distinguishes known/zero/null/invalid/missing; details votes take precedence over search, known survives unknown — internal/tmdb/recognition_metadata.go:18-29, recognition_votes.go:14-43@6e6d59e",
+    "Localization waterfall uk-UA -> ru-RU -> en-US with early exit; title fallback EN->RU, plot RU->EN; uk translation priority; valid Ukrainian title protected (incl. single-word 'Аватар' case) — internal/tmdb/details.go catalogMovieDetails, internal/tmdb/localization.go:81-117@6e6d59e; app_localization_test (10 tests) passed",
+    "Localization write is CAS-guarded and touches only title_ua/plot/localization_fingerprint; completion marker fingerprint v2 reopens old snapshots; completed unchanged snapshots skipped — internal/storage/localization.go:26-58, storage.go ForEachRecognizedLocalization@6e6d59e; storage/localization_test passed",
+    "Repair transactionally protects identity and review state (identity equality + CAS *current != before; UPDATE excludes tmdb_id/media_type/needs_review) — internal/storage/storage.go:407-435@6e6d59e; app_repair_test passed",
+    "Confirm review is a guarded UPDATE on expected tmdb_id+media_type — internal/storage/storage.go:443-487@6e6d59e; app_confirm_test (8 tests) passed",
+    "Prompt-injection resistance: 'data not instructions' prompt, schema-constrained JSON, unknown/duplicate/conflicting request_ids rejected, select whitelisted, propose title bounded (<=240 runes, no control chars), year range-checked; AI input carries basename only — internal/ai/recognition.go:38-56, recognition_response.go:146-260,294-380, internal/tmdb/recognition_ai.go Evidence()@6e6d59e; internal/ai tests passed",
+    "AI budgets: 10 files/batch, 30s/model, 60s/batch, 180s/recognition stage, 15s reserve; one technical subset retry for invalid slots — internal/ai/budget.go:10-15, recognition_coordinator.go, internal/ai/recognition.go run@6e6d59e",
+    "No caching of recognition results; per-operation search dedup via searched map / manual.seen — client.go:154-160, file_recognition.go readSearch, search.go@6e6d59e; r8 freshness/independence tests passed",
+    "Explicit IMDb/exact-title hints never trigger AI (FetchByIMDB /find only; SearchExactTitle error returns without AI) — app.go updateMovieWithMediaType, internal/tmdb/search.go SearchExactTitle@6e6d59e",
+    "Variants: max 5 deterministic lightweight candidates, identity dedup, B1 in a free position, partial list kept on technical error with warning; reverse fallback bounded at 2 forms x 3 locales x 2 types = 12 extra searches (matches contract; repro showed 6 primary searches per cyrillic form) — internal/tmdb/search.go RankManualCandidates, app.go SearchTMDBVariants@6e6d59e; app_candidates_test passed"
+  ],
+  "tests": {
+    "commands": [
+      "git rev-parse --show-toplevel && git rev-parse HEAD && git status --short",
+      "GOPROXY=off go build ./...",
+      "GOPROXY=off go vet ./internal/tmdb/ ./internal/ai/ ./internal/storage/ ./internal/utils/ .",
+      "GOPROXY=off go test -count=1 ./internal/tmdb/ ./internal/ai/ ./internal/storage/ ./internal/utils/ ./internal/scanner/ ./internal/config/",
+      "GOPROXY=off go test -count=1 -timeout 240s .",
+      "GOPROXY=off go test -count=1 ./internal/web/ ./internal/sheets/ ./internal/version/",
+      "GOPROXY=off go test ./internal/tmdb/ -run 'TestPASS2' -overlay /tmp/pass2_overlay.json -count=1 -v"
+    ],
+    "results": [
+      "HEAD=6e6d59eff6236e43c8247359f6ac5dc3012a4988 matches audit revision; initial status only ?? docs/reports/pre-release-audit/",
+      "build ok",
+      "vet clean",
+      "all internal packages ok (tmdb 6.892s, ai 0.794s, storage 1.825s, utils 0.082s, scanner 0.069s, config 0.035s)",
+      "root package ok 86.927s (live-gated tests self-skipped via MOVIELIST_LIVE_* env gates, unset)",
+      "web/sheets/version ok",
+      "PASS2 overlay repro 3/3 PASS: F01 reproduced (404 details -> ErrNotFound aborts file, calls=[/3/search/movie /3/movie/42]); 500 -> exactly 3 details attempts; manual cyrillic primary = 6 searches"
+    ],
+    "safety": "No TestMain; tests use t.TempDir/httptest/mock RoundTrippers; live tests gated by MOVIELIST_LIVE_* (unset); no real .env/movies.db/posters/logs opened; GOPROXY=off used; no agent env changed; no network isolation claimed — offline ensured by fixture transports and env gates; repro fixture stored at docs/reports/pre-release-audit/testdata/pass2/ and mounted only via go overlay (production files untouched)"
+  },
+  "not_performed": [
+    "Live TMDB / live AI inference / Sheets / Pages / production EXE — prohibited (0), not attempted",
+    "No network sandboxing was used or claimed; offline test runs relied on mock transports, httptest, env gates and GOPROXY=off",
+    "Frontend/Wails contract review, cleanup/export deep-dive — out of PASS 2 scope (other passes)",
+    "No mutation testing of production code (prohibited)",
+    "Historical reports in docs/reports/**, ROADMAP.md, CHANGELOG.md were not read (independence rule); only directory names were listed to avoid clobbering"
+  ]
+}
