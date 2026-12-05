@@ -146,7 +146,7 @@ const htmlLayout = `<!DOCTYPE html>
         .toggle-icon { width: 1.2em; height: 1.2em; fill: currentColor; vertical-align: middle; }
         .stats-bar { max-width: 95%; margin: 15px auto 0; padding: 10px 20px; background: #1a1a1a; border-radius: 8px; border: 1px solid #333; display: flex; gap: 15px; font-size: 0.9em; color: #aaa; align-items: center; box-sizing: border-box; }
         .container { max-width: 95%; margin: 20px auto 30px; }
-        .movie-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(650px, 1fr)); gap: 30px; }
+        .movie-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(650px, 100%), 1fr)); gap: 30px; }
         .card { display: flex; background: #1e1e1e; border-radius: 12px; overflow: hidden; border: 1px solid #333; cursor: pointer; }
         .poster-container { flex-shrink: 0; width: 220px; background: #000; }
         .poster { width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; }
@@ -159,18 +159,20 @@ const htmlLayout = `<!DOCTYPE html>
         .title-en { font-size: 1em; color: #888; margin: 0 0 15px 0; font-style: italic; }
         .plot { margin-top: 10px; font-size: 0.95em; color: #ccc; flex-grow: 1; }
         .file-path-badge { margin-top: 20px; font-size: 0.85em; color: #aaa; font-family: monospace; text-align: right; border-top: 1px solid #333; padding-top: 5px; }
-        .info .file-path-badge { font-size: 0.7rem; color: #888; margin-top: auto; padding-top: 6px; border-top: 1px solid #222; }
+        .info .file-path-badge { font-size: 0.7rem; color: #888; margin-top: auto; padding-top: 6px; border-top: 1px solid #222; overflow-wrap: anywhere; }
 
         /* ВЕРСТКА РЕЖИМУ СПИСКУ (Перенесено з Python) */
-        .movie-list.list-mode { grid-template-columns: 1fr; gap: 12px; max-width: 1200px; margin: 0 auto; }
-        .movie-list.list-mode .card { flex-direction: row; height: 145px; align-items: stretch; }
-        .movie-list.list-mode .poster-container { width: 95px; height: 100%; }
-        .movie-list.list-mode .info { padding: 12px 20px; display: grid; grid-template-columns: 48% 1fr; grid-template-rows: auto auto 1fr auto; gap: 2px 25px; width: 100%; }
-        .movie-list.list-mode .title-meta-group { grid-column: 1; grid-row: 1; display: grid; grid-template-columns: 240px 50px 1fr; gap: 12px; align-items: start; width: 100%; }
+        .movie-list.list-mode { grid-template-columns: minmax(0, 1fr); gap: 12px; max-width: 1200px; margin: 0 auto; }
+        .movie-list.list-mode .card { flex-direction: row; min-height: 145px; }
+        .movie-list.list-mode .poster-container { width: 95px; aspect-ratio: 2/3; align-self: start; }
+        .movie-list.list-mode .poster { display: block; object-fit: contain; }
+        .movie-list.list-mode .info { padding: 12px 20px; display: grid; flex: 1; width: auto; min-width: 0; grid-template-columns: 48% minmax(0, 1fr); grid-template-rows: auto auto minmax(min-content, 1fr) auto; align-items: start; gap: 2px 25px; overflow-wrap: anywhere; }
+        .movie-list.list-mode .title-meta-group { grid-column: 1; grid-row: 1; display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 2px 12px; align-items: start; }
+        .movie-list.list-mode .title-meta-group:has(.rating) { grid-template-columns: minmax(0, 1fr) max-content max-content; }
         .movie-list.list-mode .title-ua { width: auto; margin: 0; font-size: 1.25em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
         .movie-list.list-mode .year { text-align: center; padding: 2px 5px; font-size: 0.8em; line-height: 1.2; }
 		.movie-list.list-mode .rating { justify-self: start; }
-        .movie-list.list-mode .genre { margin: 0; font-size: 0.85em; line-height: 1.2; }
+        .movie-list.list-mode .genre { grid-column: 1 / -1; margin: 0; font-size: 0.85em; line-height: 1.2; }
         .movie-list.list-mode .title-en { grid-column: 1; grid-row: 2; font-size: 0.85em; margin-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .movie-list.list-mode .details { grid-column: 1; grid-row: 3 / 5; font-size: 0.85em; margin: 0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
         .movie-list.list-mode .plot { grid-column: 2; grid-row: 1 / 4; margin: 0; font-size: 0.85em; color: #bbb; text-align: left; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
@@ -186,10 +188,9 @@ const htmlLayout = `<!DOCTYPE html>
             .controls { flex-direction: column; align-items: stretch; }
             .logo { text-align: center; margin: 0 0 10px 0; }
             .stats-bar { flex-direction: column; gap: 5px; align-items: flex-start; }
-            .movie-list:not(.grid-mode) { grid-template-columns: 1fr; }
-            .movie-list.list-mode .card { flex-direction: column; height: auto !important; }
-            .movie-list.list-mode .poster-container { width: 100% !important; aspect-ratio: 2/3; }
-            .movie-list.list-mode .info { display: flex; flex-direction: column; padding: 15px; gap: 10px; }
+            .movie-list.list-mode .card { flex-direction: column; }
+            .movie-list.list-mode .poster-container { width: 100%; }
+            .movie-list.list-mode .info { display: flex; flex-direction: column; align-items: stretch; padding: 15px; gap: 10px; }
             .movie-list.list-mode .title-meta-group { display: flex; flex-wrap: wrap; }
             .movie-list.list-mode .title-ua { white-space: normal; }
         }
@@ -387,25 +388,20 @@ const htmlLayout = `<!DOCTYPE html>
             }
             .movie-list.list-mode .card {
                 display: grid;
-                grid-template-columns: 95px 1fr;
+                grid-template-columns: 95px minmax(0, 1fr);
+                align-items: start;
                 gap: 12px;
                 padding: 12px;
-                height: auto !important;
-                max-height: none;
             }
             .movie-list.list-mode .poster-container {
                 grid-column: 1;
                 grid-row: 1 / span 3;
-                width: 95px !important;
-                max-width: 95px;
-                height: auto !important;
-                aspect-ratio: 2/3;
+                width: 95px;
             }
             .movie-list.list-mode .poster {
                 width: 100%;
                 max-width: 100%;
                 border-radius: 6px;
-                object-fit: cover;
             }
             .movie-list.list-mode .info {
                 display: contents;
