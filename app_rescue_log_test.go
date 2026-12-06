@@ -27,6 +27,12 @@ func TestIndividualRecognitionKeepsConfirmedIdentity(t *testing.T) {
 		}
 		return fixtureResponse(`{"results":[]}`)
 	}))
+	var completion []any
+	a.eventEmitter = func(_ context.Context, event string, data ...any) {
+		if event == "scan-finished" {
+			completion = data
+		}
+	}
 	before := storage.Movie{Filename: filename, TmdbID: 9, MediaType: "movie", TitleEN: "Stored", NeedsReview: true}
 	if err := a.db.SaveMoviesBatch(t.Context(), []storage.Movie{before}); err != nil {
 		t.Fatal(err)
@@ -35,6 +41,9 @@ func TestIndividualRecognitionKeepsConfirmedIdentity(t *testing.T) {
 	if result.Outcome != "confirmation_required" || result.Candidate == nil || result.Candidate.TMDBID != 8 ||
 		result.Movie == nil || result.Movie.TmdbID != 9 || !result.Movie.NeedsReview {
 		t.Fatalf("unexpected result %+v", result)
+	}
+	if len(completion) != 4 || completion[0] != "Виправлення ШІ" || completion[2] != "confirmation_required" {
+		t.Fatalf("unexpected AI completion: %v", completion)
 	}
 	_, release := a.beginScanOperation("fixture")
 	if release == nil {

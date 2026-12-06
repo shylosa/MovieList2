@@ -120,6 +120,61 @@ func TestTypedSearchBaselineExact(t *testing.T) {
 	})
 }
 
+func TestManualExactTitleEvidence(t *testing.T) {
+	const movieExact = `{"id":42,"title":"Signal","original_title":"Signal","release_date":"2024-01-01"}`
+	const movieAdjacent = `{"id":43,"title":"Signal","original_title":"Signal","release_date":"2025-01-01"}`
+	const movieReview = `{"id":44,"title":"Signal","original_title":"Signal","release_date":"2026-01-01","popularity":10}`
+	const series = `{"id":42,"name":"Signal","original_name":"Signal","first_air_date":"2024-01-01","popularity":3}`
+	for _, tt := range []struct {
+		name, query, filename string
+		year                  int
+		strict                bool
+		movies, tv, details   string
+		wantErr               error
+		wantCalls             int
+	}{
+		{"reliable_year_beats_adjacent", "Signal", "Signal.2024.mkv", 2024, true,
+			movieAdjacent + "," + movieExact, "", fixtureMovieDetails, nil, 2},
+		{"reliable_year_class_beats_equal_score", "Signal", "Signal.2024.mkv", 2024, true,
+			movieReview + "," + movieExact, "", fixtureMovieDetails, nil, 2},
+		{"missing_year_cannot_resolve_namesakes", "Signal", "Signal.mkv", 0, true,
+			movieAdjacent + "," + movieExact, "", "", ErrExactTitleAmbiguous, 1},
+		{"same_number_is_two_typed_identities", "Signal", "Signal.mkv", 0, false,
+			movieExact, series, "", ErrExactTitleAmbiguous, 2},
+		{"scrubs_episode_year_does_not_pick_series", "Scrubs", "Scrubs.S08E01.2026.WEB-DL.mkv", 0, false,
+			"", `{"id":295778,"name":"Scrubs","first_air_date":"2026-01-01"},{"id":4556,"name":"Scrubs","first_air_date":"2001-01-01"}`,
+			"", ErrExactTitleAmbiguous, 2},
+		{"repeat_across_locales_is_one_candidate", "Сигнал", "Сигнал.2024.mkv", 2024, true,
+			`{"id":42,"title":"Сигнал","original_title":"Signal"}`, "", fixtureMovieDetails, nil, 4},
+		{"authoritative_details_year_conflict", "Signal", "Signal.2024.mkv", 2024, true,
+			movieExact, "", strings.Replace(fixtureMovieDetails, "2024", "2000", 1), ErrExactTitleYearConflict, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, calls := newSearchFixture(t, func(call string) (int, string) {
+				switch {
+				case strings.HasPrefix(call, "/search/movie?"):
+					return 200, `{"results":[` + tt.movies + `]}`
+				case strings.HasPrefix(call, "/search/tv?"):
+					return 200, `{"results":[` + tt.tv + `]}`
+				case call == fixtureMovieDetailsCall:
+					return 200, tt.details
+				default:
+					t.Errorf("unexpected request %s", call)
+					return 404, ""
+				}
+			})
+			got, err := c.SearchExactTitle(t.Context(), tt.query, tt.year, MediaTypeMovie, tt.strict, tt.filename)
+			if !errors.Is(err, tt.wantErr) || len(*calls) != tt.wantCalls {
+				t.Fatalf("info=%+v err=%v calls=%v", got, err, *calls)
+			}
+			if tt.wantErr != nil && got != nil ||
+				tt.wantErr == nil && (got == nil || got.TMDBID != 42 || got.MediaType != MediaTypeMovie) {
+				t.Fatalf("unexpected identity: %+v", got)
+			}
+		})
+	}
+}
+
 func TestTypedSearchBaselineCandidates(t *testing.T) {
 	const query = "&query=Zhertva+obstoyatelstv"
 	const cyrillic = "&query=%D0%96%D0%B5%D1%80%D1%82%D0%B2%D0%B0+%D0%BE%D0%B1%D1%81%D1%82%D0%BE%D1%8F%D1%82%D0%B5%D0%BB%D1%8C%D1%81%D1%82%D0%B2"

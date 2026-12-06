@@ -112,6 +112,7 @@ export namespace main {
 	}
 	export class IndividualFixResult {
 	    outcome: string;
+	    reason_code?: string;
 	    movie?: storage.Movie;
 	    candidate?: tmdb.TMDBCandidate;
 	
@@ -122,6 +123,7 @@ export namespace main {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.outcome = source["outcome"];
+	        this.reason_code = source["reason_code"];
 	        this.movie = this.convertValues(source["movie"], storage.Movie);
 	        this.candidate = this.convertValues(source["candidate"], tmdb.TMDBCandidate);
 	    }

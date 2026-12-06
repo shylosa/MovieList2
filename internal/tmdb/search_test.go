@@ -440,6 +440,14 @@ func TestSearchExactTitleUsesTypedEndpointsAndVerifiedDetails(t *testing.T) {
 func TestSearchExactTitleDoesNotFallBackToFuzzyCandidate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/movie/1/alternative_titles":
+			w.Write([]byte(`{"titles":[]}`))
+			return
+		case "/3/tv/1/alternative_titles":
+			w.Write([]byte(`{"results":[]}`))
+			return
+		}
 		w.Write([]byte(`{"results":[{"id":1,"title":"The Enemy Within","original_title":"The Enemy Within","release_date":"2013-01-01"}]}`))
 	}))
 	defer server.Close()

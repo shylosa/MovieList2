@@ -412,9 +412,15 @@ type scoredResult struct {
 	identityScore int
 	year          int
 	matchedAlias  string
+	titleEvidence string
 	alternatives  []string
 	ambiguous     bool
 }
+
+var (
+	ErrExactTitleAmbiguous    = errors.New("знайдено кілька точних збігів TMDB. Уточніть вибір через «Варіанти»")
+	ErrExactTitleYearConflict = errors.New("знайдені точні збіги не відповідають року випуску")
+)
 
 // SearchExactTitle verifies a textual hint against typed TMDB results.
 func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, preferredType MediaType, strictType bool, originalFilename string) (*MovieInfo, error) {
@@ -436,6 +442,8 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 	reliableYear := year > 0 && year == parsed.Year && !parsed.YearUncertain && !parsed.StrictTV
 	checkedTitles := make(map[recognitionID][]observedTitle)
 	exactIDs := make(map[recognitionID]bool)
+	var titleLookupErr error
+	var exactYearConflict bool
 	types := []MediaType{MediaTypeMovie, MediaTypeTV}
 	if strictType {
 		if preferredType == MediaTypeTV {
@@ -464,6 +472,7 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 					continue
 				}
 				if reliableYear && mediaType == MediaTypeMovie && option.Year > 0 && abs(year-option.Year) > 2 {
+					exactYearConflict = exactYearConflict || option.Exact
 					logger.Info("manual_exact_candidate_evaluated", "reason_code", "filename_year_mismatch", "year_delta", abs(year-option.Year))
 					continue
 				}
@@ -484,12 +493,18 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 				if !exact && index < 3 {
 					extra, checked := checkedTitles[key]
 					if !checked {
-						aliases, _ := c.getAlternativeTitles(searchCtx, result.ID, mediaType)
+						aliases, err := c.getAlternativeTitles(searchCtx, result.ID, mediaType)
+						if err != nil && !errors.Is(err, ErrNotFound) {
+							titleLookupErr = err
+						}
 						for _, alias := range aliases {
 							extra = append(extra, observedTitle{alias, "alias"})
 						}
 						if utils.HasCyrillic(title) && !slices.ContainsFunc(extra, func(t observedTitle) bool { return normalizeForCompare(t.title) == norm }) {
-							translations, _ := c.loadTitleSection(searchCtx, key, "translations")
+							translations, err := c.loadTitleSection(searchCtx, key, "translations")
+							if err != nil {
+								titleLookupErr = err
+							}
 							for _, translated := range translations.titles {
 								extra = append(extra, observedTitle{translated, "translation"})
 							}
@@ -512,7 +527,8 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 				logger.Debug("manual_exact_candidate_evaluated", "reason_code", "exact_title", "title_evidence", source, "base_score", score,
 					"filename_context_score", identityScore, "score", score+identityScore)
 				score += identityScore
-				candidate := &scoredResult{searchCtx: searchCtx, result: result, score: score, identityScore: identityScore, year: resultYear, matchedAlias: matchedAlias}
+				candidate := &scoredResult{searchCtx: searchCtx, result: result, score: score, identityScore: identityScore,
+					year: resultYear, matchedAlias: matchedAlias, titleEvidence: source}
 				exactIDs[key] = true
 				exactCandidates = append(exactCandidates, candidate)
 				if best == nil || compareManualExact(candidate, best, year, reliableYear) < 0 {
@@ -524,7 +540,20 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 			break
 		}
 	}
+	// A lookup tied to a catalog file reports an incomplete verification.
+	// Standalone title probes have historically treated alias enrichment as optional.
+	if originalFilename != "" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if best == nil {
+		if originalFilename != "" && titleLookupErr != nil {
+			return nil, titleLookupErr
+		}
+		if exactYearConflict {
+			return nil, ErrExactTitleYearConflict
+		}
 		return nil, nil
 	}
 	detailType := MediaType(best.result.MediaType)
@@ -536,8 +565,17 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 		ambiguous = manualExactYearClass(best, year) == manualExactYearClass(exactCandidates[1], year)
 	}
 	if ambiguous && originalFilename != "" {
-		utils.LoggerWithTrace(best.searchCtx).Info("manual_exact_candidate_rejected", "reason_code", "ambiguous_exact", "tmdb_id", best.result.ID)
-		return nil, nil
+		competitor := exactCandidates[1]
+		utils.LoggerWithTrace(best.searchCtx).Info("manual_exact_candidate_rejected", "reason_code", "ambiguous_exact",
+			"tmdb_id", best.result.ID, "media_type", detailType, "candidate_count", len(exactCandidates),
+			"target_year", year, "reliable_year", reliableYear, "preferred_media_type", preferredType, "strict_media_type", strictType,
+			"candidate_year", best.year, "year_class", manualExactYearClass(best, year), "title_evidence", best.titleEvidence,
+			"base_score", best.score-best.identityScore, "filename_context_score", best.identityScore, "score", best.score,
+			"competitor_tmdb_id", competitor.result.ID, "competitor_media_type", competitor.result.MediaType,
+			"competitor_year", competitor.year, "competitor_year_class", manualExactYearClass(competitor, year),
+			"competitor_title_evidence", competitor.titleEvidence, "competitor_base_score", competitor.score-competitor.identityScore,
+			"competitor_filename_context_score", competitor.identityScore, "competitor_score", competitor.score)
+		return nil, ErrExactTitleAmbiguous
 	}
 	utils.LoggerWithTrace(best.searchCtx).Info("manual_exact_candidate_selected", "media_type", detailType, "reason_code", "best_exact_title_score",
 		slog.String("query", title), slog.Int("candidate_count", len(exactCandidates)),
@@ -550,7 +588,7 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 		if reliableYear && detailType == MediaTypeMovie && detailYear > 0 && abs(year-detailYear) > 2 {
 			utils.LoggerWithTrace(best.searchCtx).Info("manual_exact_candidate_rejected", "reason_code", "details_year_mismatch",
 				"tmdb_id", info.TMDBID, "target_year", year, "candidate_year", detailYear, "year_delta", abs(year-detailYear))
-			return nil, nil
+			return nil, ErrExactTitleYearConflict
 		}
 		info.VerificationScore = deterministicVerificationScore(best.score)
 		if detailType != preferredType {
@@ -591,7 +629,7 @@ func compareManualExact(a, b *scoredResult, year int, reliableYear bool) int {
 }
 
 func manualExactYearClass(candidate *scoredResult, year int) int {
-	if candidate.year == 0 || candidate.result.MediaType != string(MediaTypeMovie) {
+	if year <= 0 || candidate.year == 0 || candidate.result.MediaType != string(MediaTypeMovie) {
 		return yearUnknown
 	}
 	switch abs(candidate.year - year) {

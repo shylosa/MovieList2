@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"movielist-app/internal/ai"
@@ -13,9 +12,66 @@ import (
 )
 
 type IndividualFixResult struct {
-	Outcome   string              `json:"outcome"`
-	Movie     *storage.Movie      `json:"movie,omitempty"`
-	Candidate *tmdb.TMDBCandidate `json:"candidate,omitempty"`
+	Outcome     string              `json:"outcome"`
+	ReasonCode  string              `json:"reason_code,omitempty"`
+	Movie       *storage.Movie      `json:"movie,omitempty"`
+	Candidate   *tmdb.TMDBCandidate `json:"candidate,omitempty"`
+	usedAI      bool
+	persistence string
+}
+
+type manualFixError struct {
+	reason string
+	cause  error
+}
+
+func (e *manualFixError) Error() string {
+	switch e.reason {
+	case "tmdb_error":
+		return "не вдалося отримати або перевірити дані TMDB"
+	case "not_found":
+		return "точного збігу в TMDB не знайдено"
+	case "ai_error":
+		return "не вдалося отримати відповідь ШІ"
+	default:
+		return "не вдалося прочитати або зберегти запис каталогу"
+	}
+}
+
+func (e *manualFixError) Unwrap() error { return e.cause }
+
+var errManualTitleNotFound = errors.New("точного збігу в TMDB не знайдено")
+
+func manualTitleRejection(err error) string {
+	switch {
+	case errors.Is(err, tmdb.ErrExactTitleAmbiguous):
+		return "ambiguous_exact"
+	case errors.Is(err, tmdb.ErrExactTitleYearConflict):
+		return "year_conflict"
+	case errors.Is(err, errManualTitleNotFound):
+		return "not_found"
+	default:
+		return ""
+	}
+}
+
+func individualFixFailure(err error) (outcome, reason string) {
+	var failure *manualFixError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "cancelled", ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout", ""
+	case errors.Is(err, storage.ErrMovieChanged):
+		return "changed", ""
+	case errors.As(err, &failure):
+		if failure.reason == "not_found" {
+			return "unresolved", failure.reason
+		}
+		return "error", failure.reason
+	default:
+		return "error", ""
+	}
 }
 
 func (a *App) beginScanOperation(operation string) (context.Context, func()) {
@@ -43,35 +99,57 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 	}
 	defer end()
 	a.emitEvent(a.ctx, "scan-started")
+	manualHint := strings.TrimSpace(request.Hint) != ""
+	var rejection string
 	defer func() {
-		utils.LoggerWithTrace(ctx).Info("fix_individual_completed", "file_key", utils.FileKey(request.Filename), "outcome", result.Outcome)
-		a.emitEvent(a.ctx, "scan-finished", "Виправлення ШІ · "+result.Outcome, "individual_fix")
+		label := "Розпізнавання файла"
+		if manualHint {
+			label = "Пошук у TMDB"
+		} else if result.usedAI {
+			label = "Виправлення ШІ"
+		}
+		persistence := result.persistence
+		if persistence == "" {
+			persistence = "not_attempted"
+		}
+		reason := result.ReasonCode
+		if reason == "" {
+			reason = rejection
+		}
+		utils.LoggerWithTrace(ctx).Info("fix_individual_completed", "file_key", utils.FileKey(request.Filename),
+			"outcome", result.Outcome, "reason_code", reason, "persistence", persistence, "ai_inference_attempted", result.usedAI)
+		a.emitEvent(a.ctx, "scan-finished", label, "individual_fix", result.Outcome, result.ReasonCode)
 	}()
 	var err error
 	if strings.TrimSpace(request.Filename) == "" {
 		return IndividualFixResult{Outcome: "error"}
 	}
-	if strings.TrimSpace(request.Hint) != "" {
-		err = a.updateMovieWithMediaType(ctx, request.Filename, request.Hint, request.MediaType)
+	if manualHint {
+		change := manualCorrection{guardExisting: true}
+		err = a.updateMovieHint(ctx, request.Filename, request.Hint, request.MediaType, &change)
 		result.Outcome = "accepted"
+		result.persistence = change.persistence
 	} else {
 		result, err = a.fixManualRecognition(ctx, request.Filename, request.MediaType)
 	}
-	if err != nil {
-		switch {
-		case errors.Is(err, context.Canceled):
-			result.Outcome = "cancelled"
-		case errors.Is(err, context.DeadlineExceeded):
-			result.Outcome = "timeout"
-		default:
-			result.Outcome = "error"
-		}
+	if rejection = manualTitleRejection(err); rejection != "" {
+		result.Outcome = "unresolved"
+	} else if err != nil {
+		result.Outcome, result.ReasonCode = individualFixFailure(err)
 	}
 	movie, hint, err := a.db.GetMovieAndReviewCandidate(a.ctx, request.Filename)
-	if err != nil && (result.Outcome == "accepted" || result.Outcome == "candidate") {
-		result.Outcome = "error"
+	if result.Outcome == "accepted" || result.Outcome == "candidate" || rejection != "" {
+		switch {
+		case err != nil:
+			result.Outcome, result.ReasonCode = individualFixFailure(&manualFixError{reason: "storage_error", cause: err})
+		case movie == nil:
+			result.Outcome = "changed"
+		}
 	}
 	if err == nil && movie != nil {
+		if result.Outcome == "unresolved" && movie.TmdbID > 0 && (!manualHint || rejection != "") {
+			result.Outcome = "unchanged"
+		}
 		if result.Outcome == "accepted" && movie.TmdbID <= 0 {
 			result.Outcome = "unresolved"
 		}
@@ -95,7 +173,7 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 				result.Outcome = "candidate_available"
 			}
 		}
-		if movie.TmdbID == 0 && hint.Valid() {
+		if movie.TmdbID == 0 && hint.Valid() && rejection == "" {
 			result.Candidate = &tmdb.TMDBCandidate{TMDBID: hint.TMDBID, MediaType: tmdb.MediaType(hint.MediaType),
 				Title: hint.Title, Year: hint.Year}
 		}
@@ -106,13 +184,13 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 	return result
 }
 
-func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType string) (IndividualFixResult, error) {
+func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType string) (result IndividualFixResult, resultErr error) {
 	before, storedHint, err := a.db.GetMovieAndReviewCandidate(ctx, filename)
 	if err != nil {
-		return IndividualFixResult{}, err
+		return IndividualFixResult{}, &manualFixError{reason: "storage_error", cause: err}
 	}
 	if before == nil {
-		return IndividualFixResult{}, fmt.Errorf("catalog entry missing")
+		return IndividualFixResult{}, storage.ErrMovieChanged
 	}
 	stage, cancel := ai.WithStageBudget(ctx, ai.RecognitionTimeout)
 	defer cancel()
@@ -129,12 +207,17 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 	stage, log := startRecognitionLog(stage)
 	defer log.finish(stage)
 	unit := startRecognitionUnit(stage, filename)
+	defer func() {
+		calls := unit.counts.Snapshot()
+		result.usedAI = calls["gemini.generation"]+calls["groq.generation"]+calls["grok.generation"] > 0
+		result.persistence = unit.persistence
+	}()
 	unit.parsed = parsed
 	utils.CountRequest(unit.ctx, "recognition.started")
 	lookup := a.tmdbClient.NewFileRecognition(unit.ctx, parsed, path)
 	info, reason, err := lookup.Lookup()
 	if err != nil {
-		return IndividualFixResult{}, err
+		return IndividualFixResult{}, &manualFixError{reason: "tmdb_error", cause: err}
 	}
 	outcome := "unresolved"
 	movie := buildUnresolvedMovie(filename, path)
@@ -157,7 +240,7 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 		case len(responses) > 0 && responses[0] != nil:
 			verified, proposed, rejection, err := verifyRecognitionAction(unit.ctx, lookup, filename, responses[0])
 			if err != nil {
-				return IndividualFixResult{}, err
+				return IndividualFixResult{}, &manualFixError{reason: "tmdb_error", cause: err}
 			}
 			reason = rejection
 			if verified.TmdbID > 0 {
@@ -167,7 +250,7 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 				candidate = proposed
 			}
 		case err != nil:
-			return IndividualFixResult{}, err
+			return IndividualFixResult{}, &manualFixError{reason: "ai_error", cause: err}
 		default:
 			reason = "ai_slot_undelivered"
 		}
@@ -192,17 +275,16 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 		outcome = "candidate"
 	}
 	if movie.TmdbID > 0 || candidate.Valid() && candidate != storedHint {
-		hints := make(map[string]storage.ReviewCandidate)
-		if movie.TmdbID == 0 {
-			hints[filename] = candidate
-		}
-		saved, err := a.commitRecognitionBatch(stage, []storage.Movie{movie}, "manual_ai", map[string]bool{filename: true}, hints)
-		if err != nil {
-			return IndividualFixResult{}, err
-		}
-		if len(saved) == 0 {
+		err := a.db.SaveManualMovie(stage, *before, storedHint, movie, candidate)
+		if errors.Is(err, storage.ErrMovieChanged) {
+			unit.persistence = "guard_skipped"
 			return IndividualFixResult{Outcome: "changed"}, nil
 		}
+		noteRecognitionPersistence(stage, []storage.Movie{movie}, err)
+		if err != nil {
+			return IndividualFixResult{}, &manualFixError{reason: "storage_error", cause: err}
+		}
+		a.logRecognitionSnapshot(stage, []storage.Movie{movie}, "manual_ai")
 	}
 	noteAIRecognition(stage, filename, movie, reason, nil)
 	return IndividualFixResult{Outcome: outcome}, nil

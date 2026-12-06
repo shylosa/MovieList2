@@ -193,6 +193,42 @@ func TestR3AliasCancellationDuringBackoff(t *testing.T) {
 	})
 }
 
+func TestManualExactTitleReportsIncompleteAliasLookup(t *testing.T) {
+	for _, name := range []string{"technical", "cancelled"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Path {
+					case "/3/search/movie":
+						return r2Response(200, r2Movie)
+					case "/3/movie/42/alternative_titles":
+						if name == "cancelled" {
+							cancel()
+						}
+						return r2Response(500, "")
+					default:
+						t.Errorf("unexpected endpoint %s", req.URL.Path)
+						return r2Response(404, "")
+					}
+				})
+				got, err := c.SearchExactTitle(ctx, "Crimson Horizon", 2024, MediaTypeMovie, true, "Crimson.Horizon.2024.mkv")
+				want := 4
+				if name == "cancelled" {
+					want = 2
+					if !errors.Is(err, context.Canceled) {
+						t.Errorf("error=%v, want cancellation", err)
+					}
+				}
+				if got != nil || err == nil || len(*calls) != want {
+					t.Fatalf("info=%+v err=%v calls=%v", got, err, *calls)
+				}
+			})
+		})
+	}
+}
+
 func TestR3AliasParallel(t *testing.T) {
 	type result struct {
 		titles []string

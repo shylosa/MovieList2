@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -15,16 +16,20 @@ type manualCorrection struct {
 	kind             string
 	persistence      string
 	before           *storage.Movie
+	beforeCandidate  storage.ReviewCandidate
 	selected         *storage.Movie
 	after            *storage.Movie
 	candidateConfirm bool
+	guardExisting    bool
 	confirmation     *storage.CandidateConfirmation
 }
 
 func (m *manualCorrection) save(db *storage.DB, movie storage.Movie) error {
 	m.selected = &movie
 	var err error
-	if movie.TmdbID == 0 {
+	if m.guardExisting {
+		err = db.SaveManualMovie(m.ctx, *m.before, m.beforeCandidate, movie, storage.ReviewCandidate{})
+	} else if movie.TmdbID == 0 {
 		// Only a completed verification that writes an unresolved row reaches here.
 		_, err = db.SaveUnconfirmedRecognition(m.ctx, []storage.Movie{movie}, nil,
 			map[string]storage.ReviewCandidate{movie.Filename: {}})
@@ -35,6 +40,10 @@ func (m *manualCorrection) save(db *storage.DB, movie storage.Movie) error {
 	}
 	if err != nil {
 		m.persistence = "failed"
+		if errors.Is(err, storage.ErrMovieChanged) {
+			m.persistence = "guard_skipped"
+			return err
+		}
 		return err
 	}
 	m.persistence = "committed"
@@ -49,6 +58,8 @@ func (m *manualCorrection) finish(err error) {
 	switch {
 	case m.ctx.Err() != nil && m.persistence != "committed":
 		outcome = "cancelled"
+	case m.guardExisting && manualTitleRejection(err) != "":
+		outcome = "no_write"
 	case err != nil:
 		outcome, level = "error", slog.LevelError
 	case m.persistence == "":

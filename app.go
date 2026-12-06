@@ -1533,23 +1533,34 @@ func (a *App) updateMovie(ctx context.Context, filename, hint string) error {
 	return a.updateMovieWithMediaType(ctx, filename, hint, "")
 }
 
-func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requestedMediaType string) (resultErr error) {
+func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requestedMediaType string) error {
+	return a.updateMovieHint(ctx, filename, hint, requestedMediaType, &manualCorrection{})
+}
+
+func (a *App) updateMovieHint(ctx context.Context, filename, hint, requestedMediaType string, change *manualCorrection) (resultErr error) {
 	ctx = utils.LogScope(ctx, nil, "file_key", utils.FileKey(filename))
-	change := manualCorrection{ctx: ctx, started: time.Now()}
-	defer func() { change.finish(resultErr) }()
+	change.ctx, change.started = ctx, time.Now()
+	defer func() {
+		change.finish(resultErr)
+		if change.persistence == "failed" {
+			resultErr = &manualFixError{reason: "storage_error", cause: resultErr}
+		}
+	}()
 	hint = strings.TrimSpace(hint)
 
-	existing, err := a.db.GetMovieByFilename(ctx, filename)
+	existing, priorCandidate, err := a.db.GetMovieAndReviewCandidate(ctx, filename)
 	if err != nil {
-		slog.Warn("get_existing_movie_failed", slog.String("file", filename), slog.Any("error", err))
+		return &manualFixError{reason: "storage_error", cause: err}
 	}
 	if existing == nil {
+		if change.guardExisting {
+			return storage.ErrMovieChanged
+		}
 		existing = &storage.Movie{Filename: filename}
 	}
-	if err == nil {
-		previous := *existing
-		change.before = &previous
-	}
+	previous := *existing
+	change.before = &previous
+	change.beforeCandidate = priorCandidate
 	requestedMediaType = strings.ToLower(strings.TrimSpace(requestedMediaType))
 	if hint == "" && existing.TmdbID > 0 && (requestedMediaType == "movie" || requestedMediaType == "tv") && requestedMediaType == existing.MediaType {
 		existing.NeedsReview = false
@@ -1568,17 +1579,16 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 		logger := utils.LoggerWithTrace(ctx).With(
 			slog.String("hint_type", "imdb"),
 			slog.String("imdb_id", imdbID),
-			slog.String("file", filename),
 		)
 		logger.Info("imdb_hint_lookup_started")
 		info, err := a.tmdbClient.FetchByIMDB(ctx, imdbID, filename)
 		if err != nil {
-			logger.Warn("imdb_hint_lookup_failed", slog.Any("error", err))
-			return fmt.Errorf("IMDb %s lookup: %w", imdbID, err)
+			logger.Warn("imdb_hint_lookup_failed", "reason_code", "tmdb_error")
+			return &manualFixError{reason: "tmdb_error", cause: err}
 		}
 		if info == nil || info.TMDBID == 0 {
 			logger.Warn("imdb_hint_not_found")
-			return fmt.Errorf("IMDb %s не знайдено в TMDB", imdbID)
+			return &manualFixError{reason: "not_found"}
 		}
 		applyTMDBToMovie(existing, info)
 		existing.RecognitionSource = "imdb"
@@ -1595,11 +1605,12 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 
 	// Варіант 1: TMDB URL або числовий ID
 	if tmdbID, mediaType := extractTMDBID(hint); tmdbID > 0 {
-		a.logFront(fmt.Sprintf("🎯 [%s] TMDB ID: %d", filename, tmdbID))
 		info, err := a.tmdbClient.GetDetails(ctx, mediaType, tmdbID, filename)
 		if err != nil {
-			a.logFront(fmt.Sprintf("❌ Помилка TMDB ID %d: %v", tmdbID, err))
-			return err
+			if errors.Is(err, tmdb.ErrNotFound) {
+				return &manualFixError{reason: "not_found"}
+			}
+			return &manualFixError{reason: "tmdb_error", cause: err}
 		}
 		if info != nil {
 			existing.RecognitionSource = "manual_id"
@@ -1618,7 +1629,7 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 			}
 			return nil
 		}
-		return fmt.Errorf("TMDB ID %d не знайдено", tmdbID)
+		return &manualFixError{reason: "not_found"}
 	}
 
 	// Text hints require an exact TMDB lookup without AI.
@@ -1642,16 +1653,19 @@ func (a *App) updateMovieWithMediaType(ctx context.Context, filename, hint, requ
 			preferredType, strictType = tmdb.MediaTypeTV, true
 		}
 
-		logger := utils.LoggerWithTrace(ctx).With(slog.String("file", filename), slog.String("manual_title", searchTitle))
-		logger.Info("manual_title_lookup_started", slog.Int("hint_year", searchYear), slog.String("media_type", string(preferredType)), slog.Bool("strict_media_type", strictType))
+		logger := utils.LoggerWithTrace(ctx)
+		logger.Info("manual_title_lookup_started", "hint_year", searchYear, "parsed_year", origParsed.Year,
+			"year_uncertain", origParsed.YearUncertain, "media_type", preferredType, "strict_media_type", strictType)
 		info, err := a.tmdbClient.SearchExactTitle(ctx, searchTitle, searchYear, preferredType, strictType, path)
 		if err != nil {
-			logger.Warn("manual_title_lookup_failed", slog.Any("error", err))
-			return fmt.Errorf("ручний пошук %q: %w", searchTitle, err)
+			if manualTitleRejection(err) != "" {
+				return err
+			}
+			return &manualFixError{reason: "tmdb_error", cause: err}
 		}
 		if info == nil || info.TMDBID == 0 {
-			logger.Warn("manual_title_not_found")
-			return fmt.Errorf("точну назву %q не знайдено в TMDB", searchTitle)
+			logger.Info("manual_title_not_found", "reason_code", "not_found")
+			return errManualTitleNotFound
 		}
 		applyTMDBToMovie(existing, info)
 		existing.NeedsReview, existing.ReviewReason = info.NeedsReview, info.ReviewReason

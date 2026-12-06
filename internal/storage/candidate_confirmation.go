@@ -18,7 +18,7 @@ type CandidateConfirmation struct {
 
 func (db *DB) SaveCandidateConfirmation(ctx context.Context, movie Movie) (*CandidateConfirmation, error) {
 	confirmation := &CandidateConfirmation{filename: movie.Filename}
-	_, err := db.saveMoviesBatch(ctx, []Movie{movie}, confirmation, nil, nil)
+	_, err := db.saveMoviesBatch(ctx, []Movie{movie}, confirmation, nil, nil, nil)
 	return confirmation, err
 }
 

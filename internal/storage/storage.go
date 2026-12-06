@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -395,7 +396,26 @@ func normalizedNeedsReview(m Movie) bool { return m.TmdbID == 0 || m.NeedsReview
 
 // SaveMoviesBatch — масовий запис через єдину транзакцію
 func (db *DB) SaveMoviesBatch(ctx context.Context, movies []Movie) error {
-	_, err := db.saveMoviesBatch(ctx, movies, nil, nil, nil)
+	_, err := db.saveMoviesBatch(ctx, movies, nil, nil, nil, nil)
+	return err
+}
+
+var ErrMovieChanged = errors.New("запис змінився під час виправлення")
+
+type manualMovieSnapshot struct {
+	movie     Movie
+	candidate ReviewCandidate
+}
+
+// SaveManualMovie commits an individual correction only while the source row
+// still matches the snapshot taken before the lookup.
+func (db *DB) SaveManualMovie(ctx context.Context, before Movie, priorCandidate ReviewCandidate, after Movie, candidate ReviewCandidate) error {
+	var candidates map[string]ReviewCandidate
+	if after.TmdbID == 0 && candidate.Valid() {
+		candidates = map[string]ReviewCandidate{after.Filename: candidate}
+	}
+	expected := manualMovieSnapshot{movie: before, candidate: priorCandidate}
+	_, err := db.saveMoviesBatch(ctx, []Movie{after}, nil, nil, candidates, &expected)
 	return err
 }
 
@@ -403,7 +423,7 @@ func (db *DB) SaveMoviesBatch(ctx context.Context, movies []Movie) error {
 // only if their file still has no confirmed identity. It returns the rows written.
 // The candidates map records completed unresolved attempts (zero clears a hint).
 func (db *DB) SaveUnconfirmedRecognition(ctx context.Context, movies []Movie, unconfirmedOnly map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
-	return db.saveMoviesBatch(ctx, movies, nil, unconfirmedOnly, candidates)
+	return db.saveMoviesBatch(ctx, movies, nil, unconfirmedOnly, candidates, nil)
 }
 
 // SaveRepairedMovie uses the batch transaction and rejects concurrent changes.
@@ -498,7 +518,7 @@ func (db *DB) ConfirmMovieReviewWithChange(ctx context.Context, filename string,
 	return current, changed, nil
 }
 
-func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, confirmation *CandidateConfirmation, unconfirmedOnly map[string]bool, candidates map[string]ReviewCandidate) ([]Movie, error) {
+func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, confirmation *CandidateConfirmation, unconfirmedOnly map[string]bool, candidates map[string]ReviewCandidate, expected *manualMovieSnapshot) ([]Movie, error) {
 	if len(movies) == 0 {
 		return nil, nil
 	}
@@ -510,6 +530,16 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, confirmation 
 		return nil, fmt.Errorf("begin tx failed: %w", err)
 	}
 	defer tx.Rollback() // safe no-op if Commit succeeds
+	if expected != nil {
+		current, hint, err := getMovieAndReviewCandidate(ctx, tx, movies[0].Filename, true)
+		if err != nil {
+			return nil, err
+		}
+		if current == nil || *current != expected.movie ||
+			current.TmdbID == 0 && parseReviewCandidate(hint) != expected.candidate {
+			return nil, ErrMovieChanged
+		}
+	}
 	var previous *Movie
 	if confirmation != nil {
 		previous, err = getMovieByFilename(ctx, tx, confirmation.filename)

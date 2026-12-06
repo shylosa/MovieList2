@@ -492,15 +492,20 @@ EventsOn('github-sync-finished', (data) => {
     cStatus.innerText = success ? 'Готово' : 'Помилка';
 });
 
-EventsOn('scan-finished', (msg, scope) => {
+EventsOn('scan-finished', (msg, scope, outcome, reasonCode) => {
 	isScanning = scanLifecycleTransition(isScanning, 'scan-finished');
     document.getElementById('library-scan-status').hidden = true;
     libraryScan.disabled = false;
     clearInterval(scanTimerInterval);
-    if (scope === 'individual_fix') logToConsole(msg);
-    else if (scope === 'scan_incomplete') logToConsole(msg, "log-warn");
-    else logToConsole(`\n✅ ${msg}`, "log-success");
-    cStatus.innerText = scope === 'scan_incomplete' ? "Сканування не завершено" : "Готово";
+    if (scope === 'individual_fix') {
+        const feedback = describeIndividualFix(outcome, reasonCode);
+        logToConsole(`${msg} · ${feedback.text}`, feedback.style);
+        cStatus.innerText = feedback.text;
+    } else {
+        if (scope === 'scan_incomplete') logToConsole(msg, "log-warn");
+        else logToConsole(`\n✅ ${msg}`, "log-success");
+        cStatus.innerText = scope === 'scan_incomplete' ? "Сканування не завершено" : "Готово";
+    }
 
     // 🟢 ЗМІНА 4: Робимо кнопку СТОП знову сірою після завершення (або скасування)
     const btnStop = document.getElementById('btn-stop-scan');
@@ -631,7 +636,9 @@ function renderMovieView(movie) {
     fix.setAttribute('aria-busy', String(fixingFilename === movie.filename));
     fix.onclick = () => runIndividualFix(movie.filename, {filename: movie.filename, hint: '', media_type: 'auto'});
     const fixStatus = document.getElementById('movie-ai-fix-status');
-    fixStatus.textContent = individualFixFeedback.get(movie.filename) || '';
+    const feedback = individualFixFeedback.get(movie.filename);
+    fixStatus.textContent = feedback?.text || '';
+    fixStatus.dataset.feedbackStyle = feedback?.style || '';
     const proposal = individualFixCandidates.get(movie.filename);
     fixStatus.replaceChildren(fixStatus.textContent);
     if (proposal) fixStatus.appendChild(renderEditorCandidate(movie.filename, proposal, true));
@@ -1210,7 +1217,9 @@ function renderEditorInspector() {
     repairFeedback.setAttribute('aria-live', 'polite');
     repairFeedback.hidden = !repairFeedback.textContent;
     content.append(repairFeedback);
-    const fixFeedback = editorElement('p', 'inspector-repair-feedback', individualFixFeedback.get(movie.filename) || '');
+    const feedback = individualFixFeedback.get(movie.filename);
+    const fixFeedback = editorElement('p', 'inspector-repair-feedback', feedback?.text || '');
+    fixFeedback.dataset.feedbackStyle = feedback?.style || '';
     fixFeedback.setAttribute('role', 'status');
     fixFeedback.setAttribute('aria-live', 'polite');
     fixFeedback.hidden = !fixFeedback.textContent;
@@ -1444,24 +1453,40 @@ const fixOutcomeText = {
     accepted_with_review: 'Знайдено запис TMDB. Перевірте запропонований збіг.',
     candidate_available: 'Знайдено варіант TMDB. Підтвердіть вибір.',
     confirmation_required: 'Знайдено інший запис TMDB. Підтвердіть вибір.',
-    unchanged: 'Поточний запис TMDB збережено.',
-    unresolved: 'Не вдалося розпізнати файл.',
+    unchanged: 'Не знайдено кращих кандидатів.',
+    unresolved: 'Не вдалося знайти надійного кандидата.',
     timeout: 'Вичерпано час на розпізнавання.',
     cancelled: 'Розпізнавання скасовано.',
     busy: 'Сканування або виправлення вже триває.',
     changed: 'Запис змінився під час виправлення.',
-    error: 'Помилка виправлення. Деталі на сторінці «Активність».',
+    error: 'Не вдалося завершити виправлення.',
 };
+
+const fixReasonText = {
+    not_found: 'Точного збігу в TMDB не знайдено.',
+    tmdb_error: 'Не вдалося отримати або перевірити дані TMDB.',
+    ai_error: 'Не вдалося отримати відповідь ШІ.',
+    storage_error: 'Не вдалося прочитати або зберегти запис каталогу.',
+};
+
+function describeIndividualFix(outcome, reasonCode) {
+    const outcomeText = Object.hasOwn(fixOutcomeText, outcome) ? fixOutcomeText[outcome] : fixOutcomeText.error;
+    const text = Object.hasOwn(fixReasonText, reasonCode) ? fixReasonText[reasonCode] : outcomeText;
+    if (outcome === 'unchanged' || (outcome === 'unresolved' && !reasonCode)) return {text, style: ''};
+    const style = outcome === 'error' || !Object.hasOwn(fixOutcomeText, outcome) ? 'log-error' :
+        outcome === 'confirmed' || outcome === 'accepted' ? 'log-success' : 'log-warn';
+    return {text, style};
+}
 
 async function runIndividualFix(filename, request) {
     if (fixingFilename || !request) return;
     const startingMovie = allMovies.find(item => item.filename === filename);
     fixingFilename = filename;
-    individualFixFeedback.set(filename, 'Розпізнаємо…');
+    individualFixFeedback.set(filename, {text: 'Розпізнаємо…'});
     refreshRepairViews();
     try {
         const result = await FixIndividual(request);
-        individualFixFeedback.set(filename, fixOutcomeText[result.outcome] || fixOutcomeText.error);
+        individualFixFeedback.set(filename, describeIndividualFix(result.outcome, result.reason_code));
         if (result.candidate) individualFixCandidates.set(filename, result.candidate);
         else if (result.movie?.tmdb_id > 0) individualFixCandidates.delete(filename);
         if (result.movie?.filename === filename) {
@@ -1478,7 +1503,7 @@ async function runIndividualFix(filename, request) {
             editorList.scrollTop = editorScrollTop;
         }
     } catch {
-        individualFixFeedback.set(filename, fixOutcomeText.error);
+        individualFixFeedback.set(filename, describeIndividualFix('error'));
     } finally {
         fixingFilename = '';
         refreshRepairViews();

@@ -379,12 +379,16 @@ html {
     flex-grow: 1;
 }
 
-.log-success {
+.log-success, [data-feedback-style="log-success"] {
     color: var(--ok-green);
 }
 
-.log-warn {
+.log-warn, [data-feedback-style="log-warn"] {
     color: var(--warn-yellow);
+}
+
+.log-error, [data-feedback-style="log-error"] {
+    color: #ffabb3;
 }
 
 /* Скролбар */
@@ -512,7 +516,9 @@ html {
 .inspector-metadata-popover-header button:hover { background: var(--nav-hover); color: var(--text-primary); }
 .inspector-metadata-popover-header button:focus-visible { outline: 2px solid var(--blue-text); }
 .inspector-metadata-popover-text { max-height: min(360px, calc(100vh - 100px)); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; font-size: 13px; }
-.inspector-repair-feedback { margin: 9px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.inspector-repair-feedback { margin: 9px 0 0; font-size: 12px; line-height: 1.5; }
+.inspector-repair-feedback:not([data-feedback-style]),
+.inspector-repair-feedback[data-feedback-style=""] { color: var(--text-muted); }
 .inspector-repair-feedback[hidden] { display: none; }
 .inspector-actions button:disabled { opacity: .55; cursor: default; }
 .inspector-file { display: grid; gap: 7px; padding: 12px; border: 1px solid var(--sidebar-brd); border-radius: 8px; background: #162433; }

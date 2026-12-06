@@ -14,13 +14,15 @@
 | Моделі | `GetModelSelections` повертає map provider → `{current,configured}`. `SetProviderModels` зберігає вибір. `GetAIModelCatalog` і `GetGroqModelCatalog` повертають `current` / `available`. `GetGrokModelCatalog`, `GetAIModels`, `SetAIModels` також експортовані. Згенерована декларація посилається на `main.ProviderModels`, якого немає в `models.ts`. Поточний споживач — JavaScript. [app_models.go](../../app_models.go), [app_groq_models.go](../../app_groq_models.go), [App.d.ts](../../frontend/wailsjs/go/main/App.d.ts#L25), [models.ts](../../frontend/wailsjs/go/models.ts), [model-tables.js](../../frontend/src/model-tables.js) |
 | Версія, експорт і відкриття | `GetAppVersion`, `OpenLogs`, `OpenURL`, `OpenShowcase`, `SyncToCloud`, `SyncToGitHub`, `OpenGoogleSheet`, `OpenGitHubRepo`, `OpenGitHubPage`, compatibility alias `OpenSheet`. `OpenURL` приймає лише HTTPS-посилання на `themoviedb.org` або `www.themoviedb.org` зі шляхом `/movie/<id>` чи `/tv/<id>` і додатним числовим ID. [app.go](../../app.go) · [editor-state.js](../../frontend/src/editor-state.js) |
 
+`FixIndividual({filename,hint,media_type})` повертає `{outcome,reason_code?,movie?,candidate?}`. Відмова прийняти точний текстовий збіг повертає `unchanged` для запису з identity та `unresolved` для запису без identity. Обидва завершення показують нейтральне повідомлення. Причини `ambiguous_exact`, `not_found` і `year_conflict` для текстового пошуку залишаються в JSONL. `error` з `tmdb_error`, `ai_error` або `storage_error` позначає технічний збій. Редактор зберігає відкриту картку. [FixIndividual](../../app_ai_fix.go), [Frontend](../../frontend/src/main.js)
+
 ## Події
 
 | Event | Payload і споживач |
 | --- | --- |
 | `scan-started` | Без payload. Скан або `FixSelected` запускає busy стан і STOP. |
 | `scan-progress` | `{current,total,filename}`. UI показує прогрес поточного етапу. |
-| `scan-finished` | Перший аргумент містить текст. Для неповного завершення другий аргумент `scan_incomplete` вмикає попередження в UI. Обидва результати знімають busy, припиняють таймер і перечитують каталог та статистику. Повернення promise від `RunScan` не замінює цю подію. |
+| `scan-finished` | Перший аргумент містить текст. Для неповного скану другий аргумент `scan_incomplete` вмикає попередження. Індивідуальне виправлення передає назву дії, `individual_fix`, `outcome` і `reason_code` (порожній рядок за відсутності причини). UI знімає busy, зупиняє таймер і оновлює статистику. Індивідуальне виправлення оновлює свій запис через DTO, інші маршрути перечитують каталог. Повернення promise від `RunScan` не замінює цю подію. |
 | `log-message` | Рядок до «Активності». |
 | `github-sync-started` / `github-sync-finished` | Початок без payload, завершення `{success,message}`. Керує станом експорту. |
 | `movie-updated` | `{filename,tmdb_id}`. Фонове доповнення кандидата або Repair повідомляє UI про оновлення. |
