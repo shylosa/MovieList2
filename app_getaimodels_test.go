@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -242,6 +243,14 @@ func TestGeminiModelDiscoveryFilteringAndConfiguredOrder(t *testing.T) {
 	}
 }
 
+func TestGeminiDiscoveryMatchesPrefixedConfiguredID(t *testing.T) {
+	configured := []string{"models/gemini-4-neon", "gemini-2.5-flash"}
+	discovered := map[string]bool{"gemini-2.5-flash": true, "gemini-4-neon": true}
+	if got := selectConfiguredGeminiModels(configured, discovered); !slices.Equal(got, configured) {
+		t.Fatalf("selected models = %v; want %v", got, configured)
+	}
+}
+
 func TestGetAIModels_GrokOnlyMode(t *testing.T) {
 	app := NewApp()
 	app.cfg = &config.Config{
@@ -283,6 +292,83 @@ func TestGetAIModelsDiscoveryFailureUsesConfiguredFallback(t *testing.T) {
 	}
 	if len(names) != 2 || names[0] != "gemini-2.5-pro" || names[1] != "gemini-2.5-flash" {
 		t.Fatalf("fallback models = %v", names)
+	}
+}
+
+func TestGeminiDiscoveryCompatibility(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.New(filepath.Join(t.TempDir(), "models.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp()
+	app.ctx, app.db = ctx, db
+	app.cfg = &config.Config{GeminiAPIKey: "fixture", GeminiModels: []string{"gemini-2.5-flash"}}
+	const fixture = `{"models":[
+		{"name":"models/gemini-4-neon","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-4-carbon","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-4-hydrogen","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-flash-lite-latest","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-fixture-future","supportedGenerationMethods":["countTokens","generateContent"]},
+		{"name":"models/gemini-flash-embedding","supportedGenerationMethods":["embedContent"]},
+		{"name":"models/gemini-flash-tts","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-flash-image","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-fixture-video","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-flash-live","supportedGenerationMethods":["bidiGenerateContent"]},
+		{"name":"models/gemini-flash-robotics","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-flash-computer-use","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-fixture-count-only","supportedGenerationMethods":["countTokens"]},
+		{"name":"models/gemini-flash-preview","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-flash-exp","supportedGenerationMethods":["generateContent"]},
+		{"name":"models/gemini-flash-missing"},
+		{"name":"models/gemini-flash-empty","supportedGenerationMethods":[]},
+		{"name":"models/other-flash","supportedGenerationMethods":["generateContent"]}
+	]}`
+	requests := 0
+	offline := false
+	app.aiModelsHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.Method != http.MethodGet || req.URL.Path != "/v1beta/models" {
+			t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+		}
+		if offline {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fixture)), Header: make(http.Header)}, nil
+	})}
+	catalog, err := app.GetAIModelCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAvailable := []string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-fixture-future", "gemini-flash-exp", "gemini-flash-lite-latest"}
+	t.Logf("catalog=%v discovery_http=%d", catalog.Available, requests)
+	if !slices.Equal(catalog.Available, wantAvailable) {
+		t.Errorf("catalog=%v, want %v", catalog.Available, wantAvailable)
+	}
+	if !slices.Equal(catalog.Current, app.cfg.GeminiModels) || requests != 1 {
+		t.Fatalf("current=%v discovery_http=%d", catalog.Current, requests)
+	}
+	wantSelected := []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-fixture-future", "gemini-2.5-flash"}
+	if err := app.SetProviderModels("gemini", wantSelected); err != nil {
+		t.Fatal(err)
+	}
+	reopened := NewApp()
+	reopened.ctx, reopened.db, reopened.cfg = ctx, db, app.cfg
+	offline = true
+	reopened.aiModelsHTTPClient = app.aiModelsHTTPClient
+	if got := reopened.GetModelSelections()["gemini"].Current; !slices.Equal(got, wantSelected) || requests != 1 {
+		t.Fatalf("stored=%v requests=%d", got, requests)
+	}
+	names, err := reopened.GetAIModels()
+	t.Logf("selected=%v discovery_failure_fallback=%v total_discovery_http=%d", wantSelected, names, requests)
+	if err != nil || !slices.Equal(names, wantSelected) || requests != 2 {
+		t.Fatalf("fallback=%v err=%v requests=%d", names, err, requests)
 	}
 }
 

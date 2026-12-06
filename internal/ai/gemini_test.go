@@ -3,9 +3,11 @@ package ai
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +23,8 @@ type mockTransport struct {
 	serverURL string
 }
 
+const geminiRecognitionFixture = `{"candidates":[{"content":{"parts":[{"text":"[{\"request_id\":\"recognition-0\",\"action\":\"propose\",\"search_title\":\"Fixture Movie\",\"media_type\":\"movie\"}]"}]}}]}`
+
 func TestGetModelsFiltersTTS(t *testing.T) {
 	client := NewClient(&config.Config{})
 	client.SetModels([]string{
@@ -35,6 +39,96 @@ func TestGetModelsFiltersTTS(t *testing.T) {
 		t.Fatalf("expected only gemini-2.5-flash, got %#v", models)
 	}
 }
+
+func TestGeminiConfiguredCompatibility(t *testing.T) {
+	ctx := context.Background()
+	selected := []string{"gemini-4-neon", "models/gemini-4-hydrogen", "gemini-4-carbon", "gemini-fixture-future", "gemini-2.5-flash"}
+	input := append(slices.Clone(selected), "gemini-flash-live", "gemini-fixture-video", "gemini-flash-preview", "gemini-flash-image", "gemini-flash-tts")
+	fallback := []string{"gemini-2.5-flash", "gemini-flash-lite-latest"}
+	client := NewClient(&config.Config{GeminiModels: input})
+	snapshot := WithModelSelection(ctx, input, nil)
+	if got := client.modelsForContext(ctx); !slices.Equal(got, selected) {
+		t.Errorf("config=%v; want %v", got, selected)
+	}
+	client.SetModels(fallback)
+	if got := client.modelsForContext(snapshot); !slices.Equal(got, selected) {
+		t.Errorf("snapshot=%v; want %v", got, selected)
+	}
+	for _, c := range []*Client{client, NewClient(&config.Config{})} {
+		if got := c.modelsForContext(ctx); !slices.Equal(got, fallback) {
+			t.Errorf("fallback=%v; want %v", got, fallback)
+		}
+	}
+}
+
+func TestGeminiSnapshotCompatibilityOnWire(t *testing.T) {
+	var paths []string
+	client := NewClient(&config.Config{
+		GeminiAPIKey: "fixture",
+		GeminiModels: []string{"gemini-2.5-flash"},
+	})
+	client.httpClient = &http.Client{Transport: geminiTestTransport(func(req *http.Request) (*http.Response, error) {
+		paths = append(paths, req.URL.Path)
+		if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, ":generateContent") {
+			t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(geminiRecognitionFixture)), Header: make(http.Header)}, nil
+	})}
+	ctx := WithModelSelection(context.Background(), []string{"models/gemini-4-hydrogen", "gemini-2.5-flash"}, nil)
+	client.SetModels([]string{"gemini-2.5-pro"})
+	rows, err := client.RecognizeBulk(ctx, []FileRecognitionContext{FileRecognitionContextFromPath("Fixture.Movie.mkv")})
+	metrics := client.CallMetrics()
+	t.Logf("wire=%v metrics=%+v", paths, metrics)
+	if err != nil || len(rows) != 1 || rows[0] == nil || rows[0].Model != "models/gemini-4-hydrogen" ||
+		metrics != (CallMetrics{RecognitionBatch: 1, GeminiGenerate: 1}) ||
+		!slices.Equal(paths, []string{"/v1beta/models/gemini-4-hydrogen:generateContent"}) {
+		t.Fatalf("rows=%+v err=%v paths=%v", rows, err, paths)
+	}
+}
+
+func TestGeminiModelAvailabilityAcrossOperations(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			const first = "gemini-4-hydrogen"
+			const reserve = "gemini-flash-lite-latest"
+			var requested []string
+			var recovered bool
+			client := NewClient(&config.Config{GeminiAPIKey: "fixture", GeminiModels: []string{first, reserve}})
+			client.limiter = rate.NewLimiter(rate.Inf, 1)
+			client.httpClient = &http.Client{Transport: geminiTestTransport(func(req *http.Request) (*http.Response, error) {
+				model := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/v1beta/models/"), ":generateContent")
+				requested = append(requested, model)
+				code, body := http.StatusOK, geminiRecognitionFixture
+				if model == first && !recovered {
+					code = status
+					body = `{"error":{"code":` + strconv.Itoa(status) + `,"message":"fixture failure"}}`
+				}
+				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+			})}
+			recognize := func(wantModel string, wantRequests ...string) {
+				t.Helper()
+				requested = nil
+				rows, err := client.RecognizeBulk(context.Background(), []FileRecognitionContext{FileRecognitionContextFromPath("Fixture.Movie.mkv")})
+				if err != nil || len(rows) != 1 || rows[0] == nil || rows[0].Model != wantModel || !slices.Equal(requested, wantRequests) {
+					t.Fatalf("rows=%+v err=%v requests=%v; want model=%s requests=%v", rows, err, requested, wantModel, wantRequests)
+				}
+			}
+			recognize(reserve, first, reserve)
+			if status == http.StatusNotFound {
+				recognize(reserve, reserve)
+				client.RefreshModelAvailability()
+			} else {
+				recognize(reserve, first, reserve)
+			}
+			recovered = true
+			recognize(first, first)
+		})
+	}
+}
+
+type geminiTestTransport func(*http.Request) (*http.Response, error)
+
+func (f geminiTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestRecognitionContextIncludesBoundedTransliterationHint(t *testing.T) {
 	translit := FileRecognitionContextFromPath("Tretyi_lishnyi_2012_BDRip.avi")

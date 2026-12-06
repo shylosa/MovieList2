@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	goRuntime "runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -599,7 +600,7 @@ func (a *App) fetchAIModels(ctx context.Context) ([]string, error) {
 		}
 		fallback := []string{}
 		for _, name := range configured {
-			if isUsableGeminiModel(name, []string{"generateContent"}) {
+			if ai.IsGeminiTextModelCandidate(name) {
 				fallback = append(fallback, name)
 			}
 		}
@@ -624,18 +625,7 @@ func (a *App) fetchAIModels(ctx context.Context) ([]string, error) {
 }
 
 func isUsableGeminiModel(name string, methods []string) bool {
-	lower := strings.ToLower(name)
-	if !strings.HasPrefix(lower, "gemini-") || strings.Contains(lower, "preview") ||
-		strings.Contains(lower, "embedding") || strings.Contains(lower, "image") ||
-		strings.Contains(lower, "tts") || strings.Contains(lower, "audio") {
-		return false
-	}
-	for _, method := range methods {
-		if method == "generateContent" {
-			return true
-		}
-	}
-	return false
+	return ai.IsGeminiTextModelCandidate(name) && slices.Contains(methods, "generateContent")
 }
 
 func selectConfiguredGeminiModels(configured []string, discovered map[string]bool) []string {
@@ -649,7 +639,7 @@ func selectConfiguredGeminiModels(configured []string, discovered map[string]boo
 	}
 	selected := make([]string, 0, len(configured))
 	for _, name := range configured {
-		if discovered[name] {
+		if discovered[strings.TrimPrefix(name, "models/")] {
 			selected = append(selected, name)
 		} else {
 			slog.Warn("gemini_configured_model_unavailable", slog.String("model", name))

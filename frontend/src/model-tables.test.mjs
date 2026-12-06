@@ -150,4 +150,22 @@ docListeners.keydown({altKey: false, key: 'ArrowUp', target: {tagName: 'DIV'}, p
 await flush();
 assert.equal(saves.length, before);
 
+const newGeminiModels = ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-fixture-future'];
+const discoveryHost = new Element('div');
+const discoveryController = createModelTables({
+    api: {...api, GetAIModelCatalog: async () => ({available: newGeminiModels})},
+    document: {...doc, getElementById: () => discoveryHost},
+});
+await discoveryController.load();
+const discoveryGemini = discoveryHost.children[0];
+await requestOf(discoveryGemini).listeners.click();
+for (const name of newGeminiModels) {
+    const checkbox = checkOf(discoveryGemini, name);
+    assert.equal(Boolean(checkbox.checked), false);
+    checkbox.checked = true;
+    checkbox.listeners.change();
+    await flush();
+}
+assert.deepEqual(saves.at(-1), ['gemini', ['a', 'b', 'c', ...newGeminiModels]]);
+
 console.log('model table interaction tests passed');

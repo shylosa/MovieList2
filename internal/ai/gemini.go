@@ -134,25 +134,26 @@ func (c *Client) getModels() []string {
 func filterGeminiModels(candidates []string) []string {
 	var filtered []string
 	for _, m := range candidates {
-		mLower := strings.ToLower(m)
-		// Exclude embedding, audio, tts, robotics, computer-use
-		if strings.Contains(mLower, "embedding") ||
-			strings.Contains(mLower, "audio") ||
-			strings.Contains(mLower, "tts") ||
-			strings.Contains(mLower, "image") ||
-			strings.Contains(mLower, "preview") ||
-			strings.Contains(mLower, "robotics") ||
-			strings.Contains(mLower, "computer-use") {
-			continue
-		}
-		// Include only flash, pro, and lite
-		if strings.Contains(mLower, "flash") ||
-			strings.Contains(mLower, "pro") ||
-			strings.Contains(mLower, "lite") {
+		if IsGeminiTextModelCandidate(m) {
 			filtered = append(filtered, m)
 		}
 	}
 	return filtered
+}
+
+// IsGeminiTextModelCandidate applies the name exclusions shared by discovery
+// and configured models. Discovery also requires an advertised generateContent action.
+func IsGeminiTextModelCandidate(name string) bool {
+	name = strings.TrimPrefix(strings.ToLower(name), "models/")
+	if !strings.HasPrefix(name, "gemini-") {
+		return false
+	}
+	for _, excluded := range []string{"preview", "embedding", "audio", "tts", "image", "robotics", "computer-use"} {
+		if strings.Contains(name, excluded) {
+			return false
+		}
+	}
+	return !strings.Contains(name+"-", "-live-") && !strings.Contains(name+"-", "-video-")
 }
 
 func (c *Client) waitForRateLimit(ctx context.Context) error {
