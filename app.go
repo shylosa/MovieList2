@@ -1651,7 +1651,7 @@ func sameCandidatePlaceholder(title, filename string) bool {
 }
 
 func normalizeCandidatePlaceholder(value string) string {
-	value = strings.TrimSuffix(strings.TrimSpace(value), filepath.Ext(value))
+	value = tmdb.StripVideoExt(value)
 	value = strings.ToLower(filepath.ToSlash(value))
 	return strings.Join(strings.FieldsFunc(value, func(r rune) bool {
 		return r == '/' || r == '\\' || r == '.' || r == '_' || r == '-' || unicode.IsSpace(r)

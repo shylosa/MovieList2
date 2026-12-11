@@ -95,3 +95,23 @@ func TestR13AFilenameExtensionsAutomaticScan(t *testing.T) {
 		})
 	}
 }
+
+func TestR13ANormalizeCandidatePlaceholder(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"Mr. & Mrs. Smith", "mr & mrs smith"},
+		{"Mr. & Mrs. Smith.mkv", "mr & mrs smith"},
+		{"WALL.E", "wall e"},
+		{"WALL.E.mkv", "wall e"},
+		{"Movies/Назва.2026", "movies назва 2026"},
+		{"Movies/Назва.2026.m4v", "movies назва 2026"},
+		{"The Death of Robin Hood.mkv   ", "the death of robin hood"},
+	}
+	for _, tt := range tests {
+		if got := normalizeCandidatePlaceholder(tt.input); got != tt.want {
+			t.Errorf("normalizeCandidatePlaceholder(%q) = %q; want %q", tt.input, got, tt.want)
+		}
+	}
+}

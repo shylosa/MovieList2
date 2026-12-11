@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -30,6 +31,10 @@ var (
 	// reNakedLang — знімає мовні лічильники без дужок (напр. 3xRus, 2xUkr) перед go-ptn.
 	// Без цього go-ptn бачить "3x" як ознаку серіалу і ставить IsMovie=false.
 	reNakedLang = regexp.MustCompile(`(?i)\b\d+x(?:Rus|Ukr|Eng|UA|EN|RU)\b`)
+	// reParserExt strips standard video containers before go-ptn without changing scanner.videoExts.
+	reParserExt = regexp.MustCompile(`(?i)\.(mkv|mp4|avi|mov|m4v|webm|wmv|ts|m2ts|mpg|mpeg|flv)$`)
+	// reLeadingPTNCountry guards against go-ptn's countryre panic on 2-letter "US"/"UK" titles.
+	reLeadingPTNCountry = regexp.MustCompile(`^(US|UK)(?:$|[^[:alnum:]])`)
 )
 
 // reIMDB — детектор IMDb ID (tt1234567)
@@ -37,9 +42,22 @@ var reTMDB = regexp.MustCompile(`(?i)\{tmdb-(?:(movie|tv)-)?([1-9][0-9]*)\}`)
 
 var reIMDB = regexp.MustCompile(`(?i)tt\d{7,10}`)
 
+// StripVideoExt trims surrounding whitespace and iteratively strips trailing
+// video container extensions while preserving non-extension suffixes like .2026 or .E.
+func StripVideoExt(value string) string {
+	s := strings.TrimSpace(value)
+	for {
+		trimmed := reParserExt.ReplaceAllString(s, "")
+		if trimmed == s {
+			return s
+		}
+		s = strings.TrimSpace(trimmed)
+	}
+}
+
 // ParseFilename приймає шлях або назву файла чи папки, а також текстову назву.
 func ParseFilename(fullPath string) ParsedFile {
-	name := reExt.ReplaceAllString(filepath.Base(fullPath), "")
+	name := StripVideoExt(filepath.Base(fullPath))
 
 	result := ParsedFile{
 		OriginalName: name,
@@ -123,8 +141,8 @@ func ParseFilename(fullPath string) ParsedFile {
 		}
 	}
 
-	// go-ptn може повернути контейнер у Title, навіть якщо розпізнав розширення.
-	info, err := ptn.Parse(nameForPTN)
+	// go-ptn may retain a container in Title or panic on 2-letter "US"/"UK" titles.
+	info, err := safePTNParse(nameForPTN)
 	result.MediaType = MediaTypeMovie
 	if result.StrictTV || (info != nil && (!info.IsMovie || info.Season > 0)) {
 		result.MediaType = MediaTypeTV
@@ -184,6 +202,43 @@ func ParseFilename(fullPath string) ParsedFile {
 	result.TitleLang = detectLanguage(result.CleanTitle)
 
 	return result
+}
+
+// safePTNParse guards ptn.Parse against go-ptn's countryre slice panic on
+// 2-character "US"/"UK" tokens and recovers any unexpected upstream panic.
+func safePTNParse(name string) (info *ptn.TorrentInfo, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			info = nil
+			err = fmt.Errorf("go-ptn panic: %v", r)
+		}
+	}()
+
+	trimmed := strings.TrimSpace(name)
+	parseInput := name
+	var guardedPrefix string
+	if m := reLeadingPTNCountry.FindStringSubmatch(trimmed); len(m) > 1 {
+		guardedPrefix = m[1]
+		parseInput = strings.ToLower(guardedPrefix) + trimmed[len(guardedPrefix):]
+	}
+
+	info, err = ptn.Parse(parseInput)
+	if err != nil || info == nil || guardedPrefix == "" {
+		return info, err
+	}
+
+	lowerPrefix := strings.ToLower(guardedPrefix)
+	if strings.HasPrefix(strings.ToLower(info.Title), lowerPrefix) {
+		rest := info.Title[len(guardedPrefix):]
+		if rest == "" || !isASCIIAlphaNum(rest[0]) {
+			info.Title = guardedPrefix + rest
+		}
+	}
+	return info, nil
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 func firstTitleToken(match []string) string {

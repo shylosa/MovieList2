@@ -212,3 +212,119 @@ func TestNormalizeYearLikeTokens(t *testing.T) {
 		t.Errorf("invalid future year parsed as %d; want 0", got)
 	}
 }
+
+func TestSafePTNParseCountryAndExtendedContainers(t *testing.T) {
+	tests := []struct {
+		name          string
+		input         string
+		wantOriginal  string
+		wantTitle     string
+		wantYear      int
+		wantMediaType MediaType
+		wantUncertain bool
+	}{
+		{
+			name:          "US release does not panic in go-ptn",
+			input:         "US.2019.1080p.BluRay.mkv",
+			wantOriginal:  "US.2019.1080p.BluRay",
+			wantTitle:     "US",
+			wantYear:      2019,
+			wantMediaType: MediaTypeMovie,
+		},
+		{
+			name:          "UK release does not panic in go-ptn",
+			input:         "UK.2020.WEB-DL.mkv",
+			wantOriginal:  "UK.2020.WEB-DL",
+			wantTitle:     "UK",
+			wantYear:      2020,
+			wantMediaType: MediaTypeMovie,
+		},
+		{
+			name:          "standalone US title",
+			input:         "US.mkv",
+			wantOriginal:  "US",
+			wantTitle:     "US",
+			wantYear:      0,
+			wantMediaType: MediaTypeMovie,
+		},
+		{
+			name:          "multi-word title starting with US preserves case",
+			input:         "US.Marshals.1998.1080p.mkv",
+			wantOriginal:  "US.Marshals.1998.1080p",
+			wantTitle:     "US Marshals",
+			wantYear:      1998,
+			wantMediaType: MediaTypeMovie,
+		},
+		{
+			name:          "extended video container m4v stripped",
+			input:         "The Death of Robin Hood.m4v",
+			wantOriginal:  "The Death of Robin Hood",
+			wantTitle:     "The Death of Robin Hood",
+			wantYear:      0,
+			wantMediaType: MediaTypeMovie,
+		},
+		{
+			name:          "double video extension stripped iteratively",
+			input:         "The Death of Robin Hood.mkv.mkv",
+			wantOriginal:  "The Death of Robin Hood",
+			wantTitle:     "The Death of Robin Hood",
+			wantYear:      0,
+			wantMediaType: MediaTypeMovie,
+		},
+		{
+			name:          "Mr and Mrs Smith keeps dots and strips container",
+			input:         "Mr. & Mrs. Smith.mkv",
+			wantOriginal:  "Mr. & Mrs. Smith",
+			wantTitle:     "Mr. & Mrs. Smith",
+			wantYear:      0,
+			wantMediaType: MediaTypeMovie,
+		},
+		{
+			name:          "trailing spaces trimmed before stripping extension",
+			input:         "The Death of Robin Hood.mkv   ",
+			wantOriginal:  "The Death of Robin Hood",
+			wantTitle:     "The Death of Robin Hood",
+			wantYear:      0,
+			wantMediaType: MediaTypeMovie,
+		},
+		{
+			name:          "leading and trailing spaces with m4v container",
+			input:         "  Film.2024.m4v  ",
+			wantOriginal:  "Film.2024",
+			wantTitle:     "Film",
+			wantYear:      2024,
+			wantMediaType: MediaTypeMovie,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ParseFilename(tt.input)
+			if got.OriginalName != tt.wantOriginal || got.CleanTitle != tt.wantTitle ||
+				got.Year != tt.wantYear || got.MediaType != tt.wantMediaType ||
+				got.YearUncertain != tt.wantUncertain {
+				t.Errorf("ParseFilename(%q) = %+v; want OriginalName=%q CleanTitle=%q Year=%d MediaType=%q YearUncertain=%v",
+					tt.input, got, tt.wantOriginal, tt.wantTitle, tt.wantYear, tt.wantMediaType, tt.wantUncertain)
+			}
+		})
+	}
+}
+
+func TestCleanExactContextTitlePreservesNonVideoSuffixes(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"Mr. & Mrs. Smith", "Mr & Mrs Smith"},
+		{"Mr. & Mrs. Smith.mkv", "Mr & Mrs Smith"},
+		{"WALL.E", "WALL E"},
+		{"WALL.E.2008.mkv", "WALL E 2008"},
+		{"Movies/Назва.2026", "Назва 2026"},
+		{"The Death of Robin Hood.m4v", "The Death of Robin Hood"},
+	}
+	for _, tt := range tests {
+		if got := cleanExactContextTitle(tt.input); got != tt.want {
+			t.Errorf("cleanExactContextTitle(%q) = %q; want %q", tt.input, got, tt.want)
+		}
+	}
+}

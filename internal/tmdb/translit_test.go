@@ -64,3 +64,43 @@ func TestTransliterationVariants(t *testing.T) {
 		t.Fatalf("English title got hint %q", got)
 	}
 }
+
+func TestCommonScriptTitlePhoneticForms(t *testing.T) {
+	questionCases := []struct {
+		filename  string
+		tmdbTitle string
+	}{
+		{"Kto.ya.2014.mkv", "Кто я?"},
+		{"Gde.ty.Adam.mkv", "Где ты, Адам?"},
+	}
+	for _, tt := range questionCases {
+		parsed := ParseFilename(tt.filename)
+		got := commonScriptTitle(parsed.CleanTitle, tt.tmdbTitle)
+		if got.class != titleTransliterated || got.match != "transliterated_exact" {
+			t.Errorf("commonScriptTitle(%q, %q) = %+v; want titleTransliterated/transliterated_exact",
+				parsed.CleanTitle, tt.tmdbTitle, got)
+		}
+	}
+
+	diacriticCases := []struct {
+		latin    string
+		cyrillic string
+	}{
+		{"\u010cernobyl", "Чернобыль"},
+		{"\u0160kola", "Школа"},
+		{"\u017dizn", "Жизнь"},
+		{"\u0160\u010dedrik", "Щедрик"},
+	}
+	for _, tt := range diacriticCases {
+		got := commonScriptTitle(tt.latin, tt.cyrillic)
+		if got.class != titleTransliterated || got.match != "transliterated_exact" {
+			t.Errorf("commonScriptTitle(%q, %q) = %+v; want titleTransliterated/transliterated_exact",
+				tt.latin, tt.cyrillic, got)
+		}
+	}
+
+	// Preserve significantRunes >= 5 threshold in commonScriptTitle.
+	if got := commonScriptTitle("Dom", "Дом"); got.class != titleNone {
+		t.Errorf("short title commonScriptTitle(\"Dom\", \"Дом\") = %+v; want titleNone", got)
+	}
+}

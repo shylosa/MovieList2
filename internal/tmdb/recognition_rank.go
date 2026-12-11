@@ -68,8 +68,9 @@ func commonScriptTitle(query, title string) titleEvidence {
 
 var phoneticCyrillic = strings.NewReplacer("\u044d", "\u0435", "\u0451", "\u0435", "\u044c", "", "\u044a", "")
 
+// Replace Slavic digraphs and caron diacritics using explicit Unicode escapes.
 var phoneticForms = strings.NewReplacer(
-	"shch", "sch", "??", "sch", "chj", "ch", "?", "ch", "?", "sh", "?", "zh",
+	"shch", "sch", "\u0161\u010d", "sch", "chj", "ch", "\u010d", "ch", "\u0161", "sh", "\u017e", "zh",
 	"ja", "ya", "ju", "yu", "kh", "h", "yi", "i", "iy", "i", "yj", "i", "ij", "i", "yy", "i",
 	"'", "", "ʼ", "", "’", "",
 )

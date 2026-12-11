@@ -745,7 +745,7 @@ func contextTokenSimilarity(contextTitle, candidateTitle string) float64 {
 }
 
 func cleanExactContextTitle(value string) string {
-	value = strings.TrimSuffix(filepath.Base(value), filepath.Ext(value))
+	value = StripVideoExt(filepath.Base(value))
 	value = strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(value)
 	value = reExactContextNoise.ReplaceAllString(value, " ")
 	return strings.TrimSpace(reSpaces.ReplaceAllString(value, " "))
