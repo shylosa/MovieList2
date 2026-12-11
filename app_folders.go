@@ -25,20 +25,36 @@ type savedScanFolders struct {
 }
 
 func (a *App) GetScanFolders() ScanFolders {
-	a.scanMutex.Lock()
-	defer a.scanMutex.Unlock()
-	return ScanFolders{Root: a.cfg.MediaFolderPath, Folders: append([]string{}, a.cfg.ScanRoots()...), Excluded: append([]string{}, a.cfg.ExcludeFolders...)}
+	_, release, err := a.beginOperation()
+	if err != nil {
+		return ScanFolders{}
+	}
+	defer release()
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return ScanFolders{}
+	}
+	return ScanFolders{Root: cfg.MediaFolderPath, Folders: append([]string{}, cfg.ScanRoots()...), Excluded: append([]string{}, cfg.ExcludeFolders...)}
 }
 
 func (a *App) SetScanFolders(folders []string) error {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
 	a.scanMutex.Lock()
 	defer a.scanMutex.Unlock()
 	if a.isScanning {
 		return fmt.Errorf("Зміна папок недоступна під час сканування або виправлення")
 	}
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return fmt.Errorf("конфігурація недоступна")
+	}
 	clean := make([]string, 0, len(folders))
 	for _, folder := range folders {
-		if err := a.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if strings.TrimSpace(folder) == "" {
@@ -49,7 +65,7 @@ func (a *App) SetScanFolders(folders []string) error {
 			return err
 		}
 		known := false
-		for _, old := range a.cfg.ScanRoots() {
+		for _, old := range cfg.ScanRoots() {
 			if strings.EqualFold(filepath.Clean(old), path) {
 				known = true
 				break
@@ -78,7 +94,7 @@ func (a *App) SetScanFolders(folders []string) error {
 			clean = append(clean, path)
 		}
 	}
-	anchor := a.cfg.MediaFolderPath
+	anchor := cfg.MediaFolderPath
 	if anchor != "" {
 		absolute, err := filepath.Abs(anchor)
 		if err != nil {
@@ -89,7 +105,7 @@ func (a *App) SetScanFolders(folders []string) error {
 	if anchor == "" && len(clean) > 0 {
 		anchor = clean[0]
 	}
-	sources := append([]string{}, a.cfg.MediaSources...)
+	sources := append([]string{}, cfg.MediaSources...)
 	for _, root := range clean {
 		found := false
 		for _, old := range sources {
@@ -106,12 +122,14 @@ func (a *App) SetScanFolders(folders []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.db.SetState(a.ctx, "scan_folders", string(data)); err != nil {
+	if err := a.db.SetState(ctx, "scan_folders", string(data)); err != nil {
 		return err
 	}
+	a.cfgMu.Lock()
 	a.cfg.MediaFolders = clean
 	a.cfg.MediaSources = sources
 	a.cfg.MediaFolderPath = anchor
+	a.cfgMu.Unlock()
 	if a.tmdbClient != nil {
 		a.tmdbClient.SetMediaRoots(anchor, append(append([]string{}, clean...), sources...))
 	}
@@ -119,7 +137,12 @@ func (a *App) SetScanFolders(folders []string) error {
 }
 
 func (a *App) SelectScanFolder() error {
-	path, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{Title: "Додати папку для сканування"})
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
+	path, err := wailsRuntime.OpenDirectoryDialog(ctx, wailsRuntime.OpenDialogOptions{Title: "Додати папку для сканування"})
 	if err != nil || path == "" {
 		return err
 	}
@@ -127,7 +150,12 @@ func (a *App) SelectScanFolder() error {
 }
 
 func (a *App) SelectExcludedFolder() error {
-	path, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{Title: "Додати виключену папку"})
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
+	path, err := wailsRuntime.OpenDirectoryDialog(ctx, wailsRuntime.OpenDialogOptions{Title: "Додати виключену папку"})
 	if err != nil || path == "" {
 		return err
 	}
@@ -135,19 +163,30 @@ func (a *App) SelectExcludedFolder() error {
 }
 
 func (a *App) restoreScanFolders() {
-	data := a.db.GetState(a.ctx, "scan_folders")
+	data := a.db.GetState(a.lifecycleContext(), "scan_folders")
 	if data == "" {
 		return
 	}
 	var state savedScanFolders
 	if json.Unmarshal([]byte(data), &state) == nil && state.Folders != nil {
-		a.cfg.MediaFolderPath = state.Root
-		a.cfg.MediaFolders = state.Folders
-		a.cfg.MediaSources = state.Sources
+		a.scanMutex.Lock()
+		a.cfgMu.Lock()
+		if a.cfg != nil {
+			a.cfg.MediaFolderPath = state.Root
+			a.cfg.MediaFolders = state.Folders
+			a.cfg.MediaSources = state.Sources
+		}
+		a.cfgMu.Unlock()
+		a.scanMutex.Unlock()
 	}
 }
 
 func (a *App) SetExcludedFolders(folders []string) error {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
 	a.scanMutex.Lock()
 	defer a.scanMutex.Unlock()
 	if a.isScanning {
@@ -156,7 +195,7 @@ func (a *App) SetExcludedFolders(folders []string) error {
 	clean := make([]string, 0, len(folders))
 	seen := make(map[string]bool)
 	for _, folder := range folders {
-		if err := a.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		folder = strings.TrimSpace(folder)
@@ -181,20 +220,30 @@ func (a *App) SetExcludedFolders(folders []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.db.SetState(a.ctx, "excluded_folders", string(data)); err != nil {
+	if err := a.db.SetState(ctx, "excluded_folders", string(data)); err != nil {
 		return err
 	}
-	a.cfg.ExcludeFolders = clean
+	a.cfgMu.Lock()
+	if a.cfg != nil {
+		a.cfg.ExcludeFolders = clean
+	}
+	a.cfgMu.Unlock()
 	return nil
 }
 
 func (a *App) restoreExcludedFolders() {
-	data := a.db.GetState(a.ctx, "excluded_folders")
+	data := a.db.GetState(a.lifecycleContext(), "excluded_folders")
 	if data == "" {
 		return
 	}
 	var folders []string
 	if json.Unmarshal([]byte(data), &folders) == nil {
-		a.cfg.ExcludeFolders = folders
+		a.scanMutex.Lock()
+		a.cfgMu.Lock()
+		if a.cfg != nil {
+			a.cfg.ExcludeFolders = folders
+		}
+		a.cfgMu.Unlock()
+		a.scanMutex.Unlock()
 	}
 }

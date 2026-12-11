@@ -15,38 +15,46 @@ import (
 )
 
 func (a *App) configuredGroqModels() []string {
+	return a.configuredGroqModelsWith(a.lifecycleContext())
+}
+
+func (a *App) configuredGroqModelsWith(ctx context.Context) []string {
 	if a.db != nil {
 		var selected []string
-		if raw := a.db.GetState(a.ctx, "selected_groq_models"); raw != "" && json.Unmarshal([]byte(raw), &selected) == nil && len(selected) > 0 {
+		if raw := a.db.GetState(ctx, "selected_groq_models"); raw != "" && json.Unmarshal([]byte(raw), &selected) == nil && len(selected) > 0 {
 			return selected
 		}
 	}
-	if a.cfg.GroqModel != "" {
-		return []string{a.cfg.GroqModel}
+	cfg := a.configSnapshot()
+	if cfg != nil && cfg.GroqModel != "" {
+		return []string{cfg.GroqModel}
 	}
 	return []string{"openai/gpt-oss-120b"}
 }
 
 func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {
-	current := a.configuredGroqModels()
-	if a.cfg.GroqAPIKey == "" {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return AIModelCatalog{}, err
+	}
+	defer release()
+	current := a.configuredGroqModelsWith(ctx)
+	cfg := a.configSnapshot()
+	if cfg == nil || cfg.GroqAPIKey == "" {
 		return AIModelCatalog{Current: current}, fmt.Errorf("GROQ_API_KEY не задано")
 	}
-	value, err, _ := a.modelsGroup.Do("groq_catalog", func() (interface{}, error) {
-		ctx := a.ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		ctx, cancel := context.WithTimeout(utils.WithOperation(ctx, "groq_model_catalog"), 15*time.Second)
+	apiKey := cfg.GroqAPIKey
+	resCh := a.modelsGroup.DoChan("groq_catalog", func() (interface{}, error) {
+		reqCtx, cancel := context.WithTimeout(utils.WithOperation(ctx, "groq_model_catalog"), 15*time.Second)
 		defer cancel()
-		if err := ctx.Err(); err != nil {
+		if err := reqCtx.Err(); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ai.GroqModelsURL, nil)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ai.GroqModelsURL, nil)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+a.cfg.GroqAPIKey)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", "MovieList/"+version.Current)
 		client := a.aiModelsHTTPClient
@@ -56,8 +64,8 @@ func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {
 		observed := utils.ObserveHTTP(client, "groq", "model_catalog")
 		resp, err := observed.Do(req)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if reqCtx.Err() != nil {
+				return nil, reqCtx.Err()
 			}
 			return nil, fmt.Errorf("не вдалося отримати каталог Groq")
 		}
@@ -83,7 +91,7 @@ func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {
 		}
 		names := make(map[string]bool)
 		for _, model := range catalog.Data {
-			if err := ctx.Err(); err != nil {
+			if err := reqCtx.Err(); err != nil {
 				return nil, err
 			}
 			if (model.Active == nil || *model.Active) && ai.IsGroqTextModel(model.ID) {
@@ -100,8 +108,13 @@ func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {
 		a.modelsMutex.Unlock()
 		return available, nil
 	})
-	if err != nil {
-		return AIModelCatalog{Current: current}, err
+	select {
+	case <-ctx.Done():
+		return AIModelCatalog{Current: current}, ctx.Err()
+	case res := <-resCh:
+		if res.Err != nil {
+			return AIModelCatalog{Current: current}, res.Err
+		}
+		return AIModelCatalog{Current: current, Available: res.Val.([]string)}, nil
 	}
-	return AIModelCatalog{Current: current, Available: value.([]string)}, nil
 }

@@ -219,8 +219,9 @@ dispatch:
 				"auxiliary_video_count", folder.AuxiliaryCount, "release_folder", inReleaseFolder)
 			originalMediaType := parsed.MediaType
 			groupDecision, grouped := groupTV[path]
-			if grouped && groupDecision.useParentTitle && groupDecision.episodeCount > 0 &&
-				strings.EqualFold(filepath.Clean(filepath.Dir(path)), filepath.Clean(a.cfg.RootForPath(path))) {
+			cfg := a.configSnapshot()
+			if grouped && groupDecision.useParentTitle && groupDecision.episodeCount > 0 && cfg != nil &&
+				strings.EqualFold(filepath.Clean(filepath.Dir(path)), filepath.Clean(cfg.RootForPath(path))) {
 				grouped = false
 			}
 			if grouped {

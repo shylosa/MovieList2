@@ -1,3 +1,5 @@
+//go:build !bindings
+
 package main
 
 import (
@@ -18,36 +20,44 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+const singleInstanceUniqueID = "e5b8c7a0-6c2d-4c87-9f31-4f8f5f1d7a2b"
+
 func main() {
+	if code := run(); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func run() (exitCode int) {
 	baseDir, err := config.BaseDir()
 	if err != nil {
 		slog.Error("base_dir_failed")
-		os.Exit(1)
+		return 1
 	}
-	// Ініціалізуємо логування при старті
+	// Initialize structured logging before any startup work so CloseLogger runs on every exit path.
 	utils.InitLogger(config.LogsDir(baseDir), utils.ReadBuildMetadata(config.BuildMode()))
 	defer utils.CloseLogger()
 
-	// 2. 🛡️ ГЛОБАЛЬНИЙ ПЕРЕХОПЛЮВАЧ КРАХІВ (ПАНІК)
+	// Catch unhandled panics on the main goroutine before flushing the log file.
 	defer func() {
 		if r := recover(); r != nil {
-			// Якщо програма жорстко падає, ми записуємо це у наш лог-файл
 			slog.Error("unhandled_panic",
 				slog.Any("panic", r),
 				slog.String("stack", string(debug.Stack())),
 			)
-			os.Exit(1)
+			exitCode = 1
 		}
 	}()
 
 	cfg, err := config.Load(baseDir)
 	if err != nil {
 		slog.Error("config_load_failed", slog.Any("error", err))
-		os.Exit(1)
+		return 1
 	}
 	utils.SetLogSecrets(cfg.TMDBAPIKey, cfg.GeminiAPIKey, cfg.GroqAPIKey, cfg.GrokAPIKey)
 	app := NewApp()
 	app.cfg = cfg
+	app.prepareStartup()
 	utils.SetLogLevel(app.cfg.LogLevel)
 
 	err = wails.Run(&options.App{
@@ -56,21 +66,27 @@ func main() {
 		Height:    650,
 		MinWidth:  860,
 		MinHeight: 540,
-		Frameless: true, // ⬅️ ОСЬ ГОЛОВНА МАГІЯ
+		Frameless: true,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 30, G: 31, B: 34, A: 1},
 		OnStartup:        app.startup,
 		OnShutdown:       app.shutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: singleInstanceUniqueID,
+			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+				app.focusWindow()
+			},
+		},
 		Bind: []interface{}{
 			app,
 		},
 	})
 
 	if err != nil {
-		// Якщо крах стався на рівні самого ядра Wails
 		slog.Error("CRITICAL_WAILS_ERROR", slog.Any("error", err))
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }

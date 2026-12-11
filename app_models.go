@@ -21,42 +21,69 @@ type ProviderModels struct {
 
 // GetModelSelections reads local state only; opening settings never calls a provider.
 func (a *App) GetModelSelections() map[string]ProviderModels {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return map[string]ProviderModels{}
+	}
+	defer release()
+	return a.modelSelectionsWith(ctx)
+}
+
+func (a *App) modelSelectionsWith(ctx context.Context) map[string]ProviderModels {
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return map[string]ProviderModels{
+			"gemini": {a.configuredGeminiModelsWith(ctx), false},
+			"grok":   {a.configuredGrokModelsWith(ctx), false},
+			"groq":   {a.configuredGroqModelsWith(ctx), false},
+		}
+	}
 	return map[string]ProviderModels{
-		"gemini": {a.configuredGeminiModels(), a.cfg.GeminiAPIKey != ""},
-		"grok":   {a.configuredGrokModels(), a.cfg.GrokAPIKey != ""},
-		"groq":   {a.configuredGroqModels(), a.cfg.GroqAPIKey != ""},
+		"gemini": {a.configuredGeminiModelsWith(ctx), cfg.GeminiAPIKey != ""},
+		"grok":   {a.configuredGrokModelsWith(ctx), cfg.GrokAPIKey != ""},
+		"groq":   {a.configuredGroqModelsWith(ctx), cfg.GroqAPIKey != ""},
 	}
 }
 
 func (a *App) configuredGrokModels() []string {
+	return a.configuredGrokModelsWith(a.lifecycleContext())
+}
+
+func (a *App) configuredGrokModelsWith(ctx context.Context) []string {
 	if a.db != nil {
 		var selected []string
-		if raw := a.db.GetState(a.ctx, "selected_grok_models"); raw != "" && json.Unmarshal([]byte(raw), &selected) == nil && len(selected) > 0 {
+		if raw := a.db.GetState(ctx, "selected_grok_models"); raw != "" && json.Unmarshal([]byte(raw), &selected) == nil && len(selected) > 0 {
 			return selected
 		}
 	}
-	if a.cfg.GrokModel != "" {
-		return []string{a.cfg.GrokModel}
+	cfg := a.configSnapshot()
+	if cfg != nil && cfg.GrokModel != "" {
+		return []string{cfg.GrokModel}
 	}
 	return []string{"grok-3-mini"}
 }
 
 // Capture selections once, without mutating the shared AI client.
 func (a *App) modelContext(ctx context.Context) context.Context {
-	if a.cfg == nil {
+	if a.configSnapshot() == nil {
 		return ctx
 	}
-	return ai.WithGroqModelSelection(ai.WithModelSelection(ctx, a.configuredGeminiModels(), a.configuredGrokModels()), a.configuredGroqModels())
+	return ai.WithGroqModelSelection(ai.WithModelSelection(ctx, a.configuredGeminiModelsWith(ctx), a.configuredGrokModelsWith(ctx)), a.configuredGroqModelsWith(ctx))
 }
 
 func (a *App) SetProviderModels(provider string, names []string) error {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
 	if provider != "gemini" && provider != "grok" && provider != "groq" {
 		return fmt.Errorf("unknown AI provider")
 	}
 	if len(names) == 0 {
 		return fmt.Errorf("оберіть хоча б одну модель")
 	}
-	current := a.GetModelSelections()[provider].Current
+	current := a.modelSelectionsWith(ctx)[provider].Current
 	a.modelsMutex.RLock()
 	available := append([]string(nil), a.discoveredAIModels...)
 	if provider == "grok" {
@@ -89,7 +116,7 @@ func (a *App) SetProviderModels(provider string, names []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.db.SetState(a.ctx, "selected_"+provider+"_models", string(encoded)); err != nil {
+	if err := a.db.SetState(ctx, "selected_"+provider+"_models", string(encoded)); err != nil {
 		return err
 	}
 	a.modelsMutex.Lock()
@@ -99,33 +126,36 @@ func (a *App) SetProviderModels(provider string, names []string) error {
 }
 
 func (a *App) GetGrokModelCatalog() (AIModelCatalog, error) {
-	current := a.configuredGrokModels()
-	if a.cfg.GrokAPIKey == "" {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return AIModelCatalog{}, err
+	}
+	defer release()
+	current := a.configuredGrokModelsWith(ctx)
+	cfg := a.configSnapshot()
+	if cfg == nil || cfg.GrokAPIKey == "" {
 		return AIModelCatalog{Current: current}, fmt.Errorf("GROK_API_KEY не задано")
 	}
-	value, err, _ := a.modelsGroup.Do("grok_catalog", func() (interface{}, error) {
-		ctx := a.ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	apiKey := cfg.GrokAPIKey
+	resCh := a.modelsGroup.DoChan("grok_catalog", func() (interface{}, error) {
+		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		if err := ctx.Err(); err != nil {
+		if err := reqCtx.Err(); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.x.ai/v1/language-models", nil)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://api.x.ai/v1/language-models", nil)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+a.cfg.GrokAPIKey)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 		client := a.aiModelsHTTPClient
 		if client == nil {
 			client = &http.Client{Timeout: 15 * time.Second}
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if reqCtx.Err() != nil {
+				return nil, reqCtx.Err()
 			}
 			return nil, fmt.Errorf("не вдалося отримати каталог Grok")
 		}
@@ -157,7 +187,7 @@ func (a *App) GetGrokModelCatalog() (AIModelCatalog, error) {
 			return false
 		}
 		for _, model := range catalog.Models {
-			if err := ctx.Err(); err != nil {
+			if err := reqCtx.Err(); err != nil {
 				return nil, err
 			}
 			if !hasText(model.Input) || !hasText(model.Output) {
@@ -192,10 +222,15 @@ func (a *App) GetGrokModelCatalog() (AIModelCatalog, error) {
 		a.modelsMutex.Unlock()
 		return available, nil
 	})
-	if err != nil {
-		return AIModelCatalog{Current: current}, err
+	select {
+	case <-ctx.Done():
+		return AIModelCatalog{Current: current}, ctx.Err()
+	case res := <-resCh:
+		if res.Err != nil {
+			return AIModelCatalog{Current: current}, res.Err
+		}
+		return AIModelCatalog{Current: current, Available: res.Val.([]string)}, nil
 	}
-	return AIModelCatalog{Current: current, Available: value.([]string)}, nil
 }
 
 // Classify the provider response without returning or logging remote content:

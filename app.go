@@ -40,7 +40,16 @@ import (
 
 type App struct {
 	ctx                        context.Context
+	lifecycleMutex             sync.Mutex
+	lifecycleParent            context.Context
+	lifecycleCtx               context.Context
+	lifecycleCancel            context.CancelFunc
+	startupDone                chan struct{}
+	startupStarted             bool
+	startupClosed              bool
+	closing                    bool
 	cfg                        *config.Config
+	cfgMu                      sync.RWMutex
 	db                         *storage.DB
 	tmdbClient                 *tmdb.Client
 	aiClient                   *ai.Client
@@ -61,6 +70,7 @@ type App struct {
 	githubSyncMutex            sync.Mutex
 	isCloudSyncing             bool
 	cloudSyncMutex             sync.Mutex
+	cloudSyncRunner            func(context.Context, *config.Config, []storage.Movie) error
 	confirmMutex               sync.RWMutex
 	confirmCtx                 context.Context
 	confirmCancel              context.CancelFunc
@@ -93,10 +103,170 @@ var (
 
 func NewApp() *App {
 	return &App{
-		aiModelsHTTPClient: &http.Client{Timeout: 10 * time.Second},
+		aiModelsHTTPClient: &http.Client{Timeout: 15 * time.Second},
 		gitRunner:          runPagesGit,
 		eventEmitter:       wailsRuntime.EventsEmit,
 	}
+}
+
+func (a *App) prepareStartup() {
+	a.lifecycleMutex.Lock()
+	defer a.lifecycleMutex.Unlock()
+	if a.startupDone == nil {
+		a.startupDone = make(chan struct{})
+	}
+}
+
+func (a *App) closeStartupDoneLocked() {
+	if a.startupDone != nil && !a.startupClosed {
+		a.startupClosed = true
+		close(a.startupDone)
+	}
+}
+
+func (a *App) waitStartup() {
+	a.lifecycleMutex.Lock()
+	done := a.startupDone
+	a.lifecycleMutex.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (a *App) lifecycleContextLocked() context.Context {
+	parent := a.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	if a.lifecycleCtx == nil {
+		a.lifecycleCtx, a.lifecycleCancel = context.WithCancel(parent)
+		a.lifecycleParent = parent
+	}
+	return a.lifecycleCtx
+}
+
+func (a *App) operationContextLocked() (context.Context, context.CancelFunc) {
+	parent := a.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	lCtx := a.lifecycleContextLocked()
+	if a.lifecycleParent == parent {
+		return context.WithCancel(lCtx)
+	}
+	// Tests may replace a.ctx directly after initialization; honor both the
+	// replaced context and shutdown cancellation of a.lifecycleCtx.
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(lCtx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// lifecycleContext returns the app-wide cancellable lifecycle context (never nil).
+func (a *App) lifecycleContext() context.Context {
+	a.lifecycleMutex.Lock()
+	defer a.lifecycleMutex.Unlock()
+	return a.lifecycleContextLocked()
+}
+
+// wailsContext returns the raw Wails runtime context when available.
+func (a *App) wailsContext() context.Context {
+	a.lifecycleMutex.Lock()
+	defer a.lifecycleMutex.Unlock()
+	return a.ctx
+}
+
+// beginOperation waits for startup completion, rejects calls during shutdown,
+// tracks the call in a.wg, and returns a lifecycle-bound context with its cleanup func.
+func (a *App) beginOperation() (context.Context, func(), error) {
+	a.waitStartup()
+	a.lifecycleMutex.Lock()
+	if a.closing {
+		a.lifecycleMutex.Unlock()
+		return nil, nil, context.Canceled
+	}
+	ctx, cancel := a.operationContextLocked()
+	if err := ctx.Err(); err != nil {
+		a.lifecycleMutex.Unlock()
+		cancel()
+		return nil, nil, err
+	}
+	a.wg.Add(1)
+	a.lifecycleMutex.Unlock()
+	return ctx, func() {
+		cancel()
+		a.wg.Done()
+	}, nil
+}
+
+// beginLifecycleGoroutine registers an internal background goroutine on a.wg
+// using the app lifecycle context so it survives STOP but cancels on shutdown.
+func (a *App) beginLifecycleGoroutine() (context.Context, func(), error) {
+	a.lifecycleMutex.Lock()
+	if a.closing {
+		a.lifecycleMutex.Unlock()
+		return nil, nil, context.Canceled
+	}
+	ctx, cancel := a.operationContextLocked()
+	if err := ctx.Err(); err != nil {
+		a.lifecycleMutex.Unlock()
+		cancel()
+		return nil, nil, err
+	}
+	a.wg.Add(1)
+	a.lifecycleMutex.Unlock()
+	return ctx, func() {
+		cancel()
+		a.wg.Done()
+	}, nil
+}
+
+func (a *App) focusWindow() {
+	a.waitStartup()
+	a.lifecycleMutex.Lock()
+	if a.closing || a.ctx == nil {
+		a.lifecycleMutex.Unlock()
+		return
+	}
+	ctx := a.ctx
+	a.wg.Add(1)
+	a.lifecycleMutex.Unlock()
+	defer a.wg.Done()
+	wailsRuntime.WindowUnminimise(ctx)
+	wailsRuntime.WindowShow(ctx)
+}
+
+// configSnapshot returns a shallow struct copy with cloned mutable slice fields under cfgMu.
+func (a *App) configSnapshot() *config.Config {
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	if a.cfg == nil {
+		return nil
+	}
+	cp := *a.cfg
+	if a.cfg.MediaFolders != nil {
+		cp.MediaFolders = append([]string{}, a.cfg.MediaFolders...)
+	}
+	if a.cfg.MediaSources != nil {
+		cp.MediaSources = append([]string{}, a.cfg.MediaSources...)
+	}
+	if a.cfg.ExcludeFolders != nil {
+		cp.ExcludeFolders = append([]string{}, a.cfg.ExcludeFolders...)
+	}
+	if a.cfg.GeminiModels != nil {
+		cp.GeminiModels = append([]string{}, a.cfg.GeminiModels...)
+	}
+	return &cp
+}
+
+func (a *App) resolveMediaPath(filename string) string {
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return filename
+	}
+	return cfg.ResolveMediaPath(filename)
 }
 
 func (a *App) emitEvent(ctx context.Context, name string, data ...interface{}) {
@@ -108,55 +278,92 @@ func (a *App) emitEvent(ctx context.Context, name string, data ...interface{}) {
 }
 
 func (a *App) getDiskFiles(ctx context.Context) ([]string, map[string]scanner.FolderEvidence, []scanner.SourceResult, error) {
+	cfg := a.configSnapshot()
 	if a.diskFileScanner != nil {
 		paths, err := a.diskFileScanner(ctx)
 		var sources []scanner.SourceResult
-		for _, root := range a.cfg.ScanRoots() {
-			source := scanner.SourceResult{Root: root, State: scanner.SourceNotStarted}
-			switch {
-			case ctx.Err() != nil:
-				source.State = scanner.SourceCancelled
-			case err == nil:
-				source.State = scanner.SourceEmpty
-				for _, path := range paths {
-					if config.PathWithin(root, path) {
-						source.State = scanner.SourceNonempty
-						source.Files++
-						source.VideoCount++
+		if cfg != nil {
+			for _, root := range cfg.ScanRoots() {
+				source := scanner.SourceResult{Root: root, State: scanner.SourceNotStarted}
+				switch {
+				case ctx.Err() != nil:
+					source.State = scanner.SourceCancelled
+				case err == nil:
+					source.State = scanner.SourceEmpty
+					for _, path := range paths {
+						if config.PathWithin(root, path) {
+							source.State = scanner.SourceNonempty
+							source.Files++
+							source.VideoCount++
+						}
 					}
 				}
+				sources = append(sources, source)
 			}
-			sources = append(sources, source)
 		}
 		return paths, nil, sources, err
 	}
-	return scanner.NewScanner(a.cfg).GetDiskSnapshot(ctx)
+	return scanner.NewScanner(cfg).GetDiskSnapshot(ctx)
 }
 
 func (a *App) startup(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.lifecycleMutex.Lock()
+	if a.startupDone == nil {
+		a.startupDone = make(chan struct{})
+	}
+	if a.closing {
+		a.closeStartupDoneLocked()
+		a.lifecycleMutex.Unlock()
+		return
+	}
+	a.startupStarted = true
 	a.ctx = ctx
+	a.lifecycleParent = ctx
+	a.lifecycleCtx, a.lifecycleCancel = context.WithCancel(ctx)
+	lCtx := a.lifecycleCtx
+	a.wg.Add(1)
+	a.lifecycleMutex.Unlock()
+	defer func() {
+		a.lifecycleMutex.Lock()
+		a.closeStartupDoneLocked()
+		a.lifecycleMutex.Unlock()
+		a.wg.Done()
+	}()
+
 	slog.Info("app_started", slog.String("version", version.Current))
 
-	if _, err := os.Stat(a.cfg.DBPath); errors.Is(err, os.ErrNotExist) {
-		slog.Info("db_initializing", slog.String("path", a.cfg.DBPath))
+	cfg := a.configSnapshot()
+	if _, err := os.Stat(cfg.DBPath); errors.Is(err, os.ErrNotExist) {
+		slog.Info("db_initializing", slog.String("path", cfg.DBPath))
 	}
 	var err error
-	a.db, err = storage.New(a.cfg.DBPath)
+	a.db, err = storage.New(cfg.DBPath)
 	if err != nil {
-		slog.Error("db_critical_error", slog.String("path", a.cfg.DBPath), slog.Any("error", err))
+		slog.Error("db_critical_error", slog.String("path", cfg.DBPath), slog.Any("error", err))
+		utils.CloseLogger()
 		os.Exit(1)
 	}
-	// 🔴 ХІРУРГІЧНЕ ВТРУЧАННЯ: Перевіряємо та логуємо помилку ініціалізації
-	if err := a.db.InitSchema(ctx); err != nil {
-		slog.Error("db_schema_init_error", slog.String("path", a.cfg.DBPath), slog.Any("error", err))
+	if err := a.db.InitSchema(lCtx); err != nil {
+		if lCtx.Err() != nil {
+			return
+		}
+		slog.Error("db_schema_init_error", slog.String("path", cfg.DBPath), slog.Any("error", err))
+		utils.CloseLogger()
 		os.Exit(1)
 	}
-	a.restoreMediaFolder(ctx)
+	a.restoreMediaFolder(lCtx)
 	a.restoreExcludedFolders()
 	a.restoreScanFolders()
-	a.tmdbClient = tmdb.NewClient(a.cfg)
-	a.aiClient = ai.NewClient(a.cfg)
-	if err := a.auditDuplicateMovieIdentities(ctx); err != nil {
+	cfg = a.configSnapshot()
+	a.tmdbClient = tmdb.NewClient(cfg)
+	a.aiClient = ai.NewClient(cfg)
+	if lCtx.Err() != nil {
+		return
+	}
+	if err := a.auditDuplicateMovieIdentities(lCtx); err != nil && lCtx.Err() == nil {
 		slog.Warn("duplicate_identity_audit_failed", slog.Any("error", err))
 	}
 }
@@ -167,13 +374,30 @@ func (a *App) restoreMediaFolder(ctx context.Context) {
 		return
 	}
 	if info, err := os.Stat(selected); err == nil && info.IsDir() {
-		a.cfg.MediaFolderPath = selected
+		a.scanMutex.Lock()
+		a.cfgMu.Lock()
+		if a.cfg != nil {
+			a.cfg.MediaFolderPath = selected
+		}
+		a.cfgMu.Unlock()
+		a.scanMutex.Unlock()
 	} else {
 		slog.Warn("saved_media_folder_unavailable", slog.String("path", selected), slog.Any("error", err))
 	}
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.lifecycleMutex.Lock()
+	a.closing = true
+	lifecycleCancel := a.lifecycleCancel
+	if !a.startupStarted {
+		a.closeStartupDoneLocked()
+	}
+	a.lifecycleMutex.Unlock()
+	if lifecycleCancel != nil {
+		lifecycleCancel()
+	}
+
 	a.confirmMutex.Lock()
 	a.confirmClosing = true
 	if a.confirmCancel != nil {
@@ -196,8 +420,11 @@ func (a *App) shutdown(ctx context.Context) {
 	a.scanMutex.Lock()
 	a.scanClosing = true
 	a.scanMutex.Unlock()
-	a.cancelScan() // спочатку сигналізуємо зупинку всім горутинам
-	a.wg.Wait()    // потім чекаємо graceful завершення
+	a.cancelScan() // Cancel active scan operations before waiting.
+	a.wg.Wait()    // Wait for graceful completion of all registered operations.
+	if a.aiModelsHTTPClient != nil {
+		a.aiModelsHTTPClient.CloseIdleConnections()
+	}
 	if a.tmdbClient != nil {
 		a.tmdbClient.Close()
 	}
@@ -207,7 +434,8 @@ func (a *App) shutdown(ctx context.Context) {
 }
 
 func (a *App) logFront(msg string) {
-	if a.ctx == nil {
+	ctx := a.wailsContext()
+	if ctx == nil {
 		slog.Debug("log_front_fallback")
 		return
 	}
@@ -218,7 +446,7 @@ func (a *App) logFront(msg string) {
 				slog.Debug("log_front_fallback")
 			}
 		}()
-		a.emitEvent(a.ctx, "log-message", msg)
+		a.emitEvent(ctx, "log-message", msg)
 	}()
 }
 
@@ -237,35 +465,47 @@ func (a *App) cancelScan() bool {
 // ── Публічні методи інтерфейсу ──────────────────────────────────────────────
 
 func (a *App) GetMovies() ([]storage.Movie, error) {
-	movies, err := a.db.GetAllMovies(a.ctx)
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if a.db == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	movies, err := a.db.GetAllMovies(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if movies == nil {
 		return []storage.Movie{}, nil
 	}
-	a.scanMutex.Lock()
-	defer a.scanMutex.Unlock()
+	cfg := a.configSnapshot()
 	for i := range movies {
-		if err := a.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		movies[i].FileLabel = utils.DisplayFileLabel(movies[i].Filename)
-		if a.cfg != nil {
-			movies[i].FilePath = a.cfg.ResolveMediaPath(movies[i].Filename)
+		if cfg != nil {
+			movies[i].FilePath = cfg.ResolveMediaPath(movies[i].Filename)
 		}
 	}
 	return movies, nil
 }
 
 func (a *App) GetStats() map[string]interface{} {
-	total, unrec, suspicious, err := a.db.GetStatsCounts(a.ctx)
+	ctx, release, err := a.beginOperation()
+	if err != nil || a.db == nil {
+		return map[string]interface{}{"total": 0, "unrec": 0, "last": "Помилка"}
+	}
+	defer release()
+	total, unrec, suspicious, err := a.db.GetStatsCounts(ctx)
 	if err != nil {
 		return map[string]interface{}{"total": 0, "unrec": 0, "last": "Помилка"}
 	}
 
 	lastScan := "Ніколи"
-	if val := a.db.GetState(a.ctx, "last_scan_at"); val != "" {
+	if val := a.db.GetState(ctx, "last_scan_at"); val != "" {
 		lastScan = val
 	}
 	return map[string]interface{}{
@@ -281,12 +521,21 @@ func (a *App) GetAppVersion() string {
 }
 
 func (a *App) DeleteMovie(filename string) error {
-	m, err := a.db.DeleteMovieWithPoster(a.ctx, a.cfg, filename)
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if a.db == nil {
+		return fmt.Errorf("database unavailable")
+	}
+	cfg := a.configSnapshot()
+	m, err := a.db.DeleteMovieWithPoster(ctx, cfg, filename)
 	if err != nil {
 		a.logFront(fmt.Sprintf("❌ Помилка видалення %s: %v", filename, err))
 		return err
 	}
-	logger := utils.LoggerWithTrace(utils.EnsureTrace(a.ctx))
+	logger := utils.LoggerWithTrace(utils.EnsureTrace(ctx))
 	oldID := 0
 	if m != nil {
 		oldID = m.TmdbID
@@ -298,8 +547,13 @@ func (a *App) DeleteMovie(filename string) error {
 }
 
 func (a *App) OpenURL(raw string) {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return
+	}
+	defer release()
 	if validTMDBOpenURL(raw) {
-		wailsRuntime.BrowserOpenURL(a.ctx, raw)
+		wailsRuntime.BrowserOpenURL(ctx, raw)
 	}
 }
 
@@ -321,14 +575,28 @@ func validTMDBOpenURL(raw string) bool {
 }
 
 func (a *App) OpenLogs() {
-	path := config.LogsDir(a.cfg.BaseDir)
+	_, release, err := a.beginOperation()
+	if err != nil {
+		return
+	}
+	defer release()
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return
+	}
+	path := config.LogsDir(cfg.BaseDir)
 	if err := os.MkdirAll(path, 0755); err != nil {
 		slog.Warn("logs_dir_create_failed", slog.Any("error", err))
 	}
 	a.openInExplorer(path)
 }
 func (a *App) SelectMediaFolder() (string, error) {
-	path, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	path, err := wailsRuntime.OpenDirectoryDialog(ctx, wailsRuntime.OpenDialogOptions{
 		Title: "Виберіть папку з медіафайлами",
 	})
 	if err != nil {
@@ -337,10 +605,19 @@ func (a *App) SelectMediaFolder() (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	return a.setMediaFolder(path)
+	return a.setMediaFolderWithContext(ctx, path)
 }
 
 func (a *App) setMediaFolder(path string) (string, error) {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return a.setMediaFolderWithContext(ctx, path)
+}
+
+func (a *App) setMediaFolderWithContext(ctx context.Context, path string) (string, error) {
 	a.scanMutex.Lock()
 	defer a.scanMutex.Unlock()
 	if a.isScanning {
@@ -354,18 +631,23 @@ func (a *App) setMediaFolder(path string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("selected media path is not a directory")
 	}
-	if err := a.db.SetState(a.ctx, "media_folder_path", path); err != nil {
+	if err := a.db.SetState(ctx, "media_folder_path", path); err != nil {
 		return "", fmt.Errorf("save selected media folder: %w", err)
 	}
-	state, err := json.Marshal(savedScanFolders{Root: path, Folders: []string{path}, Sources: a.cfg.MediaSources})
+	a.cfgMu.RLock()
+	sources := append([]string(nil), a.cfg.MediaSources...)
+	a.cfgMu.RUnlock()
+	state, err := json.Marshal(savedScanFolders{Root: path, Folders: []string{path}, Sources: sources})
 	if err != nil {
 		return "", err
 	}
-	if err := a.db.SetState(a.ctx, "scan_folders", string(state)); err != nil {
+	if err := a.db.SetState(ctx, "scan_folders", string(state)); err != nil {
 		return "", err
 	}
+	a.cfgMu.Lock()
 	a.cfg.MediaFolderPath = path
 	a.cfg.MediaFolders = []string{path}
+	a.cfgMu.Unlock()
 	if a.tmdbClient != nil {
 		a.tmdbClient.SetMediaRoot(path)
 	}
@@ -377,49 +659,86 @@ func (a *App) OpenSheet() {
 }
 
 func (a *App) OpenGoogleSheet() {
-	if a.cfg.GoogleSheetURL == "" {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return
+	}
+	defer release()
+	cfg := a.configSnapshot()
+	if cfg == nil || cfg.GoogleSheetURL == "" {
 		a.logFront("❌ URL таблиці не вказано у конфігурації")
 		return
 	}
 	a.logFront("🌐 Відкриваю Google Таблицю...")
-	wailsRuntime.BrowserOpenURL(a.ctx, a.cfg.GoogleSheetURL)
+	wailsRuntime.BrowserOpenURL(ctx, cfg.GoogleSheetURL)
 }
 
 func (a *App) OpenGitHubRepo() {
-	if a.cfg.GithubURL == "" {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return
+	}
+	defer release()
+	cfg := a.configSnapshot()
+	if cfg == nil || cfg.GithubURL == "" {
 		a.logFront("❌ URL репозиторію не вказано у конфігурації")
 		return
 	}
 	a.logFront("🌐 Відкриваю GitHub Repository...")
-	wailsRuntime.BrowserOpenURL(a.ctx, a.cfg.GithubURL)
+	wailsRuntime.BrowserOpenURL(ctx, cfg.GithubURL)
 }
 
 func (a *App) OpenGitHubPage() {
-	if a.cfg.GithubPageURL == "" {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return
+	}
+	defer release()
+	cfg := a.configSnapshot()
+	if cfg == nil || cfg.GithubPageURL == "" {
 		a.logFront("❌ URL сторінки проєкту не вказано у конфігурації")
 		return
 	}
 	a.logFront("🌐 Відкриваю GitHub Pages...")
-	wailsRuntime.BrowserOpenURL(a.ctx, a.cfg.GithubPageURL)
+	wailsRuntime.BrowserOpenURL(ctx, cfg.GithubPageURL)
 }
 
 func (a *App) OpenShowcase() {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return
+	}
+	defer release()
+	if a.db == nil {
+		a.logFront("❌ База даних недоступна")
+		return
+	}
 	a.logFront("🎬 Підготовка вітрини...")
-	movies, err := a.db.GetAllMovies(a.ctx)
+	movies, err := a.db.GetAllMovies(ctx)
 	if err != nil {
 		slog.Warn("get_movies_for_showcase_failed", slog.Any("error", err))
 		a.logFront("❌ Помилка читання БД: " + err.Error())
 		return
 	}
-	if err := web.Generate(a.cfg, movies, false); err != nil {
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return
+	}
+	if err := web.Generate(cfg, movies, false); err != nil {
 		a.logFront(fmt.Sprintf("❌ Помилка генерації вітрини: %v", err))
 		return
 	}
-	a.openInExplorer(a.cfg.HTMLPath)
+	a.openInExplorer(cfg.HTMLPath)
 	a.logFront("✅ Вітрину відкрито!")
 }
 
 func (a *App) SyncToCloud() {
+	opCtx, release, err := a.beginOperation()
+	if err != nil {
+		return
+	}
+	defer release()
+
 	a.cloudSyncMutex.Lock()
 	if a.isCloudSyncing {
 		a.cloudSyncMutex.Unlock()
@@ -435,8 +754,15 @@ func (a *App) SyncToCloud() {
 		a.cloudSyncMutex.Unlock()
 	}()
 
+	ctx, cancel := context.WithTimeout(opCtx, 2*time.Minute)
+	defer cancel()
+
+	if a.db == nil {
+		a.logFront("❌ База даних недоступна")
+		return
+	}
 	a.logFront("🚀 Підготовка до синхронізації...")
-	movies, err := a.db.GetAllMovies(a.ctx)
+	movies, err := a.db.GetAllMovies(ctx)
 	if err != nil {
 		a.logFront("❌ Помилка читання БД: " + err.Error())
 		return
@@ -445,13 +771,26 @@ func (a *App) SyncToCloud() {
 		a.logFront("⚠️ База порожня, нічого відправляти.")
 		return
 	}
-	sheetsClient, err := sheets.NewClient(a.ctx, a.cfg)
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return
+	}
+	if a.cloudSyncRunner != nil {
+		a.logFront(fmt.Sprintf("📦 Відправка %d записів...", len(movies)))
+		if err = a.cloudSyncRunner(ctx, cfg, movies); err != nil {
+			a.logFront("❌ Збій синхронізації: " + err.Error())
+		} else {
+			a.logFront("✅ Хмарна таблиця оновлена!")
+		}
+		return
+	}
+	sheetsClient, err := sheets.NewClient(ctx, cfg)
 	if err != nil {
 		a.logFront("❌ Помилка підключення до Google Sheets: " + err.Error())
 		return
 	}
 	a.logFront(fmt.Sprintf("📦 Відправка %d записів...", len(movies)))
-	if err = sheetsClient.SyncMovies(a.ctx, movies); err != nil {
+	if err = sheetsClient.SyncMovies(ctx, movies); err != nil {
 		a.logFront("❌ Збій синхронізації: " + err.Error())
 	} else {
 		a.logFront("✅ Хмарна таблиця оновлена!")
@@ -459,6 +798,7 @@ func (a *App) SyncToCloud() {
 }
 
 func (a *App) SyncToGitHub() {
+	a.waitStartup()
 	a.githubSyncMutex.Lock()
 	if a.githubSyncClosing {
 		a.githubSyncMutex.Unlock()
@@ -469,9 +809,27 @@ func (a *App) SyncToGitHub() {
 		a.logFront("⚠️ Синхронізація GitHub вже йде. Ігнорую повторний виклик.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
-	a.githubSyncCancel = cancel
+	a.lifecycleMutex.Lock()
+	if a.closing {
+		a.lifecycleMutex.Unlock()
+		a.githubSyncMutex.Unlock()
+		return
+	}
+	opCtx, opCancel := a.operationContextLocked()
+	if opCtx.Err() != nil {
+		a.lifecycleMutex.Unlock()
+		a.githubSyncMutex.Unlock()
+		opCancel()
+		return
+	}
 	a.wg.Add(1)
+	a.lifecycleMutex.Unlock()
+	ctx, timeoutCancel := context.WithTimeout(opCtx, 5*time.Minute)
+	cancel := func() {
+		timeoutCancel()
+		opCancel()
+	}
+	a.githubSyncCancel = cancel
 	a.githubSyncMutex.Unlock()
 	go func() {
 		defer a.wg.Done()
@@ -483,13 +841,13 @@ func (a *App) SyncToGitHub() {
 		}()
 
 		emitFinished := func(success bool, msg string) {
-			a.emitEvent(a.ctx, "github-sync-finished", map[string]interface{}{
+			a.emitEvent(a.wailsContext(), "github-sync-finished", map[string]interface{}{
 				"success": success,
 				"message": msg,
 			})
 		}
 
-		a.emitEvent(a.ctx, "github-sync-started")
+		a.emitEvent(a.wailsContext(), "github-sync-started")
 		a.logFront("📱 Підготовка мобільної вітрини для GitHub Pages...")
 		success, msg := a.syncToGitHub(ctx)
 		emitFinished(success, msg)
@@ -497,10 +855,15 @@ func (a *App) SyncToGitHub() {
 }
 
 // GetAIModels is the exported Wails method (no context param).
-// It delegates to fetchAIModels using the app context and ensures
+// It delegates to fetchAIModels using the lifecycle context and ensures
 // any error is recorded in the logs for observability.
 func (a *App) GetAIModels() ([]string, error) {
-	names, err := a.fetchAIModels(a.ctx)
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	names, err := a.fetchAIModels(utils.WithOperation(ctx, "gemini_model_catalog"))
 	if err != nil {
 		slog.Error("get_ai_models_error", slog.Any("error", err))
 	}
@@ -510,28 +873,44 @@ func (a *App) GetAIModels() ([]string, error) {
 // GetAIModelCatalog refreshes Gemini's model list and returns configured models
 // separately from every compatible model reported by the API.
 func (a *App) GetAIModelCatalog() (AIModelCatalog, error) {
-	current := a.configuredGeminiModels()
-	if a.cfg.GeminiAPIKey == "" {
+	ctx, release, err := a.beginOperation()
+	if err != nil {
+		return AIModelCatalog{}, err
+	}
+	defer release()
+	return a.getAIModelCatalog(utils.WithOperation(ctx, "gemini_model_catalog"))
+}
+
+func (a *App) getAIModelCatalog(ctx context.Context) (AIModelCatalog, error) {
+	if ctx == nil {
+		ctx = a.lifecycleContext()
+	}
+	current := a.configuredGeminiModelsWith(ctx)
+	cfg := a.configSnapshot()
+	if cfg == nil || cfg.GeminiAPIKey == "" {
 		return AIModelCatalog{Current: current}, fmt.Errorf("GEMINI_API_KEY not configured")
 	}
-	value, err, _ := a.modelsGroup.Do("gemini_catalog", func() (interface{}, error) {
-		ctx := a.ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		ctx, cancel := context.WithTimeout(utils.WithOperation(ctx, "gemini_model_catalog"), 15*time.Second)
+	if err := ctx.Err(); err != nil {
+		return AIModelCatalog{Current: current}, err
+	}
+	apiKey := cfg.GeminiAPIKey
+	resCh := a.modelsGroup.DoChan("gemini_catalog", func() (interface{}, error) {
+		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		client := a.aiModelsHTTPClient
 		if client == nil {
 			client = &http.Client{Timeout: 15 * time.Second}
 		}
-		genClient, err := genai.NewClient(ctx, &genai.ClientConfig{APIKey: a.cfg.GeminiAPIKey, Backend: genai.BackendGeminiAPI, HTTPClient: utils.ObserveHTTP(client, "gemini", "model_catalog")})
+		genClient, err := genai.NewClient(reqCtx, &genai.ClientConfig{APIKey: apiKey, Backend: genai.BackendGeminiAPI, HTTPClient: utils.ObserveHTTP(client, "gemini", "model_catalog")})
 		if err != nil {
+			if reqCtx.Err() != nil {
+				return nil, reqCtx.Err()
+			}
 			return nil, fmt.Errorf("Gemini catalog initialization failed")
 		}
 		available := []string{}
-		for model, listErr := range genClient.Models.All(ctx) {
-			if err := ctx.Err(); err != nil {
+		for model, listErr := range genClient.Models.All(reqCtx) {
+			if err := reqCtx.Err(); err != nil {
 				return nil, err
 			}
 			if listErr != nil {
@@ -551,10 +930,15 @@ func (a *App) GetAIModelCatalog() (AIModelCatalog, error) {
 		}
 		return available, nil
 	})
-	if err != nil {
-		return AIModelCatalog{Current: current}, err
+	select {
+	case <-ctx.Done():
+		return AIModelCatalog{Current: current}, ctx.Err()
+	case res := <-resCh:
+		if res.Err != nil {
+			return AIModelCatalog{Current: current}, res.Err
+		}
+		return AIModelCatalog{Current: current, Available: res.Val.([]string)}, nil
 	}
-	return AIModelCatalog{Current: current, Available: value.([]string)}, nil
 }
 
 func (a *App) SetAIModels(names []string) error {
@@ -562,27 +946,42 @@ func (a *App) SetAIModels(names []string) error {
 }
 
 func (a *App) configuredGeminiModels() []string {
+	return a.configuredGeminiModelsWith(a.lifecycleContext())
+}
+
+func (a *App) configuredGeminiModelsWith(ctx context.Context) []string {
 	if a.db != nil {
 		var selected []string
-		if raw := a.db.GetState(a.ctx, "selected_gemini_models"); raw != "" && json.Unmarshal([]byte(raw), &selected) == nil && len(selected) > 0 {
+		if raw := a.db.GetState(ctx, "selected_gemini_models"); raw != "" && json.Unmarshal([]byte(raw), &selected) == nil && len(selected) > 0 {
 			return selected
 		}
 	}
-	return append([]string(nil), a.cfg.GeminiModels...)
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return nil
+	}
+	return append([]string(nil), cfg.GeminiModels...)
 }
 
 // fetchAIModels is the internal implementation that accepts a context.
 // Discovery shares the same singleflight request as the settings catalog.
 func (a *App) fetchAIModels(ctx context.Context) ([]string, error) {
-	if ctx != nil && ctx.Err() != nil {
+	if ctx == nil {
+		ctx = a.lifecycleContext()
+	}
+	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if a.cfg.GeminiAPIKey == "" {
-		if a.cfg.GroqAPIKey != "" {
-			return a.configuredGroqModels(), nil
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return nil, fmt.Errorf("no AI API key configured")
+	}
+	if cfg.GeminiAPIKey == "" {
+		if cfg.GroqAPIKey != "" {
+			return a.configuredGroqModelsWith(ctx), nil
 		}
-		if a.cfg.GrokAPIKey != "" {
-			return a.configuredGrokModels(), nil
+		if cfg.GrokAPIKey != "" {
+			return a.configuredGrokModelsWith(ctx), nil
 		}
 		return nil, fmt.Errorf("no AI API key configured")
 	}
@@ -592,10 +991,10 @@ func (a *App) fetchAIModels(ctx context.Context) ([]string, error) {
 	if len(cached) > 0 {
 		return cached, nil
 	}
-	catalog, err := a.GetAIModelCatalog()
-	configured := a.configuredGeminiModels()
+	catalog, err := a.getAIModelCatalog(ctx)
+	configured := a.configuredGeminiModelsWith(ctx)
 	if err != nil {
-		if ctx != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		fallback := []string{}
@@ -740,20 +1139,20 @@ func (a *App) RunScan() {
 			)
 		}()
 
-		a.emitEvent(a.ctx, "scan-started")
+		a.emitEvent(a.wailsContext(), "scan-started")
 
-		// 🟢 ДОДАНО: Асинхронно прогріваємо кеш моделей, щоб aiClient отримав актуальний список.
-		// Tracked у a.wg щоб shutdown не прийшов раніше завершення горутини.
-		a.wg.Add(1)
-		go func() {
-			defer a.wg.Done()
-			// a.ctx (не scanCtx): warmup кешує моделі для всього lifecycle додатку.
-			// scanCtx скасовується при завершенні/зупинці скана і передчасно вбиває HTTP-запит.
-			warmupCtx := utils.WithOperation(a.ctx, "gemini_model_warmup")
-			if _, err := a.fetchAIModels(warmupCtx); err != nil {
-				utils.LoggerWithTrace(warmupCtx).Debug("ai_models_warmup_failed", slog.Any("error", err))
-			}
-		}()
+		// Asynchronously refresh discoveredAIModels/aiModelsCache and call
+		// RefreshModelAvailability on a.aiClient. Tracked in a.wg on lifecycleCtx
+		// so STOP does not abort it while shutdown cancels it immediately.
+		if warmupCtx, releaseWarmup, err := a.beginLifecycleGoroutine(); err == nil {
+			go func() {
+				defer releaseWarmup()
+				warmupCtx = utils.WithOperation(warmupCtx, "gemini_model_warmup")
+				if _, err := a.fetchAIModels(warmupCtx); err != nil {
+					utils.LoggerWithTrace(warmupCtx).Debug("ai_models_warmup_failed", slog.Any("error", err))
+				}
+			}()
+		}
 
 		// Reset Gemini quota lock so recovered quotas are retried in this session.
 		// Legacy client snapshots remain available to internal callers. The
@@ -907,7 +1306,7 @@ func (a *App) backfillCatalogRatings(ctx context.Context, movies []storage.Movie
 
 func (a *App) cleanOrphanPostersAfterSuccess(ctx context.Context) string {
 	utils.LoggerWithTrace(ctx).Info("poster_cleanup_started")
-	checked, deleted, err := a.db.CleanOrphanPosters(ctx, a.cfg)
+	checked, deleted, err := a.db.CleanOrphanPosters(ctx, a.configSnapshot())
 	if err != nil {
 		utils.LoggerWithTrace(ctx).Warn("poster_cleanup_failed", slog.Any("error", err))
 		return "failed"
@@ -957,8 +1356,13 @@ func (a *App) SearchTMDBCandidates(request CandidateSearchRequest) ([]tmdb.TMDBC
 }
 
 func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result CandidateSearchResult, resultErr error) {
-	ctx := utils.WithOperation(a.ctx, "candidate_search", "file_key", utils.FileKey(request.Filename))
 	result = CandidateSearchResult{Candidates: make([]tmdb.TMDBCandidate, 0, 5)}
+	opCtx, release, err := a.beginOperation()
+	if err != nil {
+		return result, err
+	}
+	defer release()
+	ctx := utils.WithOperation(opCtx, "candidate_search", "file_key", utils.FileKey(request.Filename))
 	logger := utils.LoggerWithTrace(ctx)
 	manual := &tmdb.ManualSearch{}
 	reason := ""
@@ -987,10 +1391,7 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result Candida
 		reason = "invalid_media_type"
 		return result, fmt.Errorf("invalid media_type")
 	}
-	path := request.Filename
-	if a.cfg != nil {
-		path = a.cfg.ResolveMediaPath(path)
-	}
+	path := a.resolveMediaPath(request.Filename)
 	parsed := tmdb.ParseFilename(path)
 	current, hint, err := a.db.GetMovieAndReviewCandidate(ctx, request.Filename)
 	if err != nil {
@@ -1267,16 +1668,29 @@ func candidateSearchYear(parsedYear int, current *storage.Movie) int {
 }
 
 func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr error) {
+	a.waitStartup()
 	a.confirmMutex.Lock()
-	if a.confirmClosing || a.ctx == nil {
+	if a.confirmClosing {
+		a.confirmMutex.Unlock()
+		return context.Canceled
+	}
+	a.lifecycleMutex.Lock()
+	if a.closing {
+		a.lifecycleMutex.Unlock()
 		a.confirmMutex.Unlock()
 		return context.Canceled
 	}
 	if a.confirmCtx == nil {
-		a.confirmCtx, a.confirmCancel = context.WithCancel(a.ctx)
+		a.confirmCtx, a.confirmCancel = a.operationContextLocked()
 	}
 	ctx := a.confirmCtx
+	if ctx.Err() != nil {
+		a.lifecycleMutex.Unlock()
+		a.confirmMutex.Unlock()
+		return ctx.Err()
+	}
 	a.wg.Add(1)
+	a.lifecycleMutex.Unlock()
 	a.confirmMutex.Unlock()
 	var complete func()
 	defer func() {
@@ -1345,7 +1759,7 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr e
 				if posterErr != nil {
 					utils.LoggerWithTrace(backgroundCtx).Warn("candidate_poster_failed", slog.String("file", filename), slog.Any("error", posterErr))
 				} else {
-					_, err := a.db.PublishCandidatePoster(backgroundCtx, a.cfg, confirmation, staged)
+					_, err := a.db.PublishCandidatePoster(backgroundCtx, a.configSnapshot(), confirmation, staged)
 					_ = os.Remove(staged)
 					if err != nil {
 						utils.LoggerWithTrace(backgroundCtx).Warn("candidate_poster_save_failed", slog.String("file", filename), slog.Any("error", err))
@@ -1365,7 +1779,7 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr e
 				}
 			}
 			if backgroundCtx.Err() == nil && a.db.CandidateConfirmationCurrent(confirmation) {
-				a.emitEvent(a.ctx, "movie-updated", map[string]any{"filename": filename, "tmdb_id": expectedID})
+				a.emitEvent(a.wailsContext(), "movie-updated", map[string]any{"filename": filename, "tmdb_id": expectedID})
 			}
 			utils.LoggerWithTrace(backgroundCtx).Info("candidate_background_completed", slog.String("file", filename), slog.Int("tmdb_id", expectedID), slog.Duration("duration", time.Since(translationStartedAt)))
 		}
@@ -1376,7 +1790,12 @@ func (a *App) ConfirmTMDBCandidate(request CandidateConfirmRequest) (resultErr e
 }
 
 func (a *App) GetTMDBCandidateDetails(request CandidateConfirmRequest) (*tmdb.CandidateDetails, error) {
-	ctx := a.modelContext(utils.WithOperation(a.ctx, "candidate_preview", "file_key", utils.FileKey(request.Filename)))
+	opCtx, release, err := a.beginOperation()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	ctx := a.modelContext(utils.WithOperation(opCtx, "candidate_preview", "file_key", utils.FileKey(request.Filename)))
 	mediaType := tmdb.MediaType(strings.ToLower(strings.TrimSpace(request.MediaType)))
 	if request.TMDBID <= 0 || (mediaType != tmdb.MediaTypeMovie && mediaType != tmdb.MediaTypeTV) {
 		return nil, fmt.Errorf("valid tmdb_id and media_type required")
@@ -1389,8 +1808,8 @@ func (a *App) GetTMDBCandidateDetails(request CandidateConfirmRequest) (*tmdb.Ca
 	return details, nil
 }
 
-// FixSelected — виправлення вибраних записів.
-// hint може бути: TMDB URL/ID, назва фільму, рік, або порожнє (→ Gemini)
+// FixSelected fixes the selected catalog entries.
+// hint may be a TMDB URL/ID, movie title, year, or empty (falls back to AI).
 func (a *App) FixSelected(selected []FixRequest) {
 	ctx, end := a.beginScanOperation("fix_selected")
 	if end == nil {
@@ -1399,7 +1818,7 @@ func (a *App) FixSelected(selected []FixRequest) {
 	}
 	defer end()
 
-	a.emitEvent(a.ctx, "scan-started")
+	a.emitEvent(a.wailsContext(), "scan-started")
 	if a.tmdbClient != nil {
 		a.tmdbClient.ResetRequestMetrics()
 	}
@@ -1420,7 +1839,7 @@ func (a *App) FixSelected(selected []FixRequest) {
 		if fixRequestUsesDirectPath(s, existing) {
 			withHint = append(withHint, s)
 		} else {
-			geminiQueue = append(geminiQueue, a.cfg.ResolveMediaPath(s.Filename))
+			geminiQueue = append(geminiQueue, a.resolveMediaPath(s.Filename))
 		}
 	}
 
@@ -1508,9 +1927,14 @@ func fixSelectedCompletion(ctx context.Context, succeeded, failed int) (string, 
 	return fmt.Sprintf("Успішно виправлено: %d; не виправлено: %d", succeeded, failed), true
 }
 
-// UpdateMovie — Wails API: оновлення одного запису за hint від користувача.
+// UpdateMovie updates a single catalog entry using the user-provided hint.
 func (a *App) UpdateMovie(filename, hint string) error {
-	ctx := withCatalogLocalization(a.modelContext(utils.WithOperation(a.ctx, "manual_update")))
+	opCtx, release, err := a.beginOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx := withCatalogLocalization(a.modelContext(utils.WithOperation(opCtx, "manual_update")))
 	if err := a.updateMovie(ctx, filename, hint); err != nil {
 		return err
 	}
@@ -1634,10 +2058,7 @@ func (a *App) updateMovieHint(ctx context.Context, filename, hint, requestedMedi
 
 	// Text hints require an exact TMDB lookup without AI.
 	if hint != "" {
-		path := filename
-		if a.cfg != nil {
-			path = a.cfg.ResolveMediaPath(filename)
-		}
+		path := a.resolveMediaPath(filename)
 		origParsed := tmdb.ParseFilename(path)
 		searchTitle := hint
 		searchYear := origParsed.Year
@@ -1695,7 +2116,11 @@ func sameMovieIdentity(existing *storage.Movie, replacement storage.Movie) bool 
 
 // getFileIdentifier повертає відносний шлях до файлу (захищає від колізій імен файлів)
 func (a *App) getFileIdentifier(p string) string {
-	return a.cfg.MediaIdentifier(p)
+	cfg := a.configSnapshot()
+	if cfg == nil {
+		return p
+	}
+	return cfg.MediaIdentifier(p)
 }
 
 // filterUnprocessed повертає файли яких немає в БД або які нерозпізнані
@@ -1800,7 +2225,7 @@ func extractIMDBID(hint string) string {
 }
 
 func (a *App) emitProgress(current, total int, filename string) {
-	a.emitEvent(a.ctx, "scan-progress", map[string]interface{}{
+	a.emitEvent(a.wailsContext(), "scan-progress", map[string]interface{}{
 		"current": current, "total": total, "filename": filename,
 	})
 }
@@ -1816,21 +2241,27 @@ func (f scanFinalization) failed() bool {
 }
 
 func (a *App) finalizeScan(msg string, success bool) scanFinalization {
-	return a.finalizeScanWithStateContext(a.ctx, msg, success)
+	return a.finalizeScanWithStateContext(a.lifecycleContext(), msg, success)
 }
 
 func (a *App) finalizeScanWithStateContext(stateCtx context.Context, msg string, success bool) scanFinalization {
+	lifecycleCtx := a.lifecycleContext()
+	if stateCtx == nil {
+		stateCtx = lifecycleCtx
+	}
 	finalization := scanFinalization{CatalogRead: "success", Showcase: "success", LastScanAt: "not_attempted"}
-	movies, err := a.db.GetAllMovies(a.ctx)
+	movies, err := a.db.GetAllMovies(lifecycleCtx)
 	if err != nil {
 		finalization.CatalogRead = "failed"
 		slog.Warn("finalize_scan_get_movies_failed", slog.Any("error", err))
 		finalization.Showcase = "not_attempted"
-	} else if err := web.Generate(a.cfg, movies, false); err != nil {
+	} else if cfg := a.configSnapshot(); cfg == nil {
+		finalization.Showcase = "failed"
+	} else if err := web.Generate(cfg, movies, false); err != nil {
 		finalization.Showcase = "failed"
 		slog.Error("web_generate_failed", slog.Any("error", err))
 	}
-	// Записуємо час ТІЛЬКИ при успішному завершенні
+	// Persist last_scan_at only on successful completion with an active state context.
 	if success && !finalization.failed() {
 		err := a.db.SetState(stateCtx, "last_scan_at", time.Now().Format("2006-01-02 15:04"))
 		switch {
@@ -1841,16 +2272,17 @@ func (a *App) finalizeScanWithStateContext(stateCtx context.Context, msg string,
 			success, msg = false, "Сканування перервано користувачем"
 		default:
 			finalization.LastScanAt = "failed"
-			utils.LoggerWithTrace(a.ctx).Warn("set_last_scan_at_failed", slog.Any("error", err))
+			utils.LoggerWithTrace(lifecycleCtx).Warn("set_last_scan_at_failed", slog.Any("error", err))
 		}
 	}
+	eventCtx := a.wailsContext()
 	if !success || finalization.failed() {
 		if success {
 			msg = "Не вдалося завершити сканування."
 		}
-		a.emitEvent(a.ctx, "scan-finished", msg, "scan_incomplete")
+		a.emitEvent(eventCtx, "scan-finished", msg, "scan_incomplete")
 	} else {
-		a.emitEvent(a.ctx, "scan-finished", msg)
+		a.emitEvent(eventCtx, "scan-finished", msg)
 	}
 	return finalization
 }

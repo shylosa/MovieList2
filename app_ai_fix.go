@@ -75,16 +75,32 @@ func individualFixFailure(err error) (outcome, reason string) {
 }
 
 func (a *App) beginScanOperation(operation string) (context.Context, func()) {
+	a.waitStartup()
 	a.scanMutex.Lock()
-	defer a.scanMutex.Unlock()
-	if a.isScanning || a.scanClosing || a.ctx.Err() != nil {
+	if a.isScanning || a.scanClosing {
+		a.scanMutex.Unlock()
 		return nil, nil
 	}
-	ctx, cancel := context.WithCancel(a.modelContext(utils.WithOperation(a.ctx, operation)))
-	a.isScanning, a.scanCancel = true, cancel
+	a.lifecycleMutex.Lock()
+	if a.closing {
+		a.lifecycleMutex.Unlock()
+		a.scanMutex.Unlock()
+		return nil, nil
+	}
+	opCtx, opCancel := a.operationContextLocked()
+	if opCtx.Err() != nil {
+		a.lifecycleMutex.Unlock()
+		a.scanMutex.Unlock()
+		opCancel()
+		return nil, nil
+	}
 	a.wg.Add(1)
-	return withCatalogLocalization(ctx), func() {
-		cancel()
+	a.lifecycleMutex.Unlock()
+	a.isScanning, a.scanCancel = true, opCancel
+	a.scanMutex.Unlock()
+	ctx := withCatalogLocalization(a.modelContext(utils.WithOperation(opCtx, operation)))
+	return ctx, func() {
+		opCancel()
 		a.scanMutex.Lock()
 		a.isScanning, a.scanCancel = false, nil
 		a.scanMutex.Unlock()
@@ -98,7 +114,7 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 		return IndividualFixResult{Outcome: "busy"}
 	}
 	defer end()
-	a.emitEvent(a.ctx, "scan-started")
+	a.emitEvent(a.wailsContext(), "scan-started")
 	manualHint := strings.TrimSpace(request.Hint) != ""
 	var rejection string
 	defer func() {
@@ -118,7 +134,7 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 		}
 		utils.LoggerWithTrace(ctx).Info("fix_individual_completed", "file_key", utils.FileKey(request.Filename),
 			"outcome", result.Outcome, "reason_code", reason, "persistence", persistence, "ai_inference_attempted", result.usedAI)
-		a.emitEvent(a.ctx, "scan-finished", label, "individual_fix", result.Outcome, result.ReasonCode)
+		a.emitEvent(a.wailsContext(), "scan-finished", label, "individual_fix", result.Outcome, result.ReasonCode)
 	}()
 	var err error
 	if strings.TrimSpace(request.Filename) == "" {
@@ -137,7 +153,8 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 	} else if err != nil {
 		result.Outcome, result.ReasonCode = individualFixFailure(err)
 	}
-	movie, hint, err := a.db.GetMovieAndReviewCandidate(a.ctx, request.Filename)
+	lifecycleCtx := a.lifecycleContext()
+	movie, hint, err := a.db.GetMovieAndReviewCandidate(lifecycleCtx, request.Filename)
 	if result.Outcome == "accepted" || result.Outcome == "candidate" || rejection != "" {
 		switch {
 		case err != nil:
@@ -157,7 +174,7 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 			if a.aiClient != nil {
 				a.processTranslationQueue(ctx, []string{request.Filename}, a.aiClient, map[string]localizationIdentity{request.Filename: {movie.TmdbID, movie.MediaType}})
 			}
-			if updated, err := a.db.GetMovieByFilename(a.ctx, request.Filename); err == nil && updated != nil {
+			if updated, err := a.db.GetMovieByFilename(lifecycleCtx, request.Filename); err == nil && updated != nil {
 				movie = updated
 			}
 		}
@@ -178,7 +195,7 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 				Title: hint.Title, Year: hint.Year}
 		}
 		movie.FileLabel = utils.DisplayFileLabel(movie.Filename)
-		movie.FilePath = a.cfg.ResolveMediaPath(movie.Filename)
+		movie.FilePath = a.resolveMediaPath(movie.Filename)
 		result.Movie = movie
 	}
 	return result
@@ -194,7 +211,7 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 	}
 	stage, cancel := ai.WithStageBudget(ctx, ai.RecognitionTimeout)
 	defer cancel()
-	path := a.cfg.ResolveMediaPath(filename)
+	path := a.resolveMediaPath(filename)
 	parsed := tmdb.ParseFilename(path)
 	switch strings.ToLower(strings.TrimSpace(mediaType)) {
 	case "movie":

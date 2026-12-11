@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
@@ -24,8 +23,9 @@ type MetadataRepairResult struct {
 // RepairMetadata deliberately has no access to recognition, filename parsing or search.
 func (a *App) RepairMetadata(filename string) (*MetadataRepairResult, error) {
 	started := time.Now()
+	a.waitStartup()
 	a.repairMutex.Lock()
-	if a.repairClosing || a.ctx == nil || a.ctx.Err() != nil {
+	if a.repairClosing {
 		a.repairMutex.Unlock()
 		return nil, fmt.Errorf("застосунок завершує роботу")
 	}
@@ -35,11 +35,26 @@ func (a *App) RepairMetadata(filename string) (*MetadataRepairResult, error) {
 		a.repairMutex.Unlock()
 		return nil, fmt.Errorf("дочекайтеся завершення поточної операції")
 	}
+	a.lifecycleMutex.Lock()
+	if a.closing {
+		a.lifecycleMutex.Unlock()
+		a.scanMutex.Unlock()
+		a.repairMutex.Unlock()
+		return nil, fmt.Errorf("застосунок завершує роботу")
+	}
+	opCtx, cancel := a.operationContextLocked()
+	if opCtx.Err() != nil {
+		a.lifecycleMutex.Unlock()
+		a.scanMutex.Unlock()
+		a.repairMutex.Unlock()
+		cancel()
+		return nil, fmt.Errorf("застосунок завершує роботу")
+	}
+	a.wg.Add(1)
+	a.lifecycleMutex.Unlock()
 	a.isScanning = true // Serialize API work with scan/manual correction and other repairs.
 	a.scanMutex.Unlock()
-	ctx, cancel := context.WithCancel(a.modelContext(utils.WithOperation(a.ctx, "metadata_repair", "file_key", utils.FileKey(filename))))
 	a.repairCancel = cancel
-	a.wg.Add(1)
 	a.repairMutex.Unlock()
 	defer func() {
 		cancel()
@@ -51,6 +66,7 @@ func (a *App) RepairMetadata(filename string) (*MetadataRepairResult, error) {
 		a.scanMutex.Unlock()
 		a.wg.Done()
 	}()
+	ctx := a.modelContext(utils.WithOperation(opCtx, "metadata_repair", "file_key", utils.FileKey(filename)))
 	before, err := a.db.GetMovieByFilename(ctx, filename)
 	if err != nil {
 		return nil, err
@@ -140,7 +156,7 @@ func (a *App) RepairMetadata(filename string) (*MetadataRepairResult, error) {
 	}
 	logLocalizationResult(ctx, update, item, returned, sources, request, "committed")
 	after.FileLabel = utils.DisplayFileLabel(filename)
-	a.emitEvent(a.ctx, "movie-updated", map[string]any{"filename": filename, "tmdb_id": before.TmdbID})
+	a.emitEvent(a.wailsContext(), "movie-updated", map[string]any{"filename": filename, "tmdb_id": before.TmdbID})
 	utils.LoggerWithTrace(ctx).Info("metadata_repaired",
 		slog.String("file", filename), slog.Int("tmdb_id", before.TmdbID),
 		slog.Int("before_tmdb_id", before.TmdbID), slog.Int("after_tmdb_id", after.TmdbID),

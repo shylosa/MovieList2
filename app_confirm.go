@@ -16,8 +16,13 @@ import (
 // лише знімає needs_review у SQLite, якщо identity (tmdb_id + media_type) у БД
 // все ще збігається з тим, що побачив користувач. Метадані не перезаписуються.
 func (a *App) ConfirmMovieReview(filename string, expectedTmdbID int, expectedMediaType string) (_ *storage.Movie, resultErr error) {
+	opCtx, release, err := a.beginOperation()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	filename = strings.TrimSpace(filename)
-	ctx := utils.WithOperation(a.ctx, "confirm_review", "file_key", utils.FileKey(filename))
+	ctx := utils.WithOperation(opCtx, "confirm_review", "file_key", utils.FileKey(filename))
 	change := manualCorrection{ctx: ctx, kind: "confirm_identity", started: time.Now()}
 	defer func() { change.finish(resultErr) }()
 	if filename == "" || expectedTmdbID <= 0 {
@@ -47,6 +52,6 @@ func (a *App) ConfirmMovieReview(filename string, expectedTmdbID int, expectedMe
 	}
 	utils.LoggerWithTrace(ctx).Info("movie_review_confirmed",
 		slog.String("file", filename), slog.Int("tmdb_id", movie.TmdbID), slog.String("media_type", movie.MediaType))
-	a.emitEvent(a.ctx, "movie-updated", map[string]any{"filename": filename, "tmdb_id": movie.TmdbID})
+	a.emitEvent(a.wailsContext(), "movie-updated", map[string]any{"filename": filename, "tmdb_id": movie.TmdbID})
 	return movie, nil
 }

@@ -74,7 +74,11 @@ func (a *App) syncToGitHub(ctx context.Context) (bool, string) {
 	if len(movies) == 0 {
 		return false, "⚠️ База порожня, нічого публікувати."
 	}
-	cfg := *a.cfg
+	cfgPtr := a.configSnapshot()
+	if cfgPtr == nil {
+		return false, "❌ Конфігурація недоступна."
+	}
+	cfg := *cfgPtr
 	if !validPagesRepository(cfg.GithubURL) {
 		return false, "❌ GITHUB_URL має містити HTTPS-адресу репозиторію у форматі https://host/owner/repo."
 	}

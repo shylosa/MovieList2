@@ -38,12 +38,17 @@ func (a *App) planScanCleanup(sources []scanner.SourceResult, paths []string, mo
 		actual[a.getFileIdentifier(path)] = true
 		actualPaths[scanPathKey(path)] = true
 	}
+	cfg := a.configSnapshot()
 	unknown := len(plan.sources)
 	plan.sources = append(plan.sources, sourceCleanup{reason: "unknown_source"})
 	for _, movie := range movies {
 		key := movie.Filename
 		owner := unknown
-		path, resolved := a.cfg.ScannedMediaPath(key)
+		var path string
+		var resolved bool
+		if cfg != nil {
+			path, resolved = cfg.ScannedMediaPath(key)
+		}
 		if resolved {
 			owner = cleanupSource(sources, path, unknown)
 		}

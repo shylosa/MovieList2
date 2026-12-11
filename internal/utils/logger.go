@@ -3,12 +3,14 @@ package utils
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,34 +35,45 @@ func (sw safeWriter) Write(p []byte) (int, error) {
 }
 
 var (
+	logMu       sync.Mutex
 	logFile     *os.File
-	syncStop    chan struct{} // закриття зупиняє фонову горутину periodicSync
+	syncStop    chan struct{} // closing stops the periodicSync background goroutine
+	syncDone    chan struct{} // closed when periodicSync exits
 	loggerLevel slog.LevelVar
 	logSecrets  atomic.Pointer[[]string]
 )
 
-// InitLogger ініціалізує структуроване логування (slog) з виводом у консоль та файл.
+// InitLogger initializes structured logging (slog) to stdout and app.jsonl.
 func InitLogger(logsDir string, build BuildMetadata) {
+	initLoggerWithInterval(logsDir, build, 3*time.Second)
+}
+
+func initLoggerWithInterval(logsDir string, build BuildMetadata, syncInterval time.Duration) {
+	// Ensure any previously opened log file and sync goroutine are cleanly closed first.
+	CloseLogger()
+
 	if err := os.MkdirAll(logsDir, 0755); err != nil {
 		slog.Error("failed_to_create_logs_dir", slog.String("reason_code", "mkdir_failed"))
 	}
 
-	// Відкриваємо файл. Якщо не вдалося — просто не використовуємо його, але програма працює
-	var err error
-	logFile, err = os.OpenFile(filepath.Join(logsDir, "app.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	// Open the log file; if unavailable, fall back to stdout so the app still runs.
+	f, err := os.OpenFile(filepath.Join(logsDir, "app.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
 
 	var writer io.Writer = os.Stdout
 	if err == nil {
-		// Огортаємо обидва writer-и в safeWriter.
-		// os.Stdout у production Wails-білді (-H windowsgui) є недійсним handle —
-		// без safeWriter MultiWriter обривається на ньому і логи не доходять до файлу.
-		writer = io.MultiWriter(safeWriter{w: os.Stdout}, safeWriter{w: logFile})
+		// Wrap both writers in safeWriter: os.Stdout in production Wails builds
+		// (-H windowsgui) is an invalid handle and would otherwise abort MultiWriter.
+		writer = io.MultiWriter(safeWriter{w: os.Stdout}, safeWriter{w: f})
 
-		// Запускаємо фоновий Sync щоб NTFS оновлював метадані директорії в реальному часі.
-		// Без цього Windows Explorer показує розмір файлу 0 кб поки програма працює,
-		// бо $FILE_NAME атрибут оновлюється лише при FlushFileBuffers або CloseHandle.
-		syncStop = make(chan struct{})
-		go periodicSync(logFile, 3*time.Second, syncStop)
+		// Run periodic Sync so NTFS updates directory metadata in real time.
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		logMu.Lock()
+		logFile = f
+		syncStop = stop
+		syncDone = done
+		logMu.Unlock()
+		go periodicSync(f, syncInterval, stop, done)
 	}
 
 	opts := &slog.HandlerOptions{
@@ -95,8 +108,23 @@ func safeLogAttr(_ []string, a slog.Attr) slog.Attr {
 		if a.Value.Kind() == slog.KindString && a.Value.String() != "" {
 			return slog.String(a.Key, FileKey(a.Value.String()))
 		}
-	case "url", "stack", "panic", "entry", "body", "response", "prompt":
+	case "url", "entry", "body", "response", "prompt":
 		return slog.Attr{}
+	case "panic":
+		sanitized := sanitizePanicAttr(a.Value)
+		if sanitized == "" {
+			return slog.Attr{}
+		}
+		return slog.String(a.Key, sanitized)
+	case "stack":
+		if a.Value.Kind() != slog.KindString {
+			return slog.Attr{}
+		}
+		frames := sanitizeStackFrames(a.Value.String())
+		if len(frames) == 0 {
+			return slog.Attr{}
+		}
+		return slog.Any(a.Key, frames)
 	case "error":
 		if err, ok := a.Value.Any().(error); ok {
 			switch {
@@ -119,6 +147,104 @@ func safeLogAttr(_ []string, a slog.Attr) slog.Attr {
 		return slog.Any(a.Key, clean)
 	}
 	return a
+}
+
+func sanitizePanicAttr(v slog.Value) string {
+	val := v.Any()
+	if val == nil {
+		return ""
+	}
+	typeName := fmt.Sprintf("%T", val)
+	var msg string
+	switch x := val.(type) {
+	case error:
+		msg = x.Error()
+	case string:
+		msg = x
+	default:
+		msg = fmt.Sprint(x)
+	}
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return typeName
+	}
+	clean := safeLogText(msg)
+	if clean != "[redacted]" && containsFilesystemPath(clean) {
+		clean = "[redacted]"
+	}
+	const limit = 240
+	if runes := []rune(clean); len(runes) > limit {
+		clean = string(runes[:limit])
+	}
+	if typeName == "string" {
+		return clean
+	}
+	return typeName + ": " + clean
+}
+
+func containsFilesystemPath(value string) bool {
+	if strings.Contains(value, ":/") || strings.Contains(value, "\\") {
+		return true
+	}
+	for idx := strings.Index(value, "/"); idx >= 0; {
+		if idx == 0 || value[idx-1] == ' ' || value[idx-1] == '\t' || value[idx-1] == '"' || value[idx-1] == '\'' || value[idx-1] == '(' {
+			rest := value[idx+1:]
+			if len(rest) > 0 && rest[0] != '/' && rest[0] != ' ' {
+				return true
+			}
+		}
+		next := strings.Index(value[idx+1:], "/")
+		if next < 0 {
+			break
+		}
+		idx += 1 + next
+	}
+	return false
+}
+
+func sanitizeStackFrames(raw string) []string {
+	const maxFrames = 24
+	frames := make([]string, 0, 8)
+	for _, line := range strings.Split(raw, "\n") {
+		if len(frames) >= maxFrames {
+			break
+		}
+		if line == "" || strings.HasPrefix(line, "\t") || strings.HasPrefix(line, " ") {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "goroutine ") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "created by ") {
+			if idx := strings.Index(trimmed, " in goroutine "); idx >= 0 {
+				trimmed = strings.TrimSpace(trimmed[:idx])
+			}
+		} else if strings.HasSuffix(trimmed, ")") {
+			depth := 0
+			for i := len(trimmed) - 1; i >= 0; i-- {
+				switch trimmed[i] {
+				case ')':
+					depth++
+				case '(':
+					depth--
+					if depth == 0 {
+						trimmed = strings.TrimSpace(trimmed[:i])
+						i = 0
+					}
+				}
+			}
+		}
+		if trimmed == "" {
+			continue
+		}
+		clean := safeLogText(trimmed)
+		if clean != "[redacted]" && (strings.Contains(clean, ":/") || strings.Contains(clean, "\\")) {
+			clean = "[redacted]"
+		}
+		frames = append(frames, clean)
+	}
+	return frames
 }
 
 // DiagnosticText is for allowlisted fields from model output and search inputs.
@@ -187,14 +313,19 @@ type standardLogBridge struct{ logger *slog.Logger }
 
 func (w standardLogBridge) Write(p []byte) (int, error) {
 	message := strings.TrimSpace(string(p))
-	if strings.Contains(message, "Unsolicited response received on idle HTTP channel") {
+	switch {
+	case strings.Contains(message, "Unsolicited response received on idle HTTP channel"):
 		status := 0
 		if strings.Contains(message, "HTTP/1.1 400 ") {
 			status = 400
 		}
 		w.logger.Info("http_idle_unsolicited_response", slog.String("component", "net/http"),
 			slog.String("connection_state", "idle"), slog.String("provider", "unknown"), slog.Int("response_status", status))
-	} else {
+	case strings.Contains(message, "[WebView2] Environment creation failed"):
+		w.logger.Error("webview2_environment_failed", slog.String("component", "webview2"))
+	case strings.Contains(message, "[WebView2] Environment created successfully"):
+		w.logger.Debug("webview2_environment_ready", slog.String("component", "webview2"))
+	default:
 		w.logger.Debug("standard_log_omitted")
 	}
 	return len(p), nil
@@ -229,30 +360,41 @@ func LoggerWithTrace(ctx context.Context) *slog.Logger {
 	return slog.New(slog.Default().With(slog.String("trace_id", traceID)).Handler().WithAttrs(scope.attrs))
 }
 
-// periodicSync викликає file.Sync() кожні interval секунд.
-// Змушує NTFS оновлювати $FILE_NAME атрибут, тому Explorer показує актуальний розмір файлу.
-func periodicSync(f *os.File, interval time.Duration, stop <-chan struct{}) {
+// periodicSync flushes the log file every interval so NTFS updates directory metadata.
+func periodicSync(f *os.File, interval time.Duration, stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
-			f.Sync()
+			_ = f.Sync()
 		case <-stop:
 			return
 		}
 	}
 }
 
-// CloseLogger зупиняє фонову синхронізацію, синхронізує та закриває файл логів.
-// app_closed логується в app.shutdown() — реальному Wails OnShutdown хуку.
+// CloseLogger stops background syncing, waits for periodicSync to exit, and flushes/closes the log file.
+// app_closed is logged in app.shutdown() — the actual Wails OnShutdown hook.
 func CloseLogger() {
-	if syncStop != nil {
-		close(syncStop)
-		syncStop = nil
+	logMu.Lock()
+	stop := syncStop
+	done := syncDone
+	f := logFile
+	syncStop = nil
+	syncDone = nil
+	logFile = nil
+	logMu.Unlock()
+
+	if stop != nil {
+		close(stop)
 	}
-	if logFile != nil {
-		logFile.Sync()
-		logFile.Close()
+	if done != nil {
+		<-done
+	}
+	if f != nil {
+		_ = f.Sync()
+		_ = f.Close()
 	}
 }

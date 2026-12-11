@@ -97,3 +97,35 @@ func TestIdleDiagnosticOmitsRemotePayload(t *testing.T) {
 		t.Fatal(buf.String())
 	}
 }
+
+func TestStandardLogBridgeClassifiesWebView2Events(t *testing.T) {
+	var infoBuf bytes.Buffer
+	infoBridge := standardLogBridge{logger: slog.New(slog.NewJSONHandler(&infoBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))}
+
+	infoBridge.Write([]byte(`[WebView2] Environment creation failed: C:\Users\private\AppData\Local\secret error`))
+	infoBridge.Write([]byte(`[WebView2] Environment created successfully`))
+	infoBridge.Write([]byte(`some unrelated raw log line with SECRET_TOKEN`))
+
+	infoOut := infoBuf.String()
+	if !strings.Contains(infoOut, `"level":"ERROR"`) || !strings.Contains(infoOut, `"msg":"webview2_environment_failed"`) || !strings.Contains(infoOut, `"component":"webview2"`) {
+		t.Fatalf("expected ERROR webview2_environment_failed at INFO level, got: %s", infoOut)
+	}
+	for _, forbidden := range []string{`C:\Users`, "private", "AppData", "secret", "SECRET_TOKEN", "webview2_environment_ready", "standard_log_omitted"} {
+		if strings.Contains(infoOut, forbidden) {
+			t.Fatalf("unexpected raw text or debug record %q at INFO level: %s", forbidden, infoOut)
+		}
+	}
+
+	var debugBuf bytes.Buffer
+	debugBridge := standardLogBridge{logger: slog.New(slog.NewJSONHandler(&debugBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	debugBridge.Write([]byte(`[WebView2] Environment created successfully`))
+	debugBridge.Write([]byte(`unrelated debug line`))
+
+	debugOut := debugBuf.String()
+	if !strings.Contains(debugOut, `"level":"DEBUG"`) || !strings.Contains(debugOut, `"msg":"webview2_environment_ready"`) {
+		t.Fatalf("expected DEBUG webview2_environment_ready, got: %s", debugOut)
+	}
+	if !strings.Contains(debugOut, `"msg":"standard_log_omitted"`) {
+		t.Fatalf("expected DEBUG standard_log_omitted, got: %s", debugOut)
+	}
+}
