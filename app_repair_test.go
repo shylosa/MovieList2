@@ -294,6 +294,7 @@ func TestRepairMetadataEnrichesDisplayFields(t *testing.T) {
 	if res.Movie.FilePath != wantPath {
 		t.Fatalf("expected FilePath=%q, got %q", wantPath, res.Movie.FilePath)
 	}
+	before.ID = res.Movie.ID
 	if changed := repairedFieldNames(before, res.Movie); len(changed) != 0 {
 		t.Fatalf("expected file_label/file_path to be ignored in repairedFieldNames, got %v", changed)
 	}
