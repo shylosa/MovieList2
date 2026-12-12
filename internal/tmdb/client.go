@@ -527,6 +527,11 @@ var manualInfinitive = regexp.MustCompile(`(?i)([aeiy]t)\b`)
 var manualSoftTM = regexp.MustCompile(`(?i)\b(t)(m[auy])\b`)
 var manualCHJE = regexp.MustCompile(`(?i)chje`)
 var manualTechnicalTitle = regexp.MustCompile(`(?i)^(?:tt\d{7,10}|(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?)(?:[ -]+(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?))*)$`)
+var cyrillicYoReplacer = strings.NewReplacer("\u0451", "\u0435", "\u0401", "\u0415")
+
+func foldCyrillicYo(s string) string {
+	return cyrillicYoReplacer.Replace(s)
+}
 
 func manualReverseSpellings(title string) []string {
 	source := strings.TrimSpace(title)
@@ -559,6 +564,11 @@ func manualReverseSpellings(title string) []string {
 		alternate = "\u042d" + strings.TrimPrefix(primary, "\u0415")
 	case strings.Contains(lower, "ivka"):
 		alternate = strings.ReplaceAll(primary, "\u0438\u0432\u043a\u0430", "\u0456\u0432\u043a\u0430")
+	}
+	if alternate == "" {
+		if folded := foldCyrillicYo(primary); folded != primary {
+			alternate = folded
+		}
 	}
 	if score == 0 {
 		// Only consider the singular of a long final word in an English

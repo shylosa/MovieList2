@@ -467,3 +467,64 @@ func TestStage261DualTitleConflict(t *testing.T) {
 		t.Fatalf("info=%+v reason=%q err=%v", info, reason, err)
 	}
 }
+
+func TestRecoveryCyrillicYoFallback(t *testing.T) {
+	const filename = "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi"
+	const movieID = 207686
+	movieDetails := stage26Movie(movieID, "La casa del fin de los tiempos", 2013, 101, "[]",
+		`,"vote_count":450,"alternative_titles":{"titles":[{"title":"Дом конца времен"}]},"translations":{"translations":[{"iso_639_1":"ru","iso_3166_1":"RU","data":{"title":"Дом конца времен"}}]},"credits":{"cast":[]}`)
+
+	t.Run("automatic recovery matches е when TMDB rejects ё", func(t *testing.T) {
+		c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				q := req.URL.Query()
+				if q.Get("query") == "Дом конца времен" && q.Get("language") == "ru-RU" {
+					return r2Response(200, `{"results":[{"id":207686,"title":"Дом конца времен","original_title":"La casa del fin de los tiempos","release_date":"2013-06-21","vote_count":450}]}`)
+				}
+				return r2Response(200, r2Empty)
+			case "/3/search/tv":
+				return r2Response(200, r2Empty)
+			case "/3/movie/207686":
+				return r2Response(200, movieDetails)
+			default:
+				t.Fatalf("unexpected request %s", req.URL)
+				return nil, nil
+			}
+		})
+		lookup := c.NewFileRecognition(t.Context(), ParseFilename(filename), filename)
+		info, reason, err := lookup.Lookup()
+		if err != nil || info == nil || info.TMDBID != movieID || info.NeedsReview || reason != "" {
+			t.Fatalf("info=%+v reason=%q err=%v calls=%v", info, reason, err, *calls)
+		}
+	})
+
+	t.Run("post-AI Cyrillic hypothesis with ё falls back to е", func(t *testing.T) {
+		c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				q := req.URL.Query()
+				// Only match when year-filtered AI verification searches with folded е.
+				if q.Get("query") == "Дом конца времен" && q.Get("year") == "2013" {
+					return r2Response(200, `{"results":[{"id":207686,"title":"Дом конца времен","original_title":"La casa del fin de los tiempos","release_date":"2013-06-21","vote_count":450}]}`)
+				}
+				return r2Response(200, r2Empty)
+			case "/3/search/tv":
+				return r2Response(200, r2Empty)
+			case "/3/movie/207686":
+				return r2Response(200, movieDetails)
+			default:
+				t.Fatalf("unexpected request %s", req.URL)
+				return nil, nil
+			}
+		})
+		lookup := c.NewFileRecognition(t.Context(), ParseFilename(filename), filename)
+		if info, _, err := lookup.Lookup(); err != nil || info != nil {
+			t.Fatalf("expected clean pre-AI miss, got info=%+v err=%v", info, err)
+		}
+		info, _, reason, err := lookup.VerifyHypothesis(t.Context(), "", "Дом конца времён", 2013)
+		if err != nil || info == nil || info.TMDBID != movieID || info.NeedsReview {
+			t.Fatalf("VerifyHypothesis failed: info=%+v reason=%q err=%v calls=%v", info, reason, err, *calls)
+		}
+	})
+}

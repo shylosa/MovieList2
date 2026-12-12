@@ -182,6 +182,9 @@ func (r *fileRecognition) recoverHypothesis(title string, year int, attempted ma
 	forms := recoveryForms(base, false)
 	if utils.HasCyrillic(base) && normalizeForCompare(base) != "" {
 		forms = []string{base}
+		if folded := foldCyrillicYo(base); folded != base {
+			forms = append(forms, folded)
+		}
 	}
 	logRecoveryForms(r.ctx, origin, base, forms)
 	if r.ctx.Err() != nil {

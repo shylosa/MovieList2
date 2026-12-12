@@ -705,3 +705,35 @@ func TestBackfillZeroVoteTVDoesNotRepeatOnSecondScan(t *testing.T) {
 		t.Fatalf("after identity change TMDB requests = %d, want 1", requests)
 	}
 }
+
+func TestSearchTMDBVariantsCyrillicYoFallback(t *testing.T) {
+	const filename = "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi"
+	const movieID = 207686
+
+	a, _ := newConfirmTestApp(t)
+	ctx := t.Context()
+	a.ctx = ctx
+	a.eventEmitter = func(context.Context, string, ...interface{}) {}
+	a.cfg.MediaFolderPath = t.TempDir()
+	a.cfg.TMDBAPIKey = "fixture"
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+
+	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := `{"results":[]}`
+		if req.URL.Path == "/3/search/movie" && req.URL.Query().Get("query") == "Дом конца времен" {
+			body = `{"results":[{"id":207686,"title":"Дом конца времен","original_title":"La casa del fin de los tiempos","release_date":"2013-06-21","vote_count":450}]}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+
+	result, err := a.SearchTMDBVariants(CandidateSearchRequest{Filename: filename, MediaType: "auto"})
+	if err != nil {
+		t.Fatalf("SearchTMDBVariants error: %v", err)
+	}
+	if !slices.ContainsFunc(result.Candidates, func(c tmdb.TMDBCandidate) bool {
+		return c.TMDBID == movieID && c.MediaType == tmdb.MediaTypeMovie
+	}) {
+		t.Fatalf("expected candidate %d from yo->ye fallback, got %+v", movieID, result.Candidates)
+	}
+}

@@ -2,6 +2,33 @@
 
 All notable changes to this project. Dates are approximate (session-based).
 
+## [3.1.2] — 2026-12-12 (виправлення за результатами аудиту)
+
+### Harness та життєвий цикл
+
+- Додано перевірку версій `wails` CLI та Go у `build.ps1` проти `go.mod`, ізольовано генерацію біндингів у `main_bindings.go` (`//go:build bindings`) та увімкнено `SingleInstanceLock` із фокусуванням вікна.
+- Впроваджено бар’єр готовності `startupDone`, окремий скасовний `lifecycleCtx`/`lifecycleCancel`, захист експортованих RPC через `App.wg` та `closing` (включно з 2-хв таймаутом `SyncToCloud`) і передачу `ctx` у фоновий warmup.
+- Винесено логіку `main()` у `run()`, забезпечено синхронізоване закриття `CloseLogger()` із очікуванням `periodicSync`, санітизоване логування панік у `safeLogAttr` та класифікацію помилок WebView2 у `standardLogBridge`; усунуто data race на `a.cfg` через `cfgMu`.
+
+### Сховище та сканер
+
+- Укріплено SQLite: додано `_synchronous=NORMAL&_foreign_keys=1` у DSN, розширено `TmdbID=0`-захист у `movieUpsertTemplate` на метадані й рейтинги, додано `COALESCE` для nullable-колонок та атомарний `PatchMovie` під `posterMu`.
+- Додано регістронезалежне порівняння ключів постерів на Windows (`cleanPosterKey`) та явне повернення/логування помилок `os.ReadDir`/`os.Remove` у `CleanOrphanPosters`.
+- Зроблено `backfillCatalogRatings` ідемпотентним для записів із `vote_count == 0` через `rating_checked_at` і 7-денний cooldown; узгоджено `filterUnrecognizedPaths` за `scanPathKey` із `planScanCleanup`, захищено `DeleteMissingMovieKeys` від TOCTOU із підтвердженням кандидата, виправлено пріоритет основних відео над допоміжними (`!isAuxiliaryVideo`, `maxSize = -1`) і збереження попереднього кореня в `setMediaFolder`.
+
+### UI, вітрина, Google Sheets і GitHub Pages
+
+- Уніфіковано заповнення `FileLabel`/`FilePath` через `enrichMovieDisplayFields` (включно з `ConfirmMovieReview` та `RepairMetadata`), прибрано повернення `"."` для порожнього шляху в `DisplayFileLabel`, а в UI `isScanning` очікує подію `scan-started`.
+- У HTML-вітрині обгорнуто `localStorage.getItem('viewMode')` у `try/catch`, замінено `card.innerText` на `card.textContent` у пошуку й додано `rel="noopener noreferrer"`; у `sheets.extractID` підтримано `/u/<n>/d/`, query/fragment і діагностику старого заголовка в `SyncMovies`.
+- Ізольовано legacy `gsk_`-ключ від `Config.GrokAPIKey`, нормалізовано одиночні `\r` у `SaveEnvConfig`, додано `-c commit.gpgsign=false` та додатковий фільтр `GIT_*` у `runPagesGit`, а також маскування UNC-шляхів у `gitDiagnosticPath`.
+
+### Розпізнавання та AI
+
+- Захищено `ParseFilename` через `safePTNParse` (від панік `go-ptn` на `"US"`/`"UK"`) та `StripVideoExt`; виправлено Unicode-форми в `phoneticForms`, очищено `AMZN` перед маркерами якості/кодеків, додано `detectGroupedTV` у ручних потоках та одиночний TV-fallback `weak_episode_number` (`NeedsReview = true`).
+- Виправлено ранній вихід водоспаду `uk-UA → ru-RU → en-US` для `LanguageAmbiguousCyrillic` і збереження `TitleUA` при `root == nil`.
+- Узгоджено `ReasoningEffort` для `grok-3-mini` (`"low"`), знято 15-с обрізку бюджету резерву в `recognitionAttempts.run`, покращено `cleanJSON` та каскад при порожньому `[]`, уніфіковано HTTP 429 і `ResetQuotaLock()` у ручних маршрутах, додано резерв `ensureTitleEvidence` для нових `propose` і `preferredType` у `tryFindByIMDB`.
+- Вирівняно `grok.go` (`io.LimitReader`, `User-Agent`, порядок перевірки ключа, без сирих повідомлень xAI), реалізовано `ai.Client.Close()`, прибрано невикористовувані константи скорингу й гігієнічно відформатовано тестові фікстури.
+
 ## 3.1.1 — 2026-12-06
 
 ### Gemini

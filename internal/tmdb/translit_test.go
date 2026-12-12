@@ -2,6 +2,7 @@ package tmdb
 
 import (
 	"movielist-app/internal/utils"
+	"slices"
 	"testing"
 )
 
@@ -102,5 +103,24 @@ func TestCommonScriptTitlePhoneticForms(t *testing.T) {
 	// Preserve significantRunes >= 5 threshold in commonScriptTitle.
 	if got := commonScriptTitle("Dom", "Дом"); got.class != titleNone {
 		t.Errorf("short title commonScriptTitle(\"Dom\", \"Дом\") = %+v; want titleNone", got)
+	}
+}
+
+func TestManualReverseSpellingsCyrillicYoFallback(t *testing.T) {
+	got := manualReverseSpellings("Dom konca vremjon")
+	want := []string{"Дом конца времён", "Дом конца времен"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("manualReverseSpellings(%q) = %q, want %q", "Dom konca vremjon", got, want)
+	}
+
+	gotUpper := manualReverseSpellings("Jolki")
+	wantUpper := []string{"Ёлки", "Елки"}
+	if !slices.Equal(gotUpper, wantUpper) {
+		t.Fatalf("manualReverseSpellings(%q) = %q, want %q", "Jolki", gotUpper, wantUpper)
+	}
+
+	gotNoYo := manualReverseSpellings("Nochnoj Rejs")
+	if len(gotNoYo) != 1 || gotNoYo[0] != "Ночной Рейс" {
+		t.Fatalf("manualReverseSpellings(%q) = %q, want single form", "Nochnoj Rejs", gotNoYo)
 	}
 }
