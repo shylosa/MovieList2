@@ -47,6 +47,17 @@ func (a *App) commitRecognitionBatch(ctx context.Context, movies []storage.Movie
 			return nil, err
 		}
 	}
+	var zeroVoteRecognized []storage.Movie
+	for _, movie := range movies {
+		if movie.TmdbID > 0 && movie.VoteCount == 0 {
+			zeroVoteRecognized = append(zeroVoteRecognized, movie)
+		}
+	}
+	if len(zeroVoteRecognized) > 0 && ctx.Err() == nil {
+		if err := a.db.MarkRatingsChecked(ctx, zeroVoteRecognized, time.Now().Unix()); err != nil && ctx.Err() == nil {
+			utils.LoggerWithTrace(ctx).Warn("mark_ratings_checked_failed", slog.Any("error", err))
+		}
+	}
 	logger := utils.LoggerWithTrace(ctx).With(slog.String("stage", stage))
 	logger.Info("batch_save_success", slog.Int("count", len(movies)))
 	a.logRecognitionSnapshot(ctx, movies, stage)

@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,8 +115,10 @@ func (db *DB) DeleteMovieWithPoster(ctx context.Context, cfg *config.Config, fil
 	}
 	if movie != nil {
 		if path := cfg.ResolvePosterPath(movie.LocalPosterPath); path != "" {
-			if protected, err := db.protectedPosterPaths(ctx, cfg); err == nil && !protected[path] {
-				_ = os.Remove(path)
+			if protected, err := db.protectedPosterPaths(ctx, cfg); err == nil && !protected[cleanPosterKey(path)] {
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					slog.Warn("movie_poster_remove_failed", slog.Any("error", err))
+				}
 			}
 		}
 	}

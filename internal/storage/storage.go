@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -51,10 +53,16 @@ type DB struct {
 	db                  *sql.DB
 	posterMu            sync.Mutex
 	confirmations       map[string]*CandidateConfirmation
+	confirmedAt         map[string]uint64
+	confirmSeq          uint64
 	activeConfirmations int
 }
 
 const filenameChunkSize = 500
+
+const movieSelectColumns = `rowid, filename, COALESCE(tmdb_id, 0), COALESCE(title_ua, ''), COALESCE(title_en, ''), COALESCE(year, ''), COALESCE(genres, ''), COALESCE("cast", ''), COALESCE(plot, ''), COALESCE(poster_url, ''), COALESCE(local_poster_path, ''), COALESCE(media_type, ''), COALESCE(recognition_source, ''), COALESCE(recognition_confidence, 0), COALESCE(verification_score, 0), COALESCE(needs_review, 0), COALESCE(review_reason, ''), COALESCE(vote_average, 0), COALESCE(vote_count, 0)`
+
+var reLegacyPosterInvalidChars = regexp.MustCompile(`[^\w\-]`)
 
 // movieUpsertQuery inserts a row or merges non-empty incoming fields into an existing row.
 // Avoids INSERT OR REPLACE, which deletes the old row and wipes metadata when partial structs are saved.
@@ -64,47 +72,78 @@ const movieUpsertTemplate = `
 		 recognition_source, recognition_confidence, verification_score, needs_review, review_reason, vote_average, vote_count)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(filename) DO UPDATE SET
-		tmdb_id = CASE WHEN excluded.tmdb_id != 0 THEN excluded.tmdb_id ELSE movies.tmdb_id END,
+		tmdb_id = CASE WHEN excluded.tmdb_id != 0 THEN excluded.tmdb_id ELSE COALESCE(movies.tmdb_id, 0) END,
 		title_ua = CASE
-			WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.title_ua
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN COALESCE(movies.title_ua, '')
 			WHEN {{identity_change}} THEN excluded.title_ua
-			ELSE COALESCE(NULLIF(excluded.title_ua, ''), movies.title_ua)
+			ELSE COALESCE(NULLIF(excluded.title_ua, ''), movies.title_ua, '')
 		END,
 		title_en = CASE
-			WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.title_en
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN COALESCE(movies.title_en, '')
 			WHEN {{identity_change}} THEN excluded.title_en
-			ELSE COALESCE(NULLIF(excluded.title_en, ''), movies.title_en)
+			ELSE COALESCE(NULLIF(excluded.title_en, ''), movies.title_en, '')
 		END,
 		year = CASE
-			WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.year
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN COALESCE(movies.year, '')
 			WHEN {{identity_change}} THEN excluded.year
-			ELSE COALESCE(NULLIF(excluded.year, ''), movies.year)
+			ELSE COALESCE(NULLIF(excluded.year, ''), movies.year, '')
 		END,
-		genres = CASE WHEN {{identity_change}} THEN excluded.genres ELSE COALESCE(NULLIF(excluded.genres, ''), movies.genres) END,
-		"cast" = CASE WHEN {{identity_change}} THEN excluded."cast" ELSE COALESCE(NULLIF(excluded."cast", ''), movies."cast") END,
-		plot = CASE WHEN {{identity_change}} THEN excluded.plot ELSE COALESCE(NULLIF(excluded.plot, ''), movies.plot) END,
-		poster_url = CASE WHEN {{identity_change}} THEN excluded.poster_url ELSE COALESCE(NULLIF(excluded.poster_url, ''), movies.poster_url) END,
-		local_poster_path = CASE WHEN {{identity_change}} THEN excluded.local_poster_path ELSE COALESCE(NULLIF(excluded.local_poster_path, ''), movies.local_poster_path) END,
+		genres = CASE
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN COALESCE(movies.genres, '')
+			WHEN {{identity_change}} THEN excluded.genres
+			ELSE COALESCE(NULLIF(excluded.genres, ''), movies.genres, '')
+		END,
+		"cast" = CASE
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN COALESCE(movies."cast", '')
+			WHEN {{identity_change}} THEN excluded."cast"
+			ELSE COALESCE(NULLIF(excluded."cast", ''), movies."cast", '')
+		END,
+		plot = CASE
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN COALESCE(movies.plot, '')
+			WHEN {{identity_change}} THEN excluded.plot
+			ELSE COALESCE(NULLIF(excluded.plot, ''), movies.plot, '')
+		END,
+		poster_url = CASE
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN COALESCE(movies.poster_url, '')
+			WHEN {{identity_change}} THEN excluded.poster_url
+			ELSE COALESCE(NULLIF(excluded.poster_url, ''), movies.poster_url, '')
+		END,
+		local_poster_path = CASE
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN COALESCE(movies.local_poster_path, '')
+			WHEN {{identity_change}} THEN excluded.local_poster_path
+			ELSE COALESCE(NULLIF(excluded.local_poster_path, ''), movies.local_poster_path, '')
+		END,
 		media_type = CASE
-			WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.media_type
-			WHEN excluded.tmdb_id > 0 AND excluded.tmdb_id != movies.tmdb_id THEN excluded.media_type
-			ELSE COALESCE(NULLIF(excluded.media_type, ''), movies.media_type)
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN COALESCE(movies.media_type, '')
+			WHEN excluded.tmdb_id > 0 AND excluded.tmdb_id != COALESCE(movies.tmdb_id, 0) THEN excluded.media_type
+			ELSE COALESCE(NULLIF(excluded.media_type, ''), movies.media_type, '')
 		END,
 		recognition_source = CASE
-			WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.recognition_source
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN movies.recognition_source
 			WHEN {{identity_change}} THEN excluded.recognition_source
 			ELSE COALESCE(NULLIF(excluded.recognition_source, ''), movies.recognition_source)
 		END,
-		recognition_confidence = CASE WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.recognition_confidence ELSE excluded.recognition_confidence END,
-		verification_score = CASE WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.verification_score ELSE excluded.verification_score END,
-		needs_review = CASE WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.needs_review ELSE excluded.needs_review END,
-		review_reason = CASE WHEN excluded.tmdb_id = 0 AND movies.tmdb_id > 0 THEN movies.review_reason ELSE excluded.review_reason END,
-		vote_average = CASE WHEN {{identity_change}} THEN excluded.vote_average WHEN excluded.vote_average > 0 THEN excluded.vote_average ELSE movies.vote_average END,
-		vote_count = CASE WHEN {{identity_change}} THEN excluded.vote_count WHEN excluded.vote_count > 0 THEN excluded.vote_count ELSE movies.vote_count END,
-		review_candidate = CASE WHEN excluded.tmdb_id > 0 OR movies.tmdb_id > 0 THEN NULL ELSE movies.review_candidate END
+		recognition_confidence = CASE WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN movies.recognition_confidence ELSE excluded.recognition_confidence END,
+		verification_score = CASE WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN movies.verification_score ELSE excluded.verification_score END,
+		needs_review = CASE WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN movies.needs_review ELSE excluded.needs_review END,
+		review_reason = CASE WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN movies.review_reason ELSE excluded.review_reason END,
+		vote_average = CASE
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN movies.vote_average
+			WHEN {{identity_change}} THEN excluded.vote_average
+			WHEN excluded.vote_average > 0 THEN excluded.vote_average
+			ELSE movies.vote_average
+		END,
+		vote_count = CASE
+			WHEN excluded.tmdb_id = 0 AND COALESCE(movies.tmdb_id, 0) > 0 THEN movies.vote_count
+			WHEN {{identity_change}} THEN excluded.vote_count
+			WHEN excluded.vote_count > 0 THEN excluded.vote_count
+			ELSE movies.vote_count
+		END,
+		review_candidate = CASE WHEN excluded.tmdb_id > 0 OR COALESCE(movies.tmdb_id, 0) > 0 THEN NULL ELSE movies.review_candidate END,
+		rating_checked_at = CASE WHEN {{identity_change}} THEN 0 ELSE COALESCE(movies.rating_checked_at, 0) END
 `
 
-const identityChangeSQL = `excluded.tmdb_id > 0 AND (excluded.tmdb_id != movies.tmdb_id OR (movies.media_type != '' AND excluded.media_type != '' AND excluded.media_type != movies.media_type))`
+const identityChangeSQL = `excluded.tmdb_id > 0 AND (excluded.tmdb_id != COALESCE(movies.tmdb_id, 0) OR (COALESCE(movies.media_type, '') != '' AND excluded.media_type != '' AND excluded.media_type != COALESCE(movies.media_type, '')))`
 
 var movieUpsertQuery = buildMovieUpsertQuery()
 
@@ -122,27 +161,27 @@ func buildMovieUpsertQuery() string {
 }
 
 func New(dbPath string) (*DB, error) {
-	// Ensure the SQLite DSN contains busy timeout and WAL journal mode to
-	// reduce "database is locked" errors under concurrency. Use the
-	// "file:" URI form when a plain path is provided.
+	// Ensure the SQLite DSN contains busy timeout, WAL journal mode, NORMAL
+	// synchronous mode, and foreign key enforcement so per-connection PRAGMAs
+	// remain active if database/sql ever reopens the single connection.
 	connStr := dbPath
 	if !strings.HasPrefix(connStr, "file:") {
 		path := url.URL{Path: filepath.ToSlash(connStr)}
-		connStr = "file:" + path.EscapedPath() + "?_busy_timeout=5000&_journal_mode=WAL"
+		connStr = "file:" + path.EscapedPath() + "?_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=1"
 	} else {
-		// If already a file: URI, append params if missing
-		if !strings.Contains(connStr, "_busy_timeout=") {
-			if strings.Contains(connStr, "?") {
-				connStr = connStr + "&_busy_timeout=5000"
-			} else {
-				connStr = connStr + "?_busy_timeout=5000"
-			}
-		}
-		if !strings.Contains(connStr, "_journal_mode=") {
-			if strings.Contains(connStr, "?") {
-				connStr = connStr + "&_journal_mode=WAL"
-			} else {
-				connStr = connStr + "?_journal_mode=WAL"
+		// If already a file: URI, append missing default PRAGMA parameters.
+		for _, param := range [][2]string{
+			{"_busy_timeout=", "_busy_timeout=5000"},
+			{"_journal_mode=", "_journal_mode=WAL"},
+			{"_synchronous=", "_synchronous=NORMAL"},
+			{"_foreign_keys=", "_foreign_keys=1"},
+		} {
+			if !strings.Contains(connStr, param[0]) {
+				sep := "?"
+				if strings.Contains(connStr, "?") {
+					sep = "&"
+				}
+				connStr += sep + param[1]
 			}
 		}
 	}
@@ -238,11 +277,24 @@ func (db *DB) InitSchema(ctx context.Context) error {
 	_, _ = db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN review_reason TEXT NOT NULL DEFAULT '';`)
 	_, _ = db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN vote_average REAL NOT NULL DEFAULT 0;`)
 	_, _ = db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN vote_count INTEGER NOT NULL DEFAULT 0;`)
-	_, _ = db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN localization_fingerprint TEXT NOT NULL DEFAULT '';`)
+	if _, err := db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN localization_fingerprint TEXT NOT NULL DEFAULT '';`); err != nil {
+		rows, checkErr := db.db.QueryContext(ctx, `SELECT localization_fingerprint FROM movies LIMIT 0`)
+		if checkErr != nil {
+			return fmt.Errorf("add localization_fingerprint: %w", err)
+		}
+		rows.Close()
+	}
 	if _, err := db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN review_candidate TEXT DEFAULT NULL;`); err != nil {
 		rows, checkErr := db.db.QueryContext(ctx, `SELECT review_candidate FROM movies LIMIT 0`)
 		if checkErr != nil {
 			return fmt.Errorf("add review_candidate: %w", err)
+		}
+		rows.Close()
+	}
+	if _, err := db.db.ExecContext(ctx, `ALTER TABLE movies ADD COLUMN rating_checked_at INTEGER NOT NULL DEFAULT 0;`); err != nil {
+		rows, checkErr := db.db.QueryContext(ctx, `SELECT rating_checked_at FROM movies LIMIT 0`)
+		if checkErr != nil {
+			return fmt.Errorf("add rating_checked_at: %w", err)
 		}
 		rows.Close()
 	}
@@ -255,7 +307,7 @@ func (db *DB) InitSchema(ctx context.Context) error {
 }
 
 func (db *DB) GetAllMovies(ctx context.Context) ([]Movie, error) {
-	query := `SELECT rowid, filename, COALESCE(tmdb_id, 0), title_ua, title_en, year, genres, "cast", plot, poster_url, local_poster_path, COALESCE(media_type, ''), COALESCE(recognition_source, ''), COALESCE(recognition_confidence, 0), COALESCE(verification_score, 0), COALESCE(needs_review, 0), COALESCE(review_reason, ''), COALESCE(vote_average, 0), COALESCE(vote_count, 0) FROM movies ORDER BY rowid ASC`
+	query := `SELECT ` + movieSelectColumns + ` FROM movies ORDER BY rowid ASC`
 	rows, err := db.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("GetAllMovies query failed: %w", err)
@@ -288,7 +340,7 @@ func (db *DB) GetAllMovies(ctx context.Context) ([]Movie, error) {
 // ForEachRecognizedLocalization streams only the fields needed to find stored
 // movies requiring localization. The callback must not issue another DB query.
 func (db *DB) ForEachRecognizedLocalization(ctx context.Context, visit func(filename, titleUA, plot string) error) error {
-	rows, err := db.db.QueryContext(ctx, `SELECT filename, tmdb_id, media_type, title_ua, title_en, plot, localization_fingerprint FROM movies WHERE tmdb_id > 0 ORDER BY rowid ASC`)
+	rows, err := db.db.QueryContext(ctx, `SELECT filename, COALESCE(tmdb_id, 0), COALESCE(media_type, ''), COALESCE(title_ua, ''), COALESCE(title_en, ''), COALESCE(plot, ''), COALESCE(localization_fingerprint, '') FROM movies WHERE COALESCE(tmdb_id, 0) > 0 ORDER BY rowid ASC`)
 	if err != nil {
 		return fmt.Errorf("localization candidates query failed: %w", err)
 	}
@@ -319,21 +371,71 @@ func (db *DB) SaveMovie(ctx context.Context, m Movie) error {
 	return db.SaveMoviesBatch(ctx, []Movie{m})
 }
 
-// PatchMovie updates only non-zero / non-empty fields on an existing row.
-// Inserts a new row when the filename is not present yet.
+// PatchMovie atomically updates only non-zero / non-empty fields on an existing row
+// under db.posterMu, isolating metadata on typed identity changes and blocking
+// unresolved overwrites of recognized records. Inserts a new row when missing.
 func (db *DB) PatchMovie(ctx context.Context, patch Movie) error {
 	if patch.Filename == "" {
 		return fmt.Errorf("PatchMovie: filename required")
 	}
-	existing, err := db.GetMovieByFilename(ctx, patch.Filename)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	db.posterMu.Lock()
+	defer db.posterMu.Unlock()
+
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("PatchMovie begin tx %q: %w", patch.Filename, err)
+	}
+	defer tx.Rollback()
+
+	existing, err := getMovieByFilename(ctx, tx, patch.Filename)
 	if err != nil {
 		return fmt.Errorf("PatchMovie lookup %q: %w", patch.Filename, err)
 	}
-	if existing == nil {
-		return db.SaveMovie(ctx, patch)
+
+	target := patch
+	if existing != nil {
+		if existing.TmdbID > 0 && patch.TmdbID == 0 && (patch.NeedsReview || patch.ReviewReason == "unresolved") {
+			return fmt.Errorf("PatchMovie: cannot overwrite recognized movie %q with unresolved state", patch.Filename)
+		}
+		identityChanged := patch.TmdbID > 0 && (patch.TmdbID != existing.TmdbID ||
+			(existing.MediaType != "" && patch.MediaType != "" && patch.MediaType != existing.MediaType))
+		if !identityChanged {
+			target = mergeMoviePatch(*existing, patch)
+		}
 	}
-	merged := mergeMoviePatch(*existing, patch)
-	return db.SaveMovie(ctx, merged)
+
+	_, err = tx.ExecContext(ctx, movieUpsertQuery,
+		target.Filename, target.TmdbID, target.TitleUA, target.TitleEN, target.Year,
+		target.Genres, target.Cast, target.Plot, target.PosterURL, target.LocalPosterPath, target.MediaType,
+		target.RecognitionSource, target.RecognitionConfidence, target.VerificationScore, normalizedNeedsReview(target), target.ReviewReason,
+		target.VoteAverage, target.VoteCount,
+	)
+	if err != nil {
+		return fmt.Errorf("PatchMovie upsert %q: %w", patch.Filename, err)
+	}
+
+	retireConfirmation := false
+	if active := db.confirmations[patch.Filename]; active != nil {
+		current, err := getMovieByFilename(ctx, tx, patch.Filename)
+		if err != nil {
+			return err
+		}
+		if current == nil || *active != candidatePosterOrigin(*current) {
+			retireConfirmation = true
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("PatchMovie commit %q: %w", patch.Filename, err)
+	}
+	if retireConfirmation {
+		delete(db.confirmations, patch.Filename)
+	}
+	return nil
 }
 
 func mergeMoviePatch(base, patch Movie) Movie {
@@ -565,10 +667,13 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, confirmation 
 			utils.LoggerWithTrace(ctx).Debug("batch_insert_cancelled", slog.Any("error", err))
 			return nil, err
 		}
+		if m.Filename == "" {
+			return nil, fmt.Errorf("saveMoviesBatch: filename required")
+		}
 
 		if unconfirmedOnly[m.Filename] {
 			var confirmed bool
-			err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM movies WHERE filename = ? AND tmdb_id > 0)", m.Filename).Scan(&confirmed)
+			err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM movies WHERE filename = ? AND COALESCE(tmdb_id, 0) > 0)", m.Filename).Scan(&confirmed)
 			if err != nil {
 				return nil, fmt.Errorf("recognition guard failed: %w", err)
 			}
@@ -649,6 +754,11 @@ func (db *DB) saveMoviesBatch(ctx context.Context, movies []Movie, confirmation 
 			db.confirmations = make(map[string]*CandidateConfirmation)
 		}
 		db.confirmations[confirmation.filename] = confirmation
+		db.confirmSeq++
+		if db.confirmedAt == nil {
+			db.confirmedAt = make(map[string]uint64)
+		}
+		db.confirmedAt[confirmation.filename] = db.confirmSeq
 		db.activeConfirmations++
 	}
 	for _, event := range candidateEvents {
@@ -679,7 +789,7 @@ func (db *DB) GetMovieAndReviewCandidate(ctx context.Context, filename string) (
 }
 
 func getMovieAndReviewCandidate(ctx context.Context, queryer movieQueryer, filename string, includeCandidate bool) (*Movie, sql.NullString, error) {
-	query := `SELECT rowid, filename, COALESCE(tmdb_id, 0), title_ua, title_en, year, genres, "cast", plot, poster_url, local_poster_path, COALESCE(media_type, ''), COALESCE(recognition_source, ''), COALESCE(recognition_confidence, 0), COALESCE(verification_score, 0), COALESCE(needs_review, 0), COALESCE(review_reason, ''), COALESCE(vote_average, 0), COALESCE(vote_count, 0)`
+	query := `SELECT ` + movieSelectColumns
 	if includeCandidate {
 		query += `, review_candidate`
 	}
@@ -706,7 +816,7 @@ func getMovieAndReviewCandidate(ctx context.Context, queryer movieQueryer, filen
 	return &m, raw, nil
 }
 
-// CleanMissingMovies та CleanOrphanPosters — нижче.
+// CleanMissingMovies removes rows whose normalized filename is absent from actualFiles.
 func (db *DB) CleanMissingMovies(ctx context.Context, actualFiles []string) (int, error) {
 	actualMap := make(map[string]bool)
 	for _, f := range actualFiles {
@@ -719,11 +829,15 @@ func (db *DB) CleanMissingMovies(ctx context.Context, actualFiles []string) (int
 	defer rows.Close()
 	var toDelete []string
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		var fname string
-		if err := rows.Scan(&fname); err == nil {
-			if !actualMap[fname] {
-				toDelete = append(toDelete, fname)
-			}
+		if err := rows.Scan(&fname); err != nil {
+			return 0, fmt.Errorf("CleanMissingMovies scan failed: %w", err)
+		}
+		if !actualMap[filepath.ToSlash(fname)] {
+			toDelete = append(toDelete, fname)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -733,21 +847,66 @@ func (db *DB) CleanMissingMovies(ctx context.Context, actualFiles []string) (int
 	return len(deleted), err
 }
 
-// DeleteMissingMovieKeys removes only the keys selected from a verified scan.
+// ConfirmationEpoch returns the current candidate confirmation sequence number.
+func (db *DB) ConfirmationEpoch() uint64 {
+	db.posterMu.Lock()
+	defer db.posterMu.Unlock()
+	return db.confirmSeq
+}
+
+// DeleteMissingMovieKeys removes only the keys selected from a verified scan,
+// excluding any key with an active candidate confirmation session.
 func (db *DB) DeleteMissingMovieKeys(ctx context.Context, keys []string) ([]string, error) {
+	return db.deleteMissingMovieKeys(ctx, keys, 0, false)
+}
+
+// DeleteMissingMovieKeysSince removes missing keys while skipping any key with
+// an active candidate confirmation or one committed after sinceEpoch.
+func (db *DB) DeleteMissingMovieKeysSince(ctx context.Context, keys []string, sinceEpoch uint64) ([]string, error) {
+	return db.deleteMissingMovieKeys(ctx, keys, sinceEpoch, true)
+}
+
+func (db *DB) deleteMissingMovieKeys(ctx context.Context, keys []string, sinceEpoch uint64, checkEpoch bool) ([]string, error) {
 	if len(keys) == 0 {
 		return nil, ctx.Err()
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	db.posterMu.Lock()
 	defer db.posterMu.Unlock()
+
+	filtered := make([]string, 0, len(keys))
+	for _, fname := range keys {
+		if db.confirmations[fname] != nil {
+			continue
+		}
+		if checkEpoch && db.confirmedAt[fname] > sinceEpoch {
+			continue
+		}
+		filtered = append(filtered, fname)
+	}
+	if len(filtered) == 0 {
+		return nil, ctx.Err()
+	}
+
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, "DELETE FROM movies WHERE filename = ?")
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+
 	var deleted []string
-	for _, fname := range keys {
-		result, err := tx.ExecContext(ctx, "DELETE FROM movies WHERE filename = ?", fname)
+	for _, fname := range filtered {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		result, err := stmt.ExecContext(ctx, fname)
 		if err != nil {
 			slog.Warn("clean_missing_delete_failed",
 				slog.String("file", fname), slog.Any("error", err))
@@ -770,6 +929,91 @@ func (db *DB) DeleteMissingMovieKeys(ctx context.Context, keys []string) ([]stri
 	return deleted, nil
 }
 
+// GetRatingCheckedAt returns the last rating-check unix timestamps for
+// recognized records that still have zero votes.
+func (db *DB) GetRatingCheckedAt(ctx context.Context) (map[string]int64, error) {
+	rows, err := db.db.QueryContext(ctx, `SELECT filename, COALESCE(rating_checked_at, 0) FROM movies WHERE COALESCE(tmdb_id, 0) > 0 AND COALESCE(vote_count, 0) = 0 AND COALESCE(rating_checked_at, 0) > 0`)
+	if err != nil {
+		return nil, fmt.Errorf("GetRatingCheckedAt query failed: %w", err)
+	}
+	defer rows.Close()
+	result := make(map[string]int64)
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var filename string
+		var checkedAt int64
+		if err := rows.Scan(&filename, &checkedAt); err != nil {
+			return nil, fmt.Errorf("GetRatingCheckedAt scan failed: %w", err)
+		}
+		result[filename] = checkedAt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("GetRatingCheckedAt rows iteration failed: %w", err)
+	}
+	return result, nil
+}
+
+// MarkRatingsChecked records checkedAt for recognized records while their
+// typed TMDB identity remains unchanged.
+func (db *DB) MarkRatingsChecked(ctx context.Context, movies []Movie, checkedAt int64) error {
+	if len(movies) == 0 {
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `UPDATE movies SET rating_checked_at = ? WHERE filename = ? AND COALESCE(tmdb_id, 0) = ? AND COALESCE(media_type, '') = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, m := range movies {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if m.Filename == "" || m.TmdbID <= 0 {
+			continue
+		}
+		if _, err := stmt.ExecContext(ctx, checkedAt, m.Filename, m.TmdbID, m.MediaType); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func cleanPosterKey(path string) string {
+	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path)
+	}
+	return path
+}
+
+func legacyFlatPosterNames(filename string) (string, string) {
+	if filename == "" {
+		return "", ""
+	}
+	flat := strings.NewReplacer("\\", "_", "/", "_").Replace(filename)
+	ext := filepath.Ext(flat)
+	flatStem := flat[:len(flat)-len(ext)]
+	safeName := reLegacyPosterInvalidChars.ReplaceAllString(filepath.Base(flat), "_")
+	var stemName, safeFile string
+	if flatStem != "" {
+		stemName = flatStem + ".jpg"
+	}
+	if safeName != "" {
+		safeFile = safeName + ".jpg"
+	}
+	return stemName, safeFile
+}
+
 func (db *DB) CleanOrphanPosters(ctx context.Context, cfg *config.Config) (int, int, error) {
 	db.posterMu.Lock()
 	defer db.posterMu.Unlock()
@@ -779,7 +1023,12 @@ func (db *DB) CleanOrphanPosters(ctx context.Context, cfg *config.Config) (int, 
 	}
 	entries, err := os.ReadDir(cfg.PostersDir)
 	if err != nil {
-		return 0, 0, nil
+		if errors.Is(err, os.ErrNotExist) {
+			if _, statErr := os.Stat(cfg.PostersDir); errors.Is(statErr, os.ErrNotExist) {
+				return 0, 0, nil
+			}
+		}
+		return 0, 0, err
 	}
 	checkedCount := 0
 	deletedCount := 0
@@ -792,9 +1041,11 @@ func (db *DB) CleanOrphanPosters(ctx context.Context, cfg *config.Config) (int, 
 		}
 		checkedCount++
 		fullPath := filepath.Join(cfg.PostersDir, entry.Name())
-		if !allValid[fullPath] {
+		if !allValid[cleanPosterKey(fullPath)] {
 			if err := os.Remove(fullPath); err == nil {
 				deletedCount++
+			} else if !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("orphan_poster_remove_failed", slog.Any("error", err))
 			}
 		}
 	}
@@ -815,11 +1066,18 @@ func (db *DB) protectedPosterPaths(ctx context.Context, cfg *config.Config) (map
 			return nil, err
 		}
 		if path := cfg.ResolvePosterPath(dbPath.String); path != "" {
-			valid[path] = true
+			valid[cleanPosterKey(path)] = true
 		}
 		ext := filepath.Ext(filename)
 		stem := filename[:len(filename)-len(ext)]
-		valid[filepath.Join(cfg.PostersDir, stem+".jpg")] = true
+		valid[cleanPosterKey(filepath.Join(cfg.PostersDir, stem+".jpg"))] = true
+		flatStem, safeFlat := legacyFlatPosterNames(filename)
+		if flatStem != "" {
+			valid[cleanPosterKey(filepath.Join(cfg.PostersDir, flatStem))] = true
+		}
+		if safeFlat != "" {
+			valid[cleanPosterKey(filepath.Join(cfg.PostersDir, safeFlat))] = true
+		}
 	}
 	return valid, rows.Err()
 }
@@ -847,36 +1105,49 @@ func (db *DB) GetStatsCounts(ctx context.Context) (total, unrec, suspicious int,
 		return 0, 0, 0, fmt.Errorf("failed to get total count: %w", err)
 	}
 
-	// Unrecognized count (tmdb_id = 0)
-	err = db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM movies WHERE tmdb_id = 0").Scan(&unrec)
+	// Unrecognized count (tmdb_id = 0 or NULL)
+	err = db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM movies WHERE COALESCE(tmdb_id, 0) = 0").Scan(&unrec)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("failed to get unrecognized count: %w", err)
 	}
-	err = db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM movies WHERE tmdb_id > 0 AND needs_review != 0").Scan(&suspicious)
+	err = db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM movies WHERE COALESCE(tmdb_id, 0) > 0 AND COALESCE(needs_review, 0) != 0").Scan(&suspicious)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("failed to get suspicious count: %w", err)
 	}
 	return total, unrec, suspicious, nil
 }
 
-// GetMoviesByFilenames returns a map of movies keyed by filename
+// GetMoviesByFilenames returns a map of movies keyed by filename.
 func (db *DB) GetMoviesByFilenames(ctx context.Context, filenames []string) (map[string]Movie, error) {
 	if len(filenames) == 0 {
 		return make(map[string]Movie), nil
 	}
 
-	if len(filenames) > filenameChunkSize {
-		slog.Warn("large_filenames_batch", slog.Int("count", len(filenames)))
+	unique := make([]string, 0, len(filenames))
+	seen := make(map[string]struct{}, len(filenames))
+	for _, fname := range filenames {
+		if _, exists := seen[fname]; exists {
+			continue
+		}
+		seen[fname] = struct{}{}
+		unique = append(unique, fname)
 	}
 
-	result := make(map[string]Movie)
-	for start := 0; start < len(filenames); start += filenameChunkSize {
+	if len(unique) > filenameChunkSize {
+		slog.Warn("large_filenames_batch", slog.Int("count", len(unique)))
+	}
+
+	result := make(map[string]Movie, len(unique))
+	for start := 0; start < len(unique); start += filenameChunkSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		end := start + filenameChunkSize
-		if end > len(filenames) {
-			end = len(filenames)
+		if end > len(unique) {
+			end = len(unique)
 		}
 
-		chunk := filenames[start:end]
+		chunk := unique[start:end]
 		placeholders := make([]string, len(chunk))
 		args := make([]interface{}, len(chunk))
 		for i, fname := range chunk {
@@ -885,7 +1156,7 @@ func (db *DB) GetMoviesByFilenames(ctx context.Context, filenames []string) (map
 		}
 
 		query := fmt.Sprintf(
-			`SELECT rowid, filename, COALESCE(tmdb_id, 0), title_ua, title_en, year, genres, "cast", plot, poster_url, local_poster_path, COALESCE(media_type, ''), COALESCE(recognition_source, ''), COALESCE(recognition_confidence, 0), COALESCE(verification_score, 0), COALESCE(needs_review, 0), COALESCE(review_reason, ''), COALESCE(vote_average, 0), COALESCE(vote_count, 0)
+			`SELECT `+movieSelectColumns+`
 			 FROM movies WHERE filename IN (%s)`,
 			strings.Join(placeholders, ","))
 
@@ -905,8 +1176,7 @@ func (db *DB) GetMoviesByFilenames(ctx context.Context, filenames []string) (map
 					&m.VoteAverage, &m.VoteCount,
 				)
 				if err != nil {
-					slog.Error("storage_scan_error", slog.Any("error", err))
-					continue
+					return fmt.Errorf("GetMoviesByFilenames scan failed: %w", err)
 				}
 				result[m.Filename] = m
 			}

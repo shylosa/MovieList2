@@ -177,8 +177,9 @@ func isAuxiliaryVideo(path, root string) bool {
 }
 
 func (s *Scanner) getLargestVideoInDir(ctx context.Context, dirPath string) (string, FolderEvidence, error) {
-	var largestVideo string
-	var maxSize int64
+	var largestMain, largestAux string
+	maxMainSize := int64(-1)
+	maxAuxSize := int64(-1)
 	var evidence FolderEvidence
 
 	err := filepath.WalkDir(dirPath, func(path string, d os.DirEntry, err error) error {
@@ -194,18 +195,22 @@ func (s *Scanner) getLargestVideoInDir(ctx context.Context, dirPath string) (str
 		if !d.IsDir() {
 			ext := strings.ToLower(filepath.Ext(path))
 			if videoExts[ext] {
-				if isAuxiliaryVideo(path, dirPath) {
-					evidence.AuxiliaryCount++
-				} else {
-					evidence.MainVideos = append(evidence.MainVideos, path)
-				}
 				info, err := d.Info()
 				if err != nil {
 					return err
 				}
-				if info.Size() > maxSize {
-					maxSize = info.Size()
-					largestVideo = path
+				if isAuxiliaryVideo(path, dirPath) {
+					evidence.AuxiliaryCount++
+					if info.Size() > maxAuxSize {
+						maxAuxSize = info.Size()
+						largestAux = path
+					}
+				} else {
+					evidence.MainVideos = append(evidence.MainVideos, path)
+					if info.Size() > maxMainSize {
+						maxMainSize = info.Size()
+						largestMain = path
+					}
 				}
 			}
 		}
@@ -216,5 +221,8 @@ func (s *Scanner) getLargestVideoInDir(ctx context.Context, dirPath string) (str
 		return "", evidence, err
 	}
 
-	return largestVideo, evidence, nil
+	if largestMain != "" {
+		return largestMain, evidence, nil
+	}
+	return largestAux, evidence, nil
 }

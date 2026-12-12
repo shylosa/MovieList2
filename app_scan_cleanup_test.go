@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"movielist-app/internal/scanner"
@@ -157,6 +159,226 @@ func TestScanCleanupSkipsIncompleteSourceSnapshot(t *testing.T) {
 			}
 			if last := a.db.GetState(t.Context(), "last_scan_at"); last != "" {
 				t.Fatalf("last_scan_at advanced: %s", last)
+			}
+		})
+	}
+}
+
+func TestFilterUnprocessedWindowsCaseAndNamespaceSymmetry(t *testing.T) {
+	a, dir := newTestAppDB(t, nil)
+	mediaDir := filepath.Join(dir, "Media")
+	otherDir := filepath.Join(dir, "Extra")
+	a.cfg.MediaFolderPath = mediaDir
+	a.cfg.MediaFolders = []string{mediaDir, otherDir}
+
+	// Build a namespaced key for a file inside otherDir while also testing a
+	// second namespace/case mismatch in mediaDir.
+	otherFile := filepath.Join(otherDir, "Show", "Episode.mkv")
+	otherKey := a.cfg.MediaIdentifier(otherFile)
+	mediaFileLower := filepath.Join(mediaDir, "series", "episode01.mkv")
+	unresolvedFile := filepath.Join(mediaDir, "Unresolved.mkv")
+
+	movies := []storage.Movie{
+		{Filename: "Series/Episode01.mkv", TmdbID: 101, MediaType: "tv"},
+		{Filename: otherKey, TmdbID: 202, MediaType: "tv"},
+		{Filename: "Unresolved.mkv", TmdbID: 0},
+	}
+
+	// Same physical path via otherDir (exact key match) and unresolved file.
+	diskPaths := []string{otherFile, unresolvedFile}
+	if runtime.GOOS == "windows" {
+		// Case difference on Windows must be treated as already recognized.
+		diskPaths = append(diskPaths, mediaFileLower)
+	} else {
+		diskPaths = append(diskPaths, filepath.Join(mediaDir, "Series", "Episode01.mkv"))
+	}
+
+	got := a.filterUnrecognizedPaths(diskPaths, movies)
+	if len(got) != 1 || got[0] != unresolvedFile {
+		t.Fatalf("filterUnrecognizedPaths() = %v, want [%s]", got, unresolvedFile)
+	}
+
+	// Namespace symmetry: a stored source:<sha256>/Movie.mkv key whose root is
+	// also the primary media folder must match the legacy path without duplicating.
+	primaryVideo := filepath.Join(mediaDir, "LegacyVsSource.mkv")
+	a.cfg.MediaFolderPath = ""
+	namespacedKey := a.cfg.MediaIdentifier(primaryVideo)
+	a.cfg.MediaFolderPath = mediaDir
+	if !strings.HasPrefix(namespacedKey, "source:") {
+		t.Fatalf("expected namespaced key, got %q", namespacedKey)
+	}
+	got = a.filterUnrecognizedPaths([]string{primaryVideo}, []storage.Movie{
+		{Filename: namespacedKey, TmdbID: 303, MediaType: "movie"},
+	})
+	if len(got) != 0 {
+		t.Fatalf("filterUnrecognizedPaths(namespace symmetry) = %v, want empty", got)
+	}
+}
+
+func TestScanCleanupPreservesOldMediaFolderAfterSetMediaFolder(t *testing.T) {
+	a, dir := newTestAppDB(t, nil)
+	oldDir := filepath.Join(dir, "OldRoot")
+	newDir := filepath.Join(dir, "NewRoot")
+	postersDir := filepath.Join(dir, "posters")
+	for _, d := range []string{oldDir, newDir, postersDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.cfg.BaseDir = dir
+	a.cfg.MediaFolderPath = oldDir
+	a.cfg.PostersDir = postersDir
+
+	legacyMovie := storage.Movie{
+		Filename:  "LegacyFilm.mkv",
+		TmdbID:    1001,
+		MediaType: "movie",
+		TitleUA:   "Старий фільм",
+		TitleEN:   "Legacy Film",
+		VoteCount: 10,
+	}
+	if err := a.db.SaveMovie(t.Context(), legacyMovie); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.setMediaFolder(newDir); err != nil {
+		t.Fatalf("setMediaFolder() error = %v", err)
+	}
+	if a.cfg.MediaFolderPath != oldDir {
+		t.Fatalf("legacy anchor lost: MediaFolderPath = %q, want %q", a.cfg.MediaFolderPath, oldDir)
+	}
+	if len(a.cfg.MediaFolders) != 1 || a.cfg.MediaFolders[0] != newDir {
+		t.Fatalf("MediaFolders = %v, want [%s]", a.cfg.MediaFolders, newDir)
+	}
+	hasOld, hasNew := false, false
+	for _, src := range a.cfg.MediaSources {
+		if strings.EqualFold(src, oldDir) {
+			hasOld = true
+		}
+		if strings.EqualFold(src, newDir) {
+			hasNew = true
+		}
+	}
+	if !hasOld || !hasNew {
+		t.Fatalf("MediaSources = %v, want both %q and %q", a.cfg.MediaSources, oldDir, newDir)
+	}
+
+	// Put a recognized file in newDir and run a scan; LegacyFilm.mkv from oldDir must survive.
+	newVideo := filepath.Join(newDir, "NewFilm.mkv")
+	if err := os.WriteFile(newVideo, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newKey := a.getFileIdentifier(newVideo)
+	if err := a.db.SaveMovie(t.Context(), storage.Movie{
+		Filename:  newKey,
+		TmdbID:    2002,
+		MediaType: "movie",
+		TitleUA:   "Новий фільм",
+		TitleEN:   "New Film",
+		VoteCount: 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	a.RunScan()
+	a.wg.Wait()
+
+	assertMovieFieldsPreserved(t, a, legacyMovie)
+}
+
+func TestScanCleanupExcludesConfirmTMDBCandidateKeys(t *testing.T) {
+	for _, mode := range []string{"active_confirmation", "completed_during_scan"} {
+		t.Run(mode, func(t *testing.T) {
+			a, dir := newTestAppDB(t, nil)
+			mediaDir := filepath.Join(dir, "media")
+			postersDir := filepath.Join(dir, "posters")
+			for _, d := range []string{mediaDir, postersDir} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.cfg.BaseDir = dir
+			a.cfg.MediaFolderPath = mediaDir
+			a.cfg.PostersDir = postersDir
+			a.cfg.TMDBAPIKey = "test-key"
+
+			presentFile := filepath.Join(mediaDir, "Present.mkv")
+			if err := os.WriteFile(presentFile, []byte("video"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// Seed Present.mkv (with VoteCount: 0 so backfill hits TMDB and gives us a deterministic pause point),
+			// Ghost.mkv (absent from disk -> placed into cleanup.missing), and TrulyGone.mkv (also missing -> should be deleted).
+			if err := a.db.SaveMoviesBatch(t.Context(), []storage.Movie{
+				{Filename: "Present.mkv", TmdbID: 100, MediaType: "movie", TitleUA: "Наявний", VoteCount: 0},
+				{Filename: "Ghost.mkv", TmdbID: 0, TitleUA: "Ghost.mkv"},
+				{Filename: "TrulyGone.mkv", TmdbID: 0, TitleUA: "TrulyGone.mkv"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			backfillEntered := make(chan struct{})
+			backfillRelease := make(chan struct{})
+			var once sync.Once
+			posterRelease := make(chan struct{})
+			unblockPoster := sync.OnceFunc(func() { close(posterRelease) })
+
+			a.tmdbClient = tmdb.NewClient(a.cfg)
+			t.Cleanup(func() { unblockPoster(); a.tmdbClient.Close() })
+			a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.HasPrefix(r.URL.Path, "/3/movie/100") {
+					once.Do(func() { close(backfillEntered) })
+					<-backfillRelease
+					return fixtureResponse(`{"id":100,"title":"Present","original_title":"Present","vote_average":7.0,"vote_count":50}`)
+				}
+				if strings.HasPrefix(r.URL.Path, "/3/movie/777") {
+					poster := ""
+					if mode == "active_confirmation" {
+						poster = "/ghost.jpg"
+					}
+					return confirmFixtureDetails(r, "Привид", "Український опис фільму.", poster)
+				}
+				if strings.HasPrefix(r.URL.Path, "/t/p/") {
+					<-posterRelease
+					return fixtureResponse("poster-bytes")
+				}
+				return fixtureResponse(`{"results":[]}`)
+			}))
+
+			scanFinished := make(chan struct{}, 1)
+			a.eventEmitter = func(_ context.Context, name string, _ ...interface{}) {
+				if name == "scan-finished" {
+					select {
+					case scanFinished <- struct{}{}:
+					default:
+					}
+				}
+			}
+
+			a.RunScan()
+			<-backfillEntered
+
+			// Confirm Ghost.mkv AFTER planScanCleanup already added it to cleanup.missing.
+			if err := a.ConfirmTMDBCandidate(CandidateConfirmRequest{
+				Filename:  "Ghost.mkv",
+				TMDBID:    777,
+				MediaType: "movie",
+			}); err != nil {
+				close(backfillRelease)
+				t.Fatalf("ConfirmTMDBCandidate() error = %v", err)
+			}
+
+			close(backfillRelease)
+			<-scanFinished
+			unblockPoster()
+			a.wg.Wait()
+
+			kept, err := a.db.GetMovieByFilename(t.Context(), "Ghost.mkv")
+			if err != nil || kept == nil || kept.TmdbID != 777 {
+				t.Fatalf("confirmed movie Ghost.mkv was deleted by scan cleanup: movie=%+v err=%v", kept, err)
+			}
+			gone, err := a.db.GetMovieByFilename(t.Context(), "TrulyGone.mkv")
+			if err != nil || gone != nil {
+				t.Fatalf("unconfirmed missing movie TrulyGone.mkv was not deleted: movie=%+v err=%v", gone, err)
 			}
 		})
 	}

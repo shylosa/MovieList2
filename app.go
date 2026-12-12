@@ -624,6 +624,9 @@ func (a *App) setMediaFolderWithContext(ctx context.Context, path string) (strin
 		return "", fmt.Errorf("cannot change media folder while scanning")
 	}
 	path = filepath.Clean(path)
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", fmt.Errorf("selected media folder: %w", err)
@@ -631,13 +634,54 @@ func (a *App) setMediaFolderWithContext(ctx context.Context, path string) (strin
 	if !info.IsDir() {
 		return "", fmt.Errorf("selected media path is not a directory")
 	}
-	if err := a.db.SetState(ctx, "media_folder_path", path); err != nil {
+	a.cfgMu.RLock()
+	prevRoot := ""
+	var prevFolders, sources []string
+	if a.cfg != nil {
+		prevRoot = a.cfg.MediaFolderPath
+		prevFolders = append([]string(nil), a.cfg.MediaFolders...)
+		sources = append([]string(nil), a.cfg.MediaSources...)
+	}
+	a.cfgMu.RUnlock()
+
+	anchor := strings.TrimSpace(prevRoot)
+	if anchor != "" {
+		if abs, err := filepath.Abs(anchor); err == nil {
+			anchor = abs
+		} else {
+			anchor = filepath.Clean(anchor)
+		}
+	}
+	if anchor == "" {
+		anchor = path
+	}
+	appendUniqueRoot := func(list []string, root string) []string {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			return list
+		}
+		if abs, err := filepath.Abs(root); err == nil {
+			root = abs
+		} else {
+			root = filepath.Clean(root)
+		}
+		for _, old := range list {
+			if strings.EqualFold(filepath.Clean(old), root) {
+				return list
+			}
+		}
+		return append(list, root)
+	}
+	sources = appendUniqueRoot(sources, anchor)
+	for _, oldFolder := range prevFolders {
+		sources = appendUniqueRoot(sources, oldFolder)
+	}
+	sources = appendUniqueRoot(sources, path)
+
+	if err := a.db.SetState(ctx, "media_folder_path", anchor); err != nil {
 		return "", fmt.Errorf("save selected media folder: %w", err)
 	}
-	a.cfgMu.RLock()
-	sources := append([]string(nil), a.cfg.MediaSources...)
-	a.cfgMu.RUnlock()
-	state, err := json.Marshal(savedScanFolders{Root: path, Folders: []string{path}, Sources: sources})
+	state, err := json.Marshal(savedScanFolders{Root: anchor, Folders: []string{path}, Sources: sources})
 	if err != nil {
 		return "", err
 	}
@@ -645,11 +689,14 @@ func (a *App) setMediaFolderWithContext(ctx context.Context, path string) (strin
 		return "", err
 	}
 	a.cfgMu.Lock()
-	a.cfg.MediaFolderPath = path
-	a.cfg.MediaFolders = []string{path}
+	if a.cfg != nil {
+		a.cfg.MediaFolderPath = anchor
+		a.cfg.MediaFolders = []string{path}
+		a.cfg.MediaSources = sources
+	}
 	a.cfgMu.Unlock()
 	if a.tmdbClient != nil {
-		a.tmdbClient.SetMediaRoot(path)
+		a.tmdbClient.SetMediaRoots(anchor, append([]string{path}, sources...))
 	}
 	slog.Info("media_folder_selected", slog.String("path", path))
 	return path, nil
@@ -1171,6 +1218,7 @@ func (a *App) RunScan() {
 		utils.LoggerWithTrace(scanCtx).Info("scan_stage_completed", "stage", "disk_walk",
 			"duration_ms", time.Since(diskStarted).Milliseconds())
 
+		confirmEpoch := a.db.ConfirmationEpoch()
 		catalog, catalogErr := a.db.GetAllMovies(scanCtx)
 		cleanup = a.planScanCleanup(sources, diskPaths, catalog)
 		if diskErr != nil {
@@ -1230,7 +1278,8 @@ func (a *App) RunScan() {
 
 		// Cleanup is the last destructive stage. An authorization failure or
 		// incomplete recognition leaves the pre-scan catalogue intact.
-		deleted, err := a.db.DeleteMissingMovieKeys(scanCtx, cleanup.missing)
+		// Exclude keys confirmed during this scan or with active confirmation sessions.
+		deleted, err := a.db.DeleteMissingMovieKeysSince(scanCtx, cleanup.missing, confirmEpoch)
 		if err != nil {
 			scanOutcome, catalogCleanup = "storage_error", "failed"
 			utils.LoggerWithTrace(scanCtx).Warn("clean_missing_movies_failed", "error", err)
@@ -1266,12 +1315,11 @@ func (a *App) backfillMissingRatings(ctx context.Context) error {
 	return a.backfillCatalogRatings(ctx, movies, nil)
 }
 
+const ratingBackfillCooldown = 7 * 24 * time.Hour
+
 func (a *App) backfillCatalogRatings(ctx context.Context, movies []storage.Movie, skip map[string]bool) error {
-	patches := make([]storage.Movie, 0)
+	var candidates []storage.Movie
 	for _, movie := range movies {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		if skip[movie.Filename] || movie.TmdbID <= 0 || movie.VoteCount > 0 {
 			continue
 		}
@@ -1279,6 +1327,29 @@ func (a *App) backfillCatalogRatings(ctx context.Context, movies []storage.Movie
 		if mediaType != tmdb.MediaTypeMovie && mediaType != tmdb.MediaTypeTV {
 			continue
 		}
+		candidates = append(candidates, movie)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	checkedAt, err := a.db.GetRatingCheckedAt(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	cutoff := now - int64(ratingBackfillCooldown.Seconds())
+
+	patches := make([]storage.Movie, 0)
+	checked := make([]storage.Movie, 0, len(candidates))
+	for _, movie := range candidates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if ts := checkedAt[movie.Filename]; ts > cutoff {
+			continue
+		}
+		mediaType := tmdb.MediaType(movie.MediaType)
 		fileCtx := utils.LogScope(ctx, nil, "file_key", utils.FileKey(movie.Filename), "scan_phase", "rating_backfill")
 		details, err := a.tmdbClient.GetCandidateDetails(fileCtx, mediaType, movie.TmdbID)
 		if err != nil {
@@ -1291,16 +1362,23 @@ func (a *App) backfillCatalogRatings(ctx context.Context, movies []storage.Movie
 			utils.LoggerWithTrace(ctx).Debug("rating_backfill_item_failed", slog.String("file", movie.Filename), slog.Any("error", err))
 			continue
 		}
-		movie.VoteAverage, movie.VoteCount = details.VoteAverage, details.VoteCount
-		patches = append(patches, movie)
+		checked = append(checked, movie)
+		if details.VoteCount != movie.VoteCount || details.VoteAverage != movie.VoteAverage {
+			movie.VoteAverage, movie.VoteCount = details.VoteAverage, details.VoteCount
+			patches = append(patches, movie)
+		}
 	}
-	if len(patches) == 0 {
-		return nil
+	if len(patches) > 0 {
+		if err := a.db.SaveMoviesBatch(ctx, patches); err != nil {
+			return err
+		}
+		utils.LoggerWithTrace(ctx).Info("rating_backfill_completed", slog.Int("updated", len(patches)))
 	}
-	if err := a.db.SaveMoviesBatch(ctx, patches); err != nil {
-		return err
+	if len(checked) > 0 {
+		if err := a.db.MarkRatingsChecked(ctx, checked, now); err != nil {
+			return err
+		}
 	}
-	utils.LoggerWithTrace(ctx).Info("rating_backfill_completed", slog.Int("updated", len(patches)))
 	return nil
 }
 
@@ -2135,20 +2213,32 @@ func (a *App) filterUnprocessed(ctx context.Context, diskPaths []string) []strin
 }
 
 func (a *App) filterUnrecognizedPaths(diskPaths []string, movies []storage.Movie) []string {
+	cfg := a.configSnapshot()
 	recognized := make(map[string]bool, len(movies))
+	recognizedPaths := make(map[string]bool, len(movies))
 	for _, m := range movies {
-		// Файл вважається розпізнаним, ТІЛЬКИ якщо ми знайшли його в TMDB (є ID)
+		// A file counts as recognized only when it has a confirmed TMDB ID.
 		if m.TmdbID > 0 {
 			recognized[m.Filename] = true
+			if cfg != nil {
+				if resolved, ok := cfg.ScannedMediaPath(m.Filename); ok {
+					recognizedPaths[scanPathKey(resolved)] = true
+				}
+			}
 		}
 	}
 
 	var result []string
 	for _, p := range diskPaths {
-		fname := a.getFileIdentifier(p)
-		if !recognized[fname] {
+		fname := p
+		if cfg != nil {
+			fname = cfg.MediaIdentifier(p)
+		}
+		pathKey := scanPathKey(p)
+		if !recognized[fname] && !recognizedPaths[pathKey] {
 			result = append(result, p)
 			recognized[fname] = true
+			recognizedPaths[pathKey] = true
 		}
 	}
 	return result

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -627,5 +628,80 @@ func TestVariantsReverseFallbackAfterWeakResults(t *testing.T) {
 	}
 	if got := cleanCandidateFilenameTitle("Iz.Tmy.2O16.D.avi"); got != "Iz Tmy" {
 		t.Fatalf("technical year tail remained: %q", got)
+	}
+}
+
+func TestBackfillZeroVoteTVDoesNotRepeatOnSecondScan(t *testing.T) {
+	a, dir := newTestAppDB(t, nil)
+	mediaDir := filepath.Join(dir, "media")
+	postersDir := filepath.Join(dir, "posters")
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(postersDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a.cfg.BaseDir = dir
+	a.cfg.MediaFolderPath = mediaDir
+	a.cfg.PostersDir = postersDir
+	a.cfg.TMDBAPIKey = "test-key"
+
+	showPath := filepath.Join(mediaDir, "How.to.Get.to.Heaven.From.Belfast.S01E01.mkv")
+	if err := os.WriteFile(showPath, []byte("episode"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.SaveMovie(t.Context(), storage.Movie{
+		Filename:  "How.to.Get.to.Heaven.From.Belfast.S01E01.mkv",
+		TmdbID:    246810,
+		MediaType: "tv",
+		TitleUA:   "Як потрапити на небеса з Белфаста",
+		TitleEN:   "How to Get to Heaven from Belfast",
+		Plot:      "Український опис серіалу.",
+		VoteCount: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := 0
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+	a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return fixtureResponse(`{"id":246810,"name":"How to Get to Heaven from Belfast","original_name":"How to Get to Heaven from Belfast","vote_average":0,"vote_count":0}`)
+	}))
+
+	// First scan checks TMDB once and records rating_checked_at without looping.
+	a.RunScan()
+	a.wg.Wait()
+	if requests != 1 {
+		t.Fatalf("first scan TMDB requests = %d, want 1", requests)
+	}
+
+	// Second scan must make 0 TMDB requests for the zero-vote TV entry.
+	requests = 0
+	a.RunScan()
+	a.wg.Wait()
+	if requests != 0 {
+		t.Fatalf("second scan TMDB requests = %d, want 0", requests)
+	}
+
+	// Changing typed identity must reset rating_checked_at so the new ID is checked once.
+	if err := a.db.SaveMovie(t.Context(), storage.Movie{
+		Filename:  "How.to.Get.to.Heaven.From.Belfast.S01E01.mkv",
+		TmdbID:    246811,
+		MediaType: "tv",
+		TitleUA:   "Інший серіал",
+		TitleEN:   "Other Show",
+		Plot:      "Опис іншого серіалу.",
+		VoteCount: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requests = 0
+	if err := a.backfillMissingRatings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 {
+		t.Fatalf("after identity change TMDB requests = %d, want 1", requests)
 	}
 }
