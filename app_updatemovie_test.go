@@ -369,3 +369,57 @@ func TestFetchByIMDBSupportsTVResult(t *testing.T) {
 		t.Fatalf("unexpected TV result: %+v", info)
 	}
 }
+
+func TestUpdateMovie_IMDBHintPreferredTypeSelectsTVWhenBothPresent(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/find/tt1234567":
+			_, _ = io.WriteString(w, `{"movie_results":[{"id":101,"title":"Dual Movie"}],"tv_results":[{"id":202,"name":"Dual Series"}]}`)
+		case "/3/movie/101":
+			_, _ = io.WriteString(w, `{"id":101,"title":"Фільм двійник","original_title":"Dual Movie","release_date":"2020-01-01","overview":"Український опис фільму.","credits":{"cast":[]}}`)
+		case "/3/tv/202":
+			_, _ = io.WriteString(w, `{"id":202,"name":"Серіал двійник","original_name":"Dual Series","first_air_date":"2021-01-01","overview":"Український опис серіалу.","credits":{"cast":[]}}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+
+	tempDB := filepath.Join(t.TempDir(), "movies.db")
+	db, err := storage.New(tempDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewApp()
+	app.db = db
+	app.cfg = &config.Config{TMDBAPIKey: "fake-key", PostersDir: t.TempDir()}
+	app.tmdbClient = tmdb.NewClient(app.cfg)
+	app.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
+
+	// With mediaType="tv", manual IMDb /find must prefer TvResults[0] over MovieResults[0].
+	if err := app.updateMovieWithMediaType(ctx, "dual-tv.mkv", "tt1234567", "tv"); err != nil {
+		t.Fatalf("updateMovieWithMediaType(tv) failed: %v", err)
+	}
+	tvRec, err := db.GetMovieByFilename(ctx, "dual-tv.mkv")
+	if err != nil || tvRec == nil || tvRec.TmdbID != 202 || tvRec.MediaType != "tv" {
+		t.Fatalf("got TV record %+v err=%v, want tv:202", tvRec, err)
+	}
+
+	// Default/empty mediaType preserves backwards-compatible movie-first order.
+	if err := app.updateMovieWithMediaType(ctx, "dual-default.mkv", "tt1234567", ""); err != nil {
+		t.Fatalf("updateMovieWithMediaType(default) failed: %v", err)
+	}
+	movieRec, err := db.GetMovieByFilename(ctx, "dual-default.mkv")
+	if err != nil || movieRec == nil || movieRec.TmdbID != 101 || movieRec.MediaType != "movie" {
+		t.Fatalf("got default record %+v err=%v, want movie:101", movieRec, err)
+	}
+}

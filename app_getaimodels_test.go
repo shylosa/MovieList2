@@ -61,7 +61,7 @@ func TestModelSelectionsLocalAndCatalogFailurePreservesSelection(t *testing.T) {
 		if req.URL.Path != "/v1/language-models" {
 			t.Errorf("path=%s", req.URL.Path)
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":[{"id":"grok-3-mini","input_modalities":["text"],"output_modalities":["text"]},{"id":"grok-text","aliases":["grok-text-latest"],"input_modalities":["text","image"],"output_modalities":["text"]},{"id":"grok-image","input_modalities":["text"],"output_modalities":["image"]},{"id":"grok-reasoning-only","input_modalities":["text"],"output_modalities":["text"],"capabilities":{"reasoning_effort":["low","high"]}}]}`)), Header: make(http.Header)}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":[{"id":"grok-3-mini","input_modalities":["text"],"output_modalities":["text"],"capabilities":{"reasoning_effort":["low","high"]}},{"id":"grok-text","aliases":["grok-text-latest"],"input_modalities":["text","image"],"output_modalities":["text"]},{"id":"grok-image","input_modalities":["text"],"output_modalities":["image"]},{"id":"grok-reasoning-only","input_modalities":["text"],"output_modalities":["text"],"capabilities":{"reasoning_effort":["high"]}}]}`)), Header: make(http.Header)}, nil
 	})}
 	if len(app.GetModelSelections()["gemini"].Current) != 2 || calls.Load() != 0 {
 		t.Fatal("opening settings called API")
@@ -73,7 +73,7 @@ func TestModelSelectionsLocalAndCatalogFailurePreservesSelection(t *testing.T) {
 		t.Fatal("save called API")
 	}
 	catalog, err := app.GetGrokModelCatalog()
-	if err != nil || len(catalog.Available) != 3 {
+	if err != nil || len(catalog.Available) != 3 || !slices.Contains(catalog.Available, "grok-3-mini") {
 		t.Fatalf("catalog=%+v err=%v", catalog, err)
 	}
 	if err := app.SetProviderModels("grok", []string{"grok-text-latest", "grok-3-mini"}); err != nil {

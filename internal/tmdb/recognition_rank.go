@@ -87,6 +87,9 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 		if query.source == "folder_context" {
 			continue // A contradictory basename must supply its own proof.
 		}
+		if query.source == "weak_episode_folder" && p.key.kind != MediaTypeTV {
+			continue // Guarded single-episode fallback only authorizes exact TV matches.
+		}
 		recovery := query.source == "reverse_transliteration" || query.source == "plural_normalization" ||
 			query.source == "cleaned_basename" || query.source == "ocr_cleaned_basename"
 		for _, title := range titles {
@@ -95,6 +98,9 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 				proof = cross
 			}
 			proof.source, proof.query = query.source+":"+title.source, query.title
+			if query.source == "weak_episode_folder" && proof.class != titleExact {
+				continue
+			}
 			if recovery && (proof.class != titleExact || verified && strings.HasPrefix(title.source, "search_")) {
 				continue
 			}
@@ -611,8 +617,12 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 		}
 		return recognitionDecision{}
 	}
+	weakEpisode := strings.HasPrefix(best.proof.source, "weak_episode_folder:")
 	if statistical && !newest && !numericTitle && best.proof.class >= titleExact && !reviewCompetitor {
 		decision := recognitionDecision{winner: best, statistical: true}
+		if weakEpisode {
+			decision.review = "weak_episode_number"
+		}
 		r.logVoteDecision(finalists, decision, competitors, "dominant_vote_count")
 		return decision
 	}
@@ -652,6 +662,9 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 		r.logVoteDecision(finalists, recognitionDecision{winner: best, review: "ambiguous_exact"}, competitors, "existing_newest_rule")
 	}
 	review := recognitionReview(best, r.targetYear, ambiguous)
+	if weakEpisode && review == "" {
+		review = "weak_episode_number"
+	}
 	if review == "" && reviewCompetitor {
 		review = "unverified_competitor_weaker"
 	}

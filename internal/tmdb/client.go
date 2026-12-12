@@ -273,7 +273,7 @@ func (r *imdbFindResponse) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (c *Client) tryFindByIMDB(ctx context.Context, imdbID, originalFilename string) (*MovieInfo, error) {
+func (c *Client) tryFindByIMDB(ctx context.Context, imdbID, originalFilename string, preferredType MediaType) (*MovieInfo, error) {
 	// 🟡 ХІРУРГІЧНЕ ВТРУЧАННЯ: Додаємо language=uk-UA для отримання офіційної української назви
 	url := fmt.Sprintf("%s/find/%s?api_key=%s&external_source=imdb_id&language=uk-UA", baseURL, imdbID, c.apiKey)
 
@@ -282,6 +282,12 @@ func (c *Client) tryFindByIMDB(ctx context.Context, imdbID, originalFilename str
 		return nil, err
 	}
 
+	if preferredType == MediaTypeTV && len(resp.TvResults) > 0 {
+		return c.getTVDetails(ctx, resp.TvResults[0].ID, originalFilename)
+	}
+	if preferredType == MediaTypeMovie && len(resp.MovieResults) > 0 {
+		return c.getMovieDetails(ctx, resp.MovieResults[0].ID, originalFilename)
+	}
 	if len(resp.MovieResults) > 0 {
 		return c.getMovieDetails(ctx, resp.MovieResults[0].ID, originalFilename)
 	}
@@ -294,6 +300,12 @@ func (c *Client) tryFindByIMDB(ctx context.Context, imdbID, originalFilename str
 // FetchByIMDB resolves an authoritative IMDb identifier through TMDB /find.
 // It deliberately bypasses title scoring and filename-year verification.
 func (c *Client) FetchByIMDB(ctx context.Context, imdbID, originalFilename string) (*MovieInfo, error) {
+	return c.FetchByIMDBWithType(ctx, imdbID, originalFilename, "")
+}
+
+// FetchByIMDBWithType resolves an IMDb identifier through TMDB /find,
+// preferring preferredType ("movie" or "tv") when both result lists are present.
+func (c *Client) FetchByIMDBWithType(ctx context.Context, imdbID, originalFilename string, preferredType MediaType) (*MovieInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -301,7 +313,7 @@ func (c *Client) FetchByIMDB(ctx context.Context, imdbID, originalFilename strin
 	if !reIMDBIDExact.MatchString(imdbID) {
 		return nil, fmt.Errorf("invalid IMDb ID %q", imdbID)
 	}
-	return c.tryFindByIMDB(ctx, imdbID, originalFilename)
+	return c.tryFindByIMDB(ctx, imdbID, originalFilename, preferredType)
 }
 
 // --- Транслітерація латиниця → кирилиця (рос) ---

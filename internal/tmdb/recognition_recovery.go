@@ -19,7 +19,9 @@ func CleanRecoveryTitle(title string) string {
 	title = recoveryReleaseTag.ReplaceAllString(title, " ")
 	title = strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(title)
 	title = strings.TrimSpace(title)
-	return strings.Join(strings.Fields(recoveryOCRYearTail.ReplaceAllString(title, "")), " ")
+	cleaned := strings.Join(strings.Fields(recoveryOCRYearTail.ReplaceAllString(title, "")), " ")
+	cleaned, _ = stripTrailingProviderMetadata(cleaned, false)
+	return cleaned
 }
 
 func recoveryForms(title string, allowUnmarked bool) []string {

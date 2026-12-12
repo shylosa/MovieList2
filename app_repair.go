@@ -67,6 +67,9 @@ func (a *App) RepairMetadata(filename string) (*MetadataRepairResult, error) {
 		a.wg.Done()
 	}()
 	ctx := a.modelContext(utils.WithOperation(opCtx, "metadata_repair", "file_key", utils.FileKey(filename)))
+	if a.aiClient != nil {
+		a.aiClient.ResetQuotaLock()
+	}
 	before, err := a.db.GetMovieByFilename(ctx, filename)
 	if err != nil {
 		return nil, err

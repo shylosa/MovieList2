@@ -59,10 +59,7 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (resul
 		return "", fmt.Errorf("grok: API key not configured")
 	}
 
-	reasoning := ""
-	if strings.HasPrefix(model, "grok-3-mini") {
-		reasoning = "low"
-	}
+	reasoning := c.grokReasoningEffort(model)
 	payload, err := json.Marshal(grokRequest{
 		Model:           model,
 		Messages:        []grokMessage{{Role: "user", Content: prompt}},
@@ -135,6 +132,31 @@ func (c *Client) SetGrokModels(models []string) {
 	c.modelsMu.Lock()
 	defer c.modelsMu.Unlock()
 	c.activeGrokModels = append([]string(nil), models...)
+}
+
+// SetGrokReasoningEfforts records discovered reasoning_effort settings per Grok model
+// ("none" when supported, or "low" for low-only reasoning models).
+func (c *Client) SetGrokReasoningEfforts(efforts map[string]string) {
+	c.modelsMu.Lock()
+	defer c.modelsMu.Unlock()
+	if len(efforts) == 0 {
+		c.grokReasoningEfforts = nil
+		return
+	}
+	copied := make(map[string]string, len(efforts))
+	for k, v := range efforts {
+		copied[k] = v
+	}
+	c.grokReasoningEfforts = copied
+}
+
+func (c *Client) grokReasoningEffort(model string) string {
+	if strings.HasPrefix(model, "grok-3-mini") {
+		return "low"
+	}
+	c.modelsMu.RLock()
+	defer c.modelsMu.RUnlock()
+	return c.grokReasoningEfforts[model]
 }
 func (c *Client) getGrokModels() []string {
 	c.modelsMu.RLock()

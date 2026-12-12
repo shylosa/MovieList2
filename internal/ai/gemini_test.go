@@ -16,6 +16,7 @@ import (
 	"movielist-app/internal/config"
 
 	"golang.org/x/time/rate"
+	"google.golang.org/genai"
 )
 
 // 🔴 ХІРУРГІЧНЕ ВТРУЧАННЯ: Транспорт для перехоплення запитів SDK і перенаправлення на локальний мок
@@ -264,15 +265,16 @@ func TestTranslateBulk_GeminiQuotaLockedFallsBackToGrok(t *testing.T) {
 }
 
 func TestTranslateBulk_Gemini429FallsBackToGrok(t *testing.T) {
-	reqCount := 0
+	geminiCalls := 0
+	grokCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqCount++
-		if reqCount <= 2 {
+		if strings.Contains(r.URL.Path, ":generateContent") {
+			geminiCalls++
 			w.WriteHeader(http.StatusTooManyRequests)
-			w.Write([]byte(`{"error":{"message":"Quota exceeded"}}`))
+			w.Write([]byte(`{"error":{"code":429,"message":"Rate limit reached"}}`))
 			return
 		}
-
+		grokCalls++
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{
@@ -308,8 +310,8 @@ func TestTranslateBulk_Gemini429FallsBackToGrok(t *testing.T) {
 	if results[0].Filename != "test.mkv" || results[0].Title != "Офіційна назва" {
 		t.Errorf("unexpected translated result: %#v", results[0])
 	}
-	if reqCount < 3 {
-		t.Errorf("expected at least 3 HTTP requests (2 Gemini + 1 Grok), got %d", reqCount)
+	if geminiCalls != 1 || grokCalls != 1 {
+		t.Errorf("expected immediate break to reserve after first 429 (1 Gemini + 1 Grok), got gemini=%d grok=%d", geminiCalls, grokCalls)
 	}
 }
 
@@ -402,5 +404,122 @@ func TestRecognizeBulkRetriesOneMissingItem(t *testing.T) {
 	metrics := client.CallMetrics()
 	if metrics.RecognitionBatch != 1 || metrics.GeminiGenerate != 2 {
 		t.Fatalf("unexpected metrics: %+v", metrics)
+	}
+}
+
+func TestCleanJSONHardening(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "think_with_brackets_before_fenced_json",
+			input: "<think>Parsing [2xUkr,Eng] and {tmdb-272}...</think>\n```json\n[{\"request_id\":\"recognition-0\",\"action\":\"abstain\"}]\n```",
+			want:  `[{"request_id":"recognition-0","action":"abstain"}]`,
+		},
+		{
+			name:  "preamble_with_brackets_before_fenced_json",
+			input: "File [2xUkr,Eng] analysis:\n```json\n[{\"filename\":\"a.mkv\",\"title\":\"Назва\",\"plot\":\"Опис\"}]\n```\nDone.",
+			want:  `[{"filename":"a.mkv","title":"Назва","plot":"Опис"}]`,
+		},
+		{
+			name:  "array_with_trailing_text",
+			input: `[{"request_id":"recognition-0","action":"abstain"}] trailing explanation`,
+			want:  `[{"request_id":"recognition-0","action":"abstain"}]`,
+		},
+		{
+			name:  "array_with_trailing_brackets",
+			input: `[{"request_id":"recognition-0","action":"abstain"}] note [extra]`,
+			want:  `[{"request_id":"recognition-0","action":"abstain"}]`,
+		},
+		{
+			name:  "already_valid_json",
+			input: `[{"request_id":"recognition-0","action":"abstain"}]`,
+			want:  `[{"request_id":"recognition-0","action":"abstain"}]`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cleanJSON(tc.input); got != tc.want {
+				t.Fatalf("cleanJSON() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestQuotaErrorDetectionViaGenAIAPIError(t *testing.T) {
+	if !isQuotaExhaustedError(genai.APIError{Code: http.StatusTooManyRequests, Message: "custom limit message"}) {
+		t.Fatal("expected typed genai.APIError{Code: 429} to trigger quota detection")
+	}
+	if isQuotaExhaustedError(errors.New("tmdb id 42900 failed")) {
+		t.Fatal("unrelated error containing substring 429 must not trigger quota detection")
+	}
+}
+
+func TestTranslateBulkContinuesCascadeOnEmptyArrayOrEmptyParts(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		switch calls {
+		case 1:
+			// Empty parts (safety block)
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[]}}]}`))
+		case 2:
+			// Empty JSON array []
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"[{\"filename\":\"a.mkv\",\"title\":\"Назва\",\"plot\":\"Опис\"}]"}]}}]}`))
+		}
+	}))
+	defer server.Close()
+
+	client := &Client{
+		cfg:          &config.Config{GeminiAPIKey: "fake-key"},
+		limiter:      rate.NewLimiter(rate.Inf, 1),
+		activeModels: []string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-flash-lite-latest"},
+		httpClient:   &http.Client{Transport: &mockTransport{serverURL: server.URL}},
+	}
+	items, err := client.TranslateBulk(context.Background(), []BulkTranslateItem{{Filename: "a.mkv", Title: "Title", Plot: "Plot"}})
+	if err != nil {
+		t.Fatalf("TranslateBulk failed: %v", err)
+	}
+	if calls != 3 || len(items) != 1 || items[0].Title != "Назва" {
+		t.Fatalf("calls=%d items=%+v, want 3 calls and 1 translated item", calls, items)
+	}
+}
+
+func TestRecognizeBulkReserveBudgetExceeds15SecondsWithoutGemini(t *testing.T) {
+	var remaining time.Duration
+	client := &Client{
+		cfg: &config.Config{GrokAPIKey: "test-key", GrokModel: "grok-3-mini"},
+		grokHTTPClient: &http.Client{Transport: geminiTestTransport(func(req *http.Request) (*http.Response, error) {
+			if deadline, ok := req.Context().Deadline(); ok {
+				remaining = time.Until(deadline)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"[{\"request_id\":\"recognition-0\",\"action\":\"propose\",\"search_title\":\"Enemy\",\"media_type\":\"movie\"}]"}}]}`)),
+			}, nil
+		})},
+	}
+	rows, err := client.RecognizeBulk(context.Background(), []FileRecognitionContext{FileRecognitionContextFromPath("Enemy.2013.mkv")})
+	if err != nil || len(rows) != 1 || rows[0] == nil {
+		t.Fatalf("RecognizeBulk failed: rows=%+v err=%v", rows, err)
+	}
+	if remaining <= 15*time.Second {
+		t.Fatalf("reserve request budget = %v, want > 15s (full model budget up to 30s)", remaining)
+	}
+}
+
+func TestRecognitionPromptRequiresRawJSON(t *testing.T) {
+	prompt, err := buildPrompt([]FileRecognitionContext{FileRecognitionContextFromPath("Test.2024.mkv")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "raw JSON array without markdown") {
+		t.Fatalf("recognitionPrompt missing raw JSON instruction")
 	}
 }

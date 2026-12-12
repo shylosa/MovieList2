@@ -96,6 +96,9 @@ func (s *Scanner) getDiskFiles(ctx context.Context, evidence map[string]FolderEv
 }
 
 func (s *Scanner) excluded(path string, matchNames bool) bool {
+	if s.cfg == nil {
+		return false
+	}
 	for _, folder := range s.cfg.ExcludeFolders {
 		if filepath.IsAbs(folder) {
 			if config.PathWithin(folder, path) {
@@ -174,6 +177,15 @@ func isAuxiliaryVideo(path, root string) bool {
 		}
 	}
 	return false
+}
+
+// MainVideosInDir returns primary (non-auxiliary) video files inside dirPath.
+func (s *Scanner) MainVideosInDir(ctx context.Context, dirPath string) ([]string, error) {
+	_, evidence, err := s.getLargestVideoInDir(ctx, dirPath)
+	if err != nil {
+		return nil, err
+	}
+	return evidence.MainVideos, nil
 }
 
 func (s *Scanner) getLargestVideoInDir(ctx context.Context, dirPath string) (string, FolderEvidence, error) {

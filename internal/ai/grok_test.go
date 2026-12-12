@@ -138,6 +138,47 @@ func TestCallGrok_ReasoningEffortLow(t *testing.T) {
 	}
 }
 
+func TestCallGrok_ReasoningEffortMatchesDiscoveredCapabilities(t *testing.T) {
+	var captured []grokRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req grokRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		captured = append(captured, req)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"[]"}}]}`))
+	}))
+	defer server.Close()
+
+	client := &Client{
+		cfg:            &config.Config{GrokAPIKey: "test-key"},
+		grokHTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: &grokTestTransport{serverURL: server.URL}},
+	}
+	client.SetGrokReasoningEfforts(map[string]string{
+		"grok-4-fast": "none",
+		"grok-3-mini": "low",
+	})
+
+	if _, err := client.callGrokModel(context.Background(), "prompt", "grok-4-fast"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.callGrokModel(context.Background(), "prompt", "grok-3-mini-fast"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.callGrokModel(context.Background(), "prompt", "grok-text"); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(captured) != 3 {
+		t.Fatalf("captured=%d, want 3", len(captured))
+	}
+	if captured[0].ReasoningEffort != "none" || captured[1].ReasoningEffort != "low" || captured[2].ReasoningEffort != "" {
+		t.Fatalf("efforts = [%q, %q, %q], want [\"none\", \"low\", \"\"]",
+			captured[0].ReasoningEffort, captured[1].ReasoningEffort, captured[2].ReasoningEffort)
+	}
+}
+
 // TestCallGrok_Non200Error verifies that callGrok correctly parses error
 // responses from the Grok API (e.g., HTTP 429 rate limit).
 func TestCallGrok_Non200Error(t *testing.T) {

@@ -1913,6 +1913,9 @@ func (a *App) FixSelected(selected []FixRequest) {
 	if a.tmdbClient != nil {
 		a.tmdbClient.ResetRequestMetrics()
 	}
+	if a.aiClient != nil {
+		a.aiClient.ResetQuotaLock()
+	}
 
 	var withHint []FixRequest
 	var geminiQueue []string
@@ -2096,7 +2099,11 @@ func (a *App) updateMovieHint(ctx context.Context, filename, hint, requestedMedi
 			slog.String("imdb_id", imdbID),
 		)
 		logger.Info("imdb_hint_lookup_started")
-		info, err := a.tmdbClient.FetchByIMDB(ctx, imdbID, filename)
+		preferredType := tmdb.MediaType("")
+		if requestedMediaType == string(tmdb.MediaTypeMovie) || requestedMediaType == string(tmdb.MediaTypeTV) {
+			preferredType = tmdb.MediaType(requestedMediaType)
+		}
+		info, err := a.tmdbClient.FetchByIMDBWithType(ctx, imdbID, filename, preferredType)
 		if err != nil {
 			logger.Warn("imdb_hint_lookup_failed", "reason_code", "tmdb_error")
 			return &manualFixError{reason: "tmdb_error", cause: err}

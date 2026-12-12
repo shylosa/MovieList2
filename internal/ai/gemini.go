@@ -23,10 +23,10 @@ func isQuotaExhaustedError(err error) bool {
 	if err == nil {
 		return false
 	}
-	return strings.Contains(err.Error(), "429") || isRecognitionQuotaError(err)
-}
-
-func isRecognitionQuotaError(err error) bool {
+	var apiErr genai.APIError
+	if errors.As(err, &apiErr) && apiErr.Code == http.StatusTooManyRequests {
+		return true
+	}
 	errStr := strings.ToLower(err.Error())
 	return strings.Contains(errStr, "resource_exhausted") ||
 		strings.Contains(errStr, "quota exceeded") ||
@@ -44,15 +44,16 @@ type Client struct {
 	grokCalls             atomic.Int64
 	groqCalls             atomic.Int64
 	// 🟢 ДОДАНО: Динамічний каскад та м'ютекс для його захисту
-	activeGrokModels  []string
-	activeModels      []string
-	modelsMu          sync.RWMutex
-	unavailableModels sync.Map
-	genaiClient       *genai.Client
-	initMu            sync.Mutex
-	httpClient        *http.Client // 🔴 ДОДАНО ДЛЯ ТЕСТІВ: Дозволяє мокувати відповіді API
-	grokHTTPClient    *http.Client
-	groqHTTPClient    *http.Client
+	activeGrokModels     []string
+	grokReasoningEfforts map[string]string
+	activeModels         []string
+	modelsMu             sync.RWMutex
+	unavailableModels    sync.Map
+	genaiClient          *genai.Client
+	initMu               sync.Mutex
+	httpClient           *http.Client // 🔴 ДОДАНО ДЛЯ ТЕСТІВ: Дозволяє мокувати відповіді API
+	grokHTTPClient       *http.Client
+	groqHTTPClient       *http.Client
 }
 
 type CallMetrics struct {
@@ -248,7 +249,7 @@ func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) (res
 	resp, err := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), config)
 	observation.geminiResponse(resp, err)
 	if err != nil {
-		if isRecognitionQuotaError(err) {
+		if isQuotaExhaustedError(err) {
 			if c.quotaLocked.CompareAndSwap(false, true) {
 				utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_enabled", "reason_code", "quota_exhausted")
 			}
@@ -271,55 +272,110 @@ func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) (res
 }
 
 // cleanJSON attempts to extract the JSON payload from model responses that may
-// include surrounding text, markdown fences, or other noise. It is intentionally
-// simple and uses string searches (not regex) to avoid allocating compiled
-// patterns per-call. Returns the original string if no obvious JSON boundaries
-// are found.
+// include thinking tags, markdown fences, preamble, or trailing text. It uses
+// string searches (not regex) and json.Valid checks. Returns the original string
+// if no obvious JSON boundaries are found.
 func cleanJSON(s string) string {
 	s = strings.TrimSpace(s)
-	if s == "" {
+	if s == "" || json.Valid([]byte(s)) {
 		return s
 	}
 
-	// Fast path: already looks like JSON array or object
-	if s[0] == '[' || s[0] == '{' {
-		return s
-	}
-
-	// Find first occurrences of array/object starts
-	idxArr := strings.IndexByte(s, '[')
-	idxObj := strings.IndexByte(s, '{')
-
-	// Choose the earliest positive index (or the one that exists)
-	start := -1
-	isArray := false
-	if idxArr >= 0 && (idxObj == -1 || idxArr < idxObj) {
-		start = idxArr
-		isArray = true
-	} else if idxObj >= 0 {
-		start = idxObj
-		isArray = false
-	}
-
-	if start == -1 {
-		return s
-	}
-
-	// Find last matching closing bracket for the chosen type
-	if isArray {
-		end := strings.LastIndexByte(s, ']')
-		if end > start {
-			return strings.TrimSpace(s[start : end+1])
+	if idx := strings.LastIndex(strings.ToLower(s), "</think>"); idx >= 0 {
+		s = strings.TrimSpace(s[idx+len("</think>"):])
+		if s == "" || json.Valid([]byte(s)) {
+			return s
 		}
-	} else {
-		end := strings.LastIndexByte(s, '}')
-		if end > start {
-			return strings.TrimSpace(s[start : end+1])
+	}
+
+	if fenced, ok := extractFencedJSON(s); ok {
+		if json.Valid([]byte(fenced)) {
+			return fenced
 		}
+		s = fenced
+	}
+
+	if extracted, ok := extractJSONBoundaries(s); ok {
+		return extracted
 	}
 
 	// Fallback: return original to allow the caller to surface a parse error
 	return s
+}
+
+func extractFencedJSON(s string) (string, bool) {
+	var bestValid, bestCandidate string
+	offset := 0
+	for {
+		openRel := strings.Index(s[offset:], "```")
+		if openRel < 0 {
+			break
+		}
+		bodyStart := offset + openRel + 3
+		if nl := strings.IndexByte(s[bodyStart:], '\n'); nl >= 0 {
+			bodyStart += nl + 1
+		}
+		closeRel := strings.Index(s[bodyStart:], "```")
+		if closeRel < 0 {
+			break
+		}
+		candidate := strings.TrimSpace(s[bodyStart : bodyStart+closeRel])
+		if candidate != "" {
+			if json.Valid([]byte(candidate)) {
+				bestValid = candidate
+			} else if candidate[0] == '[' || candidate[0] == '{' {
+				bestCandidate = candidate
+			}
+		}
+		offset = bodyStart + closeRel + 3
+	}
+	if bestValid != "" {
+		return bestValid, true
+	}
+	if bestCandidate != "" {
+		return bestCandidate, true
+	}
+	return "", false
+}
+
+func extractJSONBoundaries(s string) (string, bool) {
+	if s == "" {
+		return "", false
+	}
+	var start int
+	var closeChar byte
+	switch s[0] {
+	case '[':
+		start, closeChar = 0, ']'
+	case '{':
+		start, closeChar = 0, '}'
+	default:
+		idxArr := strings.IndexByte(s, '[')
+		idxObj := strings.IndexByte(s, '{')
+		switch {
+		case idxArr >= 0 && (idxObj == -1 || idxArr < idxObj):
+			start, closeChar = idxArr, ']'
+		case idxObj >= 0:
+			start, closeChar = idxObj, '}'
+		default:
+			return "", false
+		}
+	}
+
+	fallback := ""
+	for end := strings.LastIndexByte(s, closeChar); end > start; end = strings.LastIndexByte(s[:end], closeChar) {
+		candidate := strings.TrimSpace(s[start : end+1])
+		if fallback == "" {
+			fallback = candidate
+		}
+		if json.Valid([]byte(candidate)) {
+			return candidate, true
+		}
+	}
+	if fallback != "" {
+		return fallback, true
+	}
+	return "", false
 }
 
 // buildGenAISchema — типізована схема для structured output у genai SDK.
@@ -421,13 +477,17 @@ func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]Bulk
 			return result, nil
 		}
 		lastErr = err
-		if isQuotaExhaustedError(err) && c.quotaLocked.CompareAndSwap(false, true) {
+		quotaHit := isQuotaExhaustedError(err)
+		if quotaHit && c.quotaLocked.CompareAndSwap(false, true) {
 			utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_enabled", "reason_code", "quota_exhausted")
 		}
 		if isModelUnavailableError(err) {
 			c.unavailableModels.Store(modelName, true)
 		}
 		utils.LoggerWithTrace(ctx).Warn("bulk_translate_failed", "model", modelName, "reason_code", aiFailureReason(err, 0))
+		if quotaHit && c.reserveProvider() != "none" {
+			break
+		}
 	}
 
 	if ctx.Err() != nil {
@@ -476,11 +536,15 @@ func (c *Client) translateWithModel(ctx context.Context, prompt, model string) (
 	if err != nil {
 		return nil, err
 	}
-	if resp == nil || len(resp.Candidates) == 0 {
-		return nil, fmt.Errorf("model %s: empty candidates", model)
+	if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0] == nil ||
+		resp.Candidates[0].Content == nil || len(resp.Candidates[0].Content.Parts) == 0 {
+		return nil, fmt.Errorf("model %s: empty response", model)
 	}
 	if err := json.Unmarshal([]byte(cleanJSON(resp.Text())), &result); err != nil {
 		return nil, fmt.Errorf("parse error on %s: %w", model, err)
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("model %s: empty translation results", model)
 	}
 	count := len(result)
 	observation.results = &count
@@ -520,6 +584,9 @@ func (c *Client) grokTranslateFallback(ctx context.Context, prompt string) ([]Bu
 		var results []BulkTranslateItem
 		if err == nil {
 			err = json.Unmarshal([]byte(cleanJSON(raw)), &results)
+		}
+		if err == nil && len(results) == 0 {
+			err = fmt.Errorf("grok: empty translation results")
 		}
 		if err != nil {
 			lastErr = err

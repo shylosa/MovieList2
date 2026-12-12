@@ -71,6 +71,32 @@ func ukrainianDetailTranslation(raw json.RawMessage, kind MediaType, id int) (ti
 	return title, plot
 }
 
+func unambiguousUKText(text, originalLanguage string) bool {
+	if !utils.AcceptLocalizationText(text, true) {
+		return false
+	}
+	return utils.LocalizationLanguage(text) == utils.LanguageUkrainian || originalLanguage == "uk"
+}
+
+func shouldStopCatalogLocalization(lang, explicitTitle, explicitPlot, originalTitle, originalLanguage string, titles, plots map[string]string) bool {
+	if lang == "uk-UA" {
+		if explicitPlot == "" && !unambiguousUKText(plots["uk-UA"], originalLanguage) {
+			return false
+		}
+		if explicitTitle != "" || unambiguousUKText(titles["uk-UA"], originalLanguage) {
+			return true
+		}
+		// A single-word Cyrillic title is acceptable alongside an unambiguously
+		// Ukrainian plot without fetching ru-RU.
+		ukTitle := titles["uk-UA"]
+		return utils.AcceptLocalizationText(ukTitle, true) &&
+			!strings.EqualFold(ukTitle, originalTitle) &&
+			len(strings.Fields(ukTitle)) == 1
+	}
+	return (explicitTitle != "" || trustedUKDetails(titles["uk-UA"], originalTitle, originalLanguage, titles["ru-RU"])) &&
+		(explicitPlot != "" || trustedUKDetails(plots["uk-UA"], "", originalLanguage, plots["ru-RU"]))
+}
+
 func trustedUKDetails(text, original, originalLanguage, russian string) bool {
 	if !utils.AcceptLocalizationText(text, true) {
 		return false
@@ -94,9 +120,9 @@ func selectCatalogLocalization(info *MovieInfo, titles, plots map[string]string,
 		info.TitleUA, info.TitleSource = titles["en-US"], SourceENLocale
 	case titles["ru-RU"] != "":
 		info.TitleUA, info.TitleSource = titles["ru-RU"], SourceRULocale
-	case useRootFallback && titles["uk-UA"] != "":
+	case titles["uk-UA"] != "":
 		info.TitleUA, info.TitleSource = titles["uk-UA"], SourceUKFallback
-	case useRootFallback && info.TitleEN != "":
+	case info.TitleEN != "":
 		info.TitleUA, info.TitleSource = info.TitleEN, SourceOriginal
 	default:
 		info.TitleUA = ""

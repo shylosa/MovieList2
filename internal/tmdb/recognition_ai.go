@@ -340,7 +340,7 @@ func (r *fileRecognition) verifyProposals(ctx context.Context, proposed, outside
 		}
 		if len(reasons) == 0 {
 			p.proof = r.independentAIProof(p)
-			if reused && (p.proof.class < titleTransliterated || !hypothesisMatches()) {
+			if p.proof.class < titleTransliterated || !hypothesisMatches() {
 				if err := r.ensureTitleEvidence(p, r.independentAIProof); err != nil {
 					if fatal := searchCancellation(ctx, err); fatal != nil {
 						return nil, TMDBCandidate{}, "title_metadata_failed", fatal

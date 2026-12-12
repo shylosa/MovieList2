@@ -374,3 +374,48 @@ func assertUniqueKeys675(t *testing.T, dec *json.Decoder) {
 		t.Fatal(err)
 	}
 }
+
+func TestVerifyProposalsStandaloneFallbackForNewProposeCandidate(t *testing.T) {
+	const file = "Осінній.вітер.2022.mkv"
+	var standaloneTranslations, standaloneAliases int
+	c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/3/search/movie":
+			if req.URL.Query().Get("query") == "Autumn Wind" {
+				return r2Response(200, `{"results":[{"id":8801,"title":"Autumn Wind","original_title":"Autumn Wind","release_date":"2022-05-01","vote_count":500}]}`)
+			}
+			return r2Response(200, r2Empty)
+		case "/3/movie/8801":
+			// Valid embedded alternative_titles (empty), but invalid embedded translations ("corrupt").
+			return r2Response(200, `{"id":8801,"title":"Autumn Wind","original_title":"Autumn Wind","original_language":"en","release_date":"2022-05-01","runtime":105,"overview":"Український опис фільму.","vote_count":500,"production_countries":[{"iso_3166_1":"US"}],"alternative_titles":{"id":8801,"titles":[]},"translations":"corrupt","credits":{"id":8801,"cast":[]}}`)
+		case "/3/movie/8801/alternative_titles":
+			standaloneAliases++
+			return r2Response(200, `{"id":8801,"titles":[]}`)
+		case "/3/movie/8801/translations":
+			standaloneTranslations++
+			return r2Response(200, `{"id":8801,"translations":[{"iso_639_1":"uk","iso_3166_1":"UA","data":{"title":"Осінній вітер","overview":"Український опис фільму."}}]}`)
+		case "/3/movie/8801/credits":
+			return r2Response(200, `{"id":8801,"cast":[]}`)
+		default:
+			return r2Response(200, r2Empty)
+		}
+	})
+
+	lookup := c.NewFileRecognition(t.Context(), ParseFilename(file), file)
+	if info, _, err := lookup.Lookup(); err != nil || info != nil {
+		t.Fatalf("expected clean primary miss, got info=%+v err=%v", info, err)
+	}
+	info, _, reason, err := lookup.VerifyHypothesis(t.Context(), "", "Autumn Wind", 2022)
+	if err != nil {
+		t.Fatalf("VerifyHypothesis failed: %v", err)
+	}
+	if info == nil || info.TMDBID != 8801 || info.MediaType != MediaTypeMovie {
+		t.Fatalf("expected verified movie:8801, got info=%+v reason=%q", info, reason)
+	}
+	if standaloneTranslations != 1 {
+		t.Fatalf("standalone translations calls = %d, want 1", standaloneTranslations)
+	}
+	if standaloneAliases != 0 {
+		t.Fatalf("valid embedded alternative_titles must not trigger standalone call, got %d", standaloneAliases)
+	}
+}

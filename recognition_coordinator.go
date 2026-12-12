@@ -371,6 +371,54 @@ func weakEpisodeSignature(base string, start, end int) string {
 	return strings.TrimSpace(groupedSpaceRE.ReplaceAllString(signature, " "))
 }
 
+func (a *App) applyManualGroupedTV(ctx context.Context, path string, parsed *tmdb.ParsedFile) {
+	if ctx.Err() != nil || parsed == nil {
+		return
+	}
+	cleanPath := filepath.Clean(path)
+	dir := filepath.Clean(filepath.Dir(cleanPath))
+	cfg := a.configSnapshot()
+	inScanRoot := cfg != nil && cfg.RootForPath(cleanPath) != "" &&
+		strings.EqualFold(dir, filepath.Clean(cfg.RootForPath(cleanPath)))
+
+	groupPaths := []string{cleanPath}
+	if !inScanRoot && dir != "" && dir != "." {
+		if mainVideos, err := scanner.NewScanner(cfg).MainVideosInDir(ctx, dir); err == nil && len(mainVideos) > 0 {
+			seen := false
+			groupPaths = make([]string, 0, len(mainVideos)+1)
+			for _, v := range mainVideos {
+				cv := filepath.Clean(v)
+				if strings.EqualFold(cv, cleanPath) {
+					cv = cleanPath
+					seen = true
+				}
+				groupPaths = append(groupPaths, cv)
+			}
+			if !seen {
+				groupPaths = append(groupPaths, cleanPath)
+			}
+		}
+	}
+
+	groupTV := detectGroupedTV(ctx, groupPaths)
+	groupDecision, grouped := groupTV[cleanPath]
+	if grouped && groupDecision.useParentTitle && groupDecision.episodeCount > 0 && inScanRoot {
+		grouped = false
+	}
+	if !grouped {
+		return
+	}
+	parsed.MediaType = tmdb.MediaTypeTV
+	parsed.StrictTV = true
+	parsed.UseParentTitle = groupDecision.episodeCount > 0 && groupDecision.useParentTitle &&
+		isMeaningfulSeriesParent(parsed.ParentDir)
+	utils.LoggerWithTrace(ctx).Info("grouped_tv_applied",
+		"reason", groupDecision.reason,
+		"reason_code", groupDecision.reason,
+		"episode_count", groupDecision.episodeCount,
+		"title", utils.DiagnosticText(parsed.CleanTitle))
+}
+
 func isMeaningfulSeriesParent(parent string) bool {
 	parent = strings.ToLower(strings.TrimSpace(parent))
 	switch parent {
@@ -505,6 +553,7 @@ func (a *App) recognizeAIBatch(ctx, stage context.Context, paths []string, clien
 		if unit == nil {
 			unit = startRecognitionUnit(stage, name)
 			unit.parsed = tmdb.ParseFilename(path)
+			a.applyManualGroupedTV(unit.ctx, path, &unit.parsed)
 			unit.aiReason = "manual_ai_queue"
 			utils.CountRequest(unit.ctx, "recognition.started")
 			unit.lookup = a.tmdbClient.NewFileRecognition(unit.ctx, unit.parsed, path)

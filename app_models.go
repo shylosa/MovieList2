@@ -178,6 +178,7 @@ func (a *App) GetGrokModelCatalog() (AIModelCatalog, error) {
 			return nil, fmt.Errorf("некоректний каталог Grok")
 		}
 		names := make(map[string]bool)
+		effortsByModel := make(map[string]string)
 		hasText := func(modalities []string) bool {
 			for _, m := range modalities {
 				if m == "text" {
@@ -193,22 +194,34 @@ func (a *App) GetGrokModelCatalog() (AIModelCatalog, error) {
 			if !hasText(model.Input) || !hasText(model.Output) {
 				continue
 			}
-			// Preserve the application's reasoning_effort=none contract. Exclude
-			// models explicitly advertising only incompatible effort levels.
+			// Accept non-reasoning models and models supporting "none" or "low"
+			// reasoning_effort (e.g. grok-3-mini advertises ["low", "high"]).
+			preferredEffort := ""
 			if efforts := model.Capabilities.ReasoningEffort; len(efforts) > 0 {
-				compatible := false
+				hasNone, hasLow := false, false
 				for _, effort := range efforts {
-					if effort == "none" {
-						compatible = true
+					switch effort {
+					case "none":
+						hasNone = true
+					case "low":
+						hasLow = true
 					}
 				}
-				if !compatible {
+				if !hasNone && !hasLow {
 					continue
+				}
+				if hasNone {
+					preferredEffort = "none"
+				} else {
+					preferredEffort = "low"
 				}
 			}
 			for _, name := range append([]string{model.ID}, model.Aliases...) {
 				if strings.HasPrefix(name, "grok-") {
 					names[name] = true
+					if preferredEffort != "" {
+						effortsByModel[name] = preferredEffort
+					}
 				}
 			}
 		}
@@ -220,6 +233,9 @@ func (a *App) GetGrokModelCatalog() (AIModelCatalog, error) {
 		a.modelsMutex.Lock()
 		a.discoveredGrokModels = append([]string(nil), available...)
 		a.modelsMutex.Unlock()
+		if a.aiClient != nil {
+			a.aiClient.SetGrokReasoningEfforts(effortsByModel)
+		}
 		return available, nil
 	})
 	select {

@@ -128,6 +128,9 @@ func (c *Client) groqTranslateFallback(ctx context.Context, prompt string) ([]Bu
 		if err == nil {
 			err = json.Unmarshal([]byte(cleanJSON(raw)), &result)
 		}
+		if err == nil && len(result) == 0 {
+			err = fmt.Errorf("groq: empty translation results")
+		}
 		if err != nil {
 			lastErr = err
 			continue

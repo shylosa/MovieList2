@@ -245,8 +245,7 @@ func (c *Client) catalogMovieDetails(ctx context.Context, id int, originalFilena
 		}
 
 		// Якщо зібрали якісні українські дані - можемо переривати цикл
-		if (explicitTitle != "" || trustedUKDetails(titles["uk-UA"], finalInfo.TitleEN, originalLanguage, titles["ru-RU"])) &&
-			(explicitPlot != "" || trustedUKDetails(plots["uk-UA"], "", originalLanguage, plots["ru-RU"])) {
+		if shouldStopCatalogLocalization(lang, explicitTitle, explicitPlot, finalInfo.TitleEN, originalLanguage, titles, plots) {
 			utils.LoggerWithTrace(ctx).Debug("localization_selected",
 				slog.String("language", lang),
 				slog.String("title", finalInfo.TitleUA),
@@ -357,8 +356,7 @@ func (c *Client) catalogTVDetails(ctx context.Context, id int, originalFilename 
 			}
 		}
 
-		if (explicitTitle != "" || trustedUKDetails(titles["uk-UA"], finalInfo.TitleEN, originalLanguage, titles["ru-RU"])) &&
-			(explicitPlot != "" || trustedUKDetails(plots["uk-UA"], "", originalLanguage, plots["ru-RU"])) {
+		if shouldStopCatalogLocalization(lang, explicitTitle, explicitPlot, finalInfo.TitleEN, originalLanguage, titles, plots) {
 			utils.LoggerWithTrace(ctx).Debug("localization_selected",
 				slog.String("language", lang),
 				slog.String("title", finalInfo.TitleUA),

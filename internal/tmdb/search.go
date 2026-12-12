@@ -821,8 +821,52 @@ var (
 	reEmptyBrackets       = regexp.MustCompile(`\(\s*\)|\[\s*\]`)
 	reObservedReleaseTail = regexp.MustCompile(`(?i)(?:[ ._-]+)(?:andre90|TRIPLE)\s*$`)
 	reMetadataReleaseTag  = regexp.MustCompile(`(?i)\b(?:19|20)\d{2}[\s()_-]+(?:TRIPLE|andre90)\b`)
-	reProviderMetadata    = regexp.MustCompile(`(?i)(?:^|\s)AMZN(?:\s|$)`)
+	reProviderMetadata    = regexp.MustCompile(`(?i)\b(?:AMZN|PCOK|PMTP|MA)\b`)
 )
+
+func isProviderMetadataToken(token string, allowShort bool) bool {
+	switch strings.ToUpper(token) {
+	case "AMZN", "PCOK", "PMTP":
+		return true
+	case "MA":
+		return allowShort
+	default:
+		return false
+	}
+}
+
+func stripTrailingProviderMetadata(s string, allowShort bool) (string, bool) {
+	words := strings.Fields(s)
+	stripped := false
+	for len(words) > 1 && isProviderMetadataToken(words[len(words)-1], allowShort) {
+		words = words[:len(words)-1]
+		stripped = true
+	}
+	if !stripped {
+		return s, false
+	}
+	return strings.Join(words, " "), true
+}
+
+func firstTechnicalMarker(s string) []int {
+	q := reQuality.FindStringIndex(s)
+	c := reCodec.FindStringIndex(s)
+	switch {
+	case q == nil:
+		return c
+	case c == nil:
+		return q
+	case q[0] <= c[0]:
+		return q
+	default:
+		return c
+	}
+}
+
+func hasTechnicalReleaseMarker(s string) bool {
+	cleaned := cleanString(s)
+	return reQuality.MatchString(cleaned) || reCodec.MatchString(cleaned) || reAudio.MatchString(cleaned) || reRelease.MatchString(cleaned)
+}
 
 // Only strip a release tail when the filename contains both a year and
 // technical release markers. Title words such as "Triple" remain intact.
@@ -840,20 +884,28 @@ func cleanReleaseTitle(title, filename string) string {
 // Metadata after the first technical marker following a release year is
 // unnecessary for title/episode parsing and may look like an episode (andre90).
 func trimTechnicalReleaseTail(filename string) string {
-	s := cleanString(filename)
-	year := reYear.FindStringIndex(s)
-	if year == nil {
+	s := normalizeYearLikeTokens(cleanString(filename))
+	if year := reYear.FindStringIndex(s); year != nil {
+		if marker := firstTechnicalMarker(s[year[1]:]); marker != nil {
+			if len(metadataTokenIndices(s[year[1]+marker[0]:], reSeason)) > 0 {
+				return filename
+			}
+			// Provider tags between the release year and quality/codec marker are metadata.
+			// Keep genuine title words such as "AMZN" or "The AMZN Story" intact.
+			beforeYear, _ := stripTrailingProviderMetadata(strings.TrimSpace(s[:year[0]]), false)
+			metadata := reProviderMetadata.ReplaceAllString(s[year[1]:year[1]+marker[0]], " ")
+			prefix := strings.TrimSpace(beforeYear + " " + s[year[0]:year[1]] + metadata)
+			return strings.TrimSpace(reObservedReleaseTail.ReplaceAllString(prefix, ""))
+		}
 		return filename
 	}
-	if marker := reQuality.FindStringIndex(s[year[1]:]); marker != nil {
-		if len(metadataTokenIndices(s[year[1]+marker[0]:], reSeason)) > 0 {
+	if marker := firstTechnicalMarker(s); marker != nil {
+		if len(metadataTokenIndices(s[marker[0]:], reSeason)) > 0 {
 			return filename
 		}
-		// Provider tags between the release year and quality marker are metadata.
-		// Keep the same words intact in the title before the year.
-		metadata := reProviderMetadata.ReplaceAllString(s[year[1]:year[1]+marker[0]], " ")
-		prefix := strings.TrimSpace(s[:year[1]] + metadata)
-		return strings.TrimSpace(reObservedReleaseTail.ReplaceAllString(prefix, ""))
+		if trimmed, stripped := stripTrailingProviderMetadata(strings.TrimSpace(s[:marker[0]]), true); stripped {
+			return strings.TrimSpace(reObservedReleaseTail.ReplaceAllString(trimmed, ""))
+		}
 	}
 	return filename
 }
@@ -912,6 +964,9 @@ func generateTitleCandidates(ptnTitle, filename string) []string {
 	noBrackets := reBrackets.ReplaceAllString(s, "")
 	noBrackets = reYear.ReplaceAllString(noBrackets, "")
 	noBrackets = cleanString(noBrackets)
+	if hasTechnicalReleaseMarker(filename) {
+		noBrackets, _ = stripTrailingProviderMetadata(noBrackets, false)
+	}
 	add(noBrackets)
 	if reYear.MatchString(filename) && (reQuality.MatchString(filename) || reCodec.MatchString(filename) || reAudio.MatchString(filename) || reRelease.MatchString(filename)) {
 		add(strings.TrimSpace(reTerminalPartOne.ReplaceAllString(noBrackets, "")))

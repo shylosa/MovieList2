@@ -7,12 +7,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"movielist-app/internal/ai"
 	"movielist-app/internal/storage"
 )
 
@@ -173,6 +176,180 @@ func TestManualTitleFixComparison(t *testing.T) {
 				}
 			} else if !closed && !reflect.DeepEqual(after, want) {
 				t.Errorf("unexpected persistence: got %+v, want %+v", after, want)
+			}
+		})
+	}
+}
+
+func TestManualFixWeakEpisodeAndGroupedTVDetection(t *testing.T) {
+	const tvSearchHit = `{"results":[{"id":777,"name":"Скарпетта","original_name":"Scarpetta","first_air_date":"2026-03-01"}]}`
+	const tvDetails = `{"id":777,"name":"Скарпетта","original_name":"Scarpetta","original_language":"en","first_air_date":"2026-03-01","overview":"Детективний серіал про судову експертизу.","genres":[],"credits":{"cast":[]}}`
+
+	t.Run("FixIndividual_single_weak_episode_accepts_with_review", func(t *testing.T) {
+		a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unexpected AI call", http.StatusBadRequest)
+		})
+		root := t.TempDir()
+		a.cfg.MediaFolderPath = root
+		a.cfg.MediaSources = []string{root}
+		a.tmdbClient.SetMediaRoots(root, []string{root})
+		showDir := filepath.Join(root, "Скарпетта")
+		if err := os.MkdirAll(showDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ep8 := filepath.Join(showDir, "Скарпетта 8.WEB-DLRip.mkv")
+		if err := os.WriteFile(ep8, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		id := a.getFileIdentifier(ep8)
+		if err := a.db.SaveMovie(t.Context(), buildUnresolvedMovie(id, ep8)); err != nil {
+			t.Fatal(err)
+		}
+		a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/3/search/movie":
+				return fixtureResponse(`{"results":[]}`)
+			case "/3/search/tv":
+				if r.URL.Query().Get("query") == "Скарпетта" {
+					return fixtureResponse(tvSearchHit)
+				}
+				return fixtureResponse(`{"results":[]}`)
+			case "/3/tv/777":
+				return fixtureResponse(tvDetails)
+			default:
+				return fixtureResponse(`{"results":[]}`)
+			}
+		}))
+		a.eventEmitter = func(context.Context, string, ...any) {}
+
+		res := a.FixIndividual(FixRequest{Filename: id})
+		if res.Outcome != "accepted_with_review" || res.Movie == nil || res.Movie.TmdbID != 777 || res.Movie.MediaType != "tv" || !res.Movie.NeedsReview {
+			t.Fatalf("FixIndividual single episode = %+v, want accepted_with_review tv:777", res)
+		}
+	})
+
+	t.Run("FixIndividual_and_FixSelected_apply_detectGroupedTV_for_adjacent_episodes", func(t *testing.T) {
+		for _, mode := range []string{"individual", "selected"} {
+			t.Run(mode, func(t *testing.T) {
+				a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, "unexpected AI call", http.StatusBadRequest)
+				})
+				root := t.TempDir()
+				a.cfg.MediaFolderPath = root
+				a.cfg.MediaSources = []string{root}
+				a.tmdbClient.SetMediaRoots(root, []string{root})
+				showDir := filepath.Join(root, "Скарпетта")
+				if err := os.MkdirAll(showDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				ep7 := filepath.Join(showDir, "Скарпетта 7.WEB-DLRip.mkv")
+				ep8 := filepath.Join(showDir, "Скарпетта 8.WEB-DLRip.mkv")
+				if err := os.WriteFile(ep7, []byte("video"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(ep8, []byte("video"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				id := a.getFileIdentifier(ep8)
+				if err := a.db.SaveMovie(t.Context(), buildUnresolvedMovie(id, ep8)); err != nil {
+					t.Fatal(err)
+				}
+				var sawMovieSearch atomic.Int32
+				a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					switch r.URL.Path {
+					case "/3/search/movie":
+						sawMovieSearch.Add(1)
+						return fixtureResponse(`{"results":[]}`)
+					case "/3/search/tv":
+						if r.URL.Query().Get("query") == "Скарпетта" {
+							return fixtureResponse(tvSearchHit)
+						}
+						return fixtureResponse(`{"results":[]}`)
+					case "/3/tv/777":
+						return fixtureResponse(tvDetails)
+					default:
+						return fixtureResponse(`{"results":[]}`)
+					}
+				}))
+				a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
+				a.eventEmitter = func(context.Context, string, ...any) {}
+
+				if mode == "individual" {
+					res := a.FixIndividual(FixRequest{Filename: id})
+					if res.Outcome != "confirmed" || res.Movie == nil || res.Movie.TmdbID != 777 || res.Movie.MediaType != "tv" || res.Movie.NeedsReview {
+						t.Fatalf("FixIndividual grouped = %+v, want confirmed tv:777 without review", res)
+					}
+				} else {
+					a.FixSelected([]FixRequest{{Filename: id}})
+					stored, err := a.db.GetMovieByFilename(t.Context(), id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if stored == nil || stored.TmdbID != 777 || stored.MediaType != "tv" || stored.NeedsReview {
+						t.Fatalf("FixSelected grouped = %+v, want tv:777 without review", stored)
+					}
+				}
+				if sawMovieSearch.Load() != 0 {
+					t.Fatalf("expected grouped TV to skip /3/search/movie, got %d movie searches", sawMovieSearch.Load())
+				}
+			})
+		}
+	})
+}
+
+func TestManualRoutesResetQuotaLock(t *testing.T) {
+	for _, route := range []string{"FixIndividual", "FixSelected", "RepairMetadata"} {
+		t.Run(route, func(t *testing.T) {
+			var geminiCalls atomic.Int32
+			a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				n := geminiCalls.Add(1)
+				if n == 1 {
+					// First call trips Gemini quota lock.
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(`{"error":{"code":429,"message":"Quota exceeded"}}`))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"[{\"filename\":\"quota.mkv\",\"title\":\"Українська назва\",\"plot\":\"Український опис.\"}]"}]}}]}`))
+			})
+			a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
+			a.eventEmitter = func(context.Context, string, ...any) {}
+			a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/3/movie/55555":
+					switch r.URL.Query().Get("language") {
+					case "en-US":
+						return fixtureResponse(`{"id":55555,"title":"Quota Movie","original_title":"Quota Movie","original_language":"en","release_date":"2024-01-01","overview":"English overview.","credits":{"cast":[]}}`)
+					default:
+						return fixtureResponse(`{"id":55555,"title":"Quota Movie","original_title":"Quota Movie","original_language":"en","release_date":"2024-01-01","overview":"","credits":{"cast":[]}}`)
+					}
+				default:
+					return fixtureResponse(`{"results":[]}`)
+				}
+			}))
+
+			// Seed DB record and trigger a real 429 on Gemini so quotaLocked becomes true.
+			const filename = "quota.mkv"
+			if err := a.db.SaveMovie(t.Context(), storage.Movie{
+				Filename: filename, TmdbID: 55555, MediaType: "movie", TitleEN: "Quota Movie", TitleUA: "Quota Movie", Plot: "English overview.",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = a.aiClient.TranslateBulk(t.Context(), []ai.BulkTranslateItem{{Filename: filename, Title: "Quota Movie", Plot: "English overview."}})
+			if geminiCalls.Load() != 1 {
+				t.Fatalf("expected 1 priming Gemini call to lock quota, got %d", geminiCalls.Load())
+			}
+
+			switch route {
+			case "FixIndividual":
+				_ = a.FixIndividual(FixRequest{Filename: filename, Hint: "55555"})
+			case "FixSelected":
+				a.FixSelected([]FixRequest{{Filename: filename, Hint: "55555"}})
+			case "RepairMetadata":
+				_, _ = a.RepairMetadata(filename)
+			}
+			if geminiCalls.Load() < 2 {
+				t.Fatalf("%s did not reset Gemini quota lock (geminiCalls=%d)", route, geminiCalls.Load())
 			}
 		})
 	}

@@ -115,6 +115,9 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 	}
 	defer end()
 	a.emitEvent(a.wailsContext(), "scan-started")
+	if a.aiClient != nil {
+		a.aiClient.ResetQuotaLock()
+	}
 	manualHint := strings.TrimSpace(request.Hint) != ""
 	var rejection string
 	defer func() {
@@ -212,6 +215,7 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 	defer cancel()
 	path := a.resolveMediaPath(filename)
 	parsed := tmdb.ParseFilename(path)
+	a.applyManualGroupedTV(stage, path, &parsed)
 	switch strings.ToLower(strings.TrimSpace(mediaType)) {
 	case "movie":
 		if !parsed.StrictTV {

@@ -358,6 +358,11 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 		if err := r.search(other, titleQuery{query, source}, 0); err != nil {
 			return decision, err
 		}
+		if r.isWeakSingleEpisode(base, parent) {
+			if err := r.search(MediaTypeTV, titleQuery{parent, "weak_episode_folder"}, 0); err != nil {
+				return decision, err
+			}
+		}
 		// Verify an exact contender before any weaker result of the other type.
 		if err := r.verifyCandidates(titleExact, recognitionCandidateLimit, false); err != nil {
 			return decision, err
@@ -566,6 +571,50 @@ func (r *fileRecognition) localeFallback() (searchKey, bool) {
 		}
 	}
 	return best, bestClass >= 0
+}
+
+func (r *fileRecognition) isWeakSingleEpisode(base, parent string) bool {
+	if r.parsed.StrictTV || r.parsed.ExplicitType != "" || r.kind != MediaTypeMovie {
+		return false
+	}
+	if r.parsed.Year > 0 || r.targetYear > 0 || parent == "" {
+		return false
+	}
+	if !hasReleaseTailMarker(r.parsed.OriginalName, base) {
+		return false
+	}
+	normBase := normalizeForCompare(base)
+	normParent := normalizeForCompare(parent)
+	if normParent == "" || reOnlyDigits.MatchString(normParent) || !strings.HasPrefix(normBase, normParent+" ") {
+		return false
+	}
+	suffix := strings.TrimSpace(normBase[len(normParent)+1:])
+	if len(suffix) < 1 || len(suffix) > 3 || !allASCIIDigits(suffix) {
+		return false
+	}
+	n := mustAtoi(suffix)
+	return n > 0 && n < 1000 && n != 264 && n != 265 && n != 720
+}
+
+func hasReleaseTailMarker(originalName, base string) bool {
+	cleaned := cleanString(originalName)
+	baseClean := cleanString(base)
+	if baseClean != "" && len(cleaned) >= len(baseClean) && strings.EqualFold(cleaned[:len(baseClean)], baseClean) {
+		cleaned = strings.TrimSpace(cleaned[len(baseClean):])
+	}
+	return reQuality.MatchString(cleaned) || reCodec.MatchString(cleaned)
+}
+
+func allASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *fileRecognition) hasVerifiedExact(kind MediaType) bool {
