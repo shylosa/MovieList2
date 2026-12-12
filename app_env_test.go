@@ -63,3 +63,24 @@ func TestEnvEditorAtomicSaveValidationAndConflict(t *testing.T) {
 		t.Fatal("cancelled save accepted")
 	}
 }
+
+func TestEnvEditorNormalizesStandaloneCR(t *testing.T) {
+	a := NewApp()
+	a.ctx = context.Background()
+	a.cfg = &config.Config{EnvPath: filepath.Join(t.TempDir(), ".env")}
+	doc, err := a.GetEnvConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SaveEnvConfig("FIRST=one\rSECOND=two\r\nTHIRD=three\r", doc.Revision); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(a.cfg.EnvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "FIRST=one\nSECOND=two\nTHIRD=three\n"
+	if string(data) != want {
+		t.Fatalf("saved .env = %q; want %q", string(data), want)
+	}
+}

@@ -493,3 +493,22 @@ func pagesTestAssertWaitCanceled(t *testing.T, done <-chan error) {
 		t.Fatal("Wait did not return after cancellation")
 	}
 }
+
+func TestPagesCommitIgnoresGlobalGPGSignAndStripsUnsafeGitEnv(t *testing.T) {
+	a, _, origin := pagesTestOrigin(t)
+	pagesTestGit(t, t.TempDir(), "config", "--global", "commit.gpgsign", "true")
+	pagesTestGit(t, t.TempDir(), "config", "--global", "gpg.program", "movielist-nonexistent-gpg")
+	t.Setenv("GIT_HTTP_EXTRAHEADER", "Authorization: Bearer leaked")
+	t.Setenv("GIT_SSL_NO_VERIFY", "1")
+	t.Setenv("GIT_PROXY_COMMAND", "movielist-nonexistent-proxy")
+
+	before := pagesTestGit(t, origin, "rev-parse", "HEAD")
+	ok, msg := a.syncToGitHub(t.Context())
+	if !ok {
+		t.Fatalf("syncToGitHub failed with global commit.gpgsign=true: %s", msg)
+	}
+	after := pagesTestGit(t, origin, "rev-parse", "HEAD")
+	if after == before {
+		t.Fatal("expected new commit on origin")
+	}
+}

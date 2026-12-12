@@ -155,7 +155,7 @@ func (a *App) RepairMetadata(filename string) (*MetadataRepairResult, error) {
 		}
 	}
 	logLocalizationResult(ctx, update, item, returned, sources, request, "committed")
-	after.FileLabel = utils.DisplayFileLabel(filename)
+	a.enrichMovieDisplayFields(&after)
 	a.emitEvent(a.wailsContext(), "movie-updated", map[string]any{"filename": filename, "tmdb_id": before.TmdbID})
 	utils.LoggerWithTrace(ctx).Info("metadata_repaired",
 		slog.String("file", filename), slog.Int("tmdb_id", before.TmdbID),
@@ -176,7 +176,7 @@ func repairedFieldNames(before, after storage.Movie) []string {
 	a, b := reflect.ValueOf(before), reflect.ValueOf(after)
 	for i := 0; i < a.NumField(); i++ {
 		name := strings.Split(a.Type().Field(i).Tag.Get("json"), ",")[0]
-		if name != "file_label" && !reflect.DeepEqual(a.Field(i).Interface(), b.Field(i).Interface()) {
+		if name != "file_label" && name != "file_path" && !reflect.DeepEqual(a.Field(i).Interface(), b.Field(i).Interface()) {
 			fields = append(fields, name)
 		}
 	}

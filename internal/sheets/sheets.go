@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -100,6 +101,9 @@ func (c *Client) SyncMovies(ctx context.Context, movies []storage.Movie) error {
 		return fmt.Errorf("не вдалося перевірити область каталогу: %w", err)
 	}
 	owned := catalogExtent(previous.Values, headers)
+	if owned == 0 && hasLegacyCatalogHeader(previous.Values, headers) {
+		return fmt.Errorf("аркуш %q має застарілий формат заголовка каталогу (%d колонок замість %d); оновіть заголовок або очистіть аркуш перед синхронізацією", sheetName, len(previous.Values[0]), len(headers))
+	}
 	for i := owned; i < min(len(values), len(previous.Values)); i++ {
 		for _, cell := range previous.Values[i] {
 			if cell != nil && cell != "" {
@@ -164,6 +168,16 @@ func catalogExtent(rows [][]interface{}, headers []interface{}) int {
 		end++
 	}
 	return end
+}
+
+// hasLegacyCatalogHeader detects an older MovieList catalog header with fewer
+// columns than the current schema while preserving protection against overwriting
+// unrelated sheet content.
+func hasLegacyCatalogHeader(rows [][]interface{}, headers []interface{}) bool {
+	if len(rows) == 0 || len(rows[0]) < 2 || len(rows[0]) >= len(headers) {
+		return false
+	}
+	return rows[0][0] == headers[0] && rows[0][1] == headers[1]
 }
 
 func sheetRows(values [][]interface{}) []*sheets.RowData {
@@ -253,19 +267,22 @@ func (c *Client) colLetter(n int) string {
 	return result
 }
 
-// extractID витягує ID таблиці з повного URL
+// extractID extracts a Google Spreadsheet ID from a full URL or bare ID.
 func (c *Client) extractID(sheetURL string) string {
-	prefix := "https://docs.google.com/spreadsheets/d/"
-
-	if !strings.HasPrefix(sheetURL, prefix) {
-		return sheetURL
+	raw := strings.TrimSpace(sheetURL)
+	if raw == "" {
+		return ""
 	}
-
-	idPart := strings.TrimPrefix(sheetURL, prefix)
-	parts := strings.Split(idPart, "/")
-	if len(parts) > 0 {
-		return parts[0]
+	if parsed, err := url.Parse(raw); err == nil && (parsed.Scheme != "" || parsed.Host != "") {
+		segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+		for i := 0; i < len(segments)-1; i++ {
+			if segments[i] == "d" && segments[i+1] != "" {
+				return segments[i+1]
+			}
+		}
 	}
-
-	return idPart
+	if idx := strings.IndexAny(raw, "?#"); idx >= 0 {
+		raw = raw[:idx]
+	}
+	return strings.Trim(raw, "/")
 }

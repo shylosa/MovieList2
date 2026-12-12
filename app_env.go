@@ -65,7 +65,9 @@ func (a *App) SaveEnvConfig(content, revision string) (string, error) {
 	if len(content) > 1024*1024 || !utf8.ValidString(content) || strings.ContainsRune(content, '\x00') {
 		return "", fmt.Errorf("Некоректний вміст .env")
 	}
-	content = strings.TrimPrefix(strings.ReplaceAll(content, "\r\n", "\n"), "\ufeff")
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	content = strings.ReplaceAll(content, "\r", "\n")
+	content = strings.TrimPrefix(content, "\ufeff")
 	if _, err := godotenv.Unmarshal(content); err != nil {
 		return "", fmt.Errorf("Некоректний синтаксис .env. Перевірте лапки та назви параметрів")
 	}

@@ -13,7 +13,7 @@ var (
 	gitDiagnosticURL        = regexp.MustCompile(`(?i)\b(?:https?|ssh|git|file)://[^\s<>"']+|\bgit@[^\s<>"']+`)
 	gitDiagnosticToken      = regexp.MustCompile(`\b(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+`)
 	gitDiagnosticCredential = regexp.MustCompile(`(?im)(authorization\s*:[^\r\n]*|(?:password|token|access_token)\s*[=:]\s*[^\s"']+)`)
-	gitDiagnosticPath       = regexp.MustCompile(`[A-Za-z]:[\\/][^\r\n"'<>]*`)
+	gitDiagnosticPath       = regexp.MustCompile(`[A-Za-z]:[\\/][^\r\n"'<>]*|\\\\[^\s"'<>]+`)
 )
 
 func safeGitDiagnostic(value string) string {

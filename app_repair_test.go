@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"movielist-app/internal/ai"
+	"movielist-app/internal/config"
 	"movielist-app/internal/storage"
 	"movielist-app/internal/tmdb"
 )
@@ -257,5 +258,43 @@ func TestRepairDuplicateAndShutdownCancellation(t *testing.T) {
 	}
 	if _, err := a.RepairMetadata("a"); err == nil {
 		t.Fatal("repair started after shutdown")
+	}
+}
+
+func TestRepairMetadataEnrichesDisplayFields(t *testing.T) {
+	mediaRoot := t.TempDir()
+	before := storage.Movie{
+		Filename:  "Folder/film.mkv",
+		TmdbID:    42,
+		MediaType: "movie",
+		TitleUA:   "Український фільм",
+		Plot:      "Це український опис.",
+	}
+	a := repairTestApp(t, before)
+	a.cfg = &config.Config{MediaFolderPath: mediaRoot}
+	a.repairDetailsFetcher = func(_ context.Context, kind tmdb.MediaType, id int) (*tmdb.MovieInfo, error) {
+		return &tmdb.MovieInfo{
+			TMDBID:      id,
+			MediaType:   kind,
+			TitleUA:     "Український фільм",
+			TitleSource: tmdb.SourceUKLocale,
+			Plot:        "Це український опис.",
+			PlotSource:  tmdb.SourceUKLocale,
+		}, nil
+	}
+
+	res, err := a.RepairMetadata(before.Filename)
+	if err != nil {
+		t.Fatalf("RepairMetadata failed: %v", err)
+	}
+	if res.Movie.FileLabel != "Folder" {
+		t.Fatalf("expected FileLabel=%q, got %q", "Folder", res.Movie.FileLabel)
+	}
+	wantPath := filepath.Join(mediaRoot, "Folder", "film.mkv")
+	if res.Movie.FilePath != wantPath {
+		t.Fatalf("expected FilePath=%q, got %q", wantPath, res.Movie.FilePath)
+	}
+	if changed := repairedFieldNames(before, res.Movie); len(changed) != 0 {
+		t.Fatalf("expected file_label/file_path to be ignored in repairedFieldNames, got %v", changed)
 	}
 }

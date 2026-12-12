@@ -222,3 +222,24 @@ func TestConfirmMovieReviewEmitsMovieUpdated(t *testing.T) {
 		t.Fatalf("unexpected movie-updated payload: %+v", events[0].data)
 	}
 }
+
+func TestConfirmMovieReviewEnrichesDisplayFields(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	mediaRoot := t.TempDir()
+	app.cfg.MediaFolderPath = mediaRoot
+	movie := reviewTestMovie()
+	movie.Filename = "The.Change-Up.2011/the-change-up.2011.mkv"
+	seedReviewMovie(t, db, movie)
+
+	updated, err := app.ConfirmMovieReview(movie.Filename, 12345, "movie")
+	if err != nil {
+		t.Fatalf("ConfirmMovieReview failed: %v", err)
+	}
+	if updated.FileLabel != "The.Change-Up.2011" {
+		t.Fatalf("expected FileLabel=%q, got %q", "The.Change-Up.2011", updated.FileLabel)
+	}
+	wantPath := filepath.Join(mediaRoot, "The.Change-Up.2011", "the-change-up.2011.mkv")
+	if updated.FilePath != wantPath {
+		t.Fatalf("expected FilePath=%q, got %q", wantPath, updated.FilePath)
+	}
+}

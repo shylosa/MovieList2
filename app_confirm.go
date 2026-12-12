@@ -50,6 +50,7 @@ func (a *App) ConfirmMovieReview(filename string, expectedTmdbID int, expectedMe
 	if err != nil {
 		return nil, err
 	}
+	a.enrichMovieDisplayFields(movie)
 	utils.LoggerWithTrace(ctx).Info("movie_review_confirmed",
 		slog.String("file", filename), slog.Int("tmdb_id", movie.TmdbID), slog.String("media_type", movie.MediaType))
 	a.emitEvent(a.wailsContext(), "movie-updated", map[string]any{"filename": filename, "tmdb_id": movie.TmdbID})

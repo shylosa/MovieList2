@@ -194,8 +194,7 @@ func (a *App) FixIndividual(request FixRequest) (result IndividualFixResult) {
 			result.Candidate = &tmdb.TMDBCandidate{TMDBID: hint.TMDBID, MediaType: tmdb.MediaType(hint.MediaType),
 				Title: hint.Title, Year: hint.Year}
 		}
-		movie.FileLabel = utils.DisplayFileLabel(movie.Filename)
-		movie.FilePath = a.resolveMediaPath(movie.Filename)
+		a.enrichMovieDisplayFields(movie)
 		result.Movie = movie
 	}
 	return result

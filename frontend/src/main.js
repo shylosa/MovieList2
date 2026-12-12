@@ -263,12 +263,10 @@ libraryScan.addEventListener('click', async (e) => {
     e.preventDefault();
     e.stopPropagation();
 
-    if (isScanning) return; // КРИТИЧНО: Захист від подвійного запуску
-    isScanning = true;
-    setScanState(true);
+    if (isScanning || libraryScan.disabled) return; // Guard against double clicks while waiting for scan-started.
+    libraryScan.disabled = true;
 
     switchTab('library', 'Бібліотека');
-    setStopButtonState('active'); // Стає червоною
 
     document.getElementById('progress-bar').style.width = '0%';
 
@@ -279,6 +277,10 @@ libraryScan.addEventListener('click', async (e) => {
         isScanning = false;
         setScanState(false);
         setStopButtonState('disabled');
+    } finally {
+        if (!isScanning) {
+            libraryScan.disabled = false;
+        }
     }
 });
 
@@ -559,7 +561,7 @@ async function confirmMovieIdentity(movie, button) {
     try {
         const updated = await ConfirmMovieReview(movie.filename, movie.tmdb_id, movie.media_type);
         allMovies = allMovies.map(item => item.filename === movie.filename
-            ? { ...updated, file_label: item.file_label, file_path: item.file_path }
+            ? { ...updated, file_label: updated.file_label || item.file_label, file_path: updated.file_path || item.file_path }
             : item);
         renderLibrary();
         renderFilteredMovies(true);

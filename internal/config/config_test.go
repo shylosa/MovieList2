@@ -18,18 +18,18 @@ var configEnvKeys = []string{
 func TestLoadGroqSettingsAndLegacyKeyCompatibility(t *testing.T) {
 	clearConfigEnv(t)
 	t.Setenv("GROK_API_KEY", "gsk_legacy")
-	if cfg := mustLoad(t); cfg.GroqAPIKey != "gsk_legacy" || cfg.GroqModel != "openai/gpt-oss-120b" {
-		t.Fatal("Groq legacy key compatibility failed")
+	if cfg := mustLoad(t); cfg.GroqAPIKey != "gsk_legacy" || cfg.GrokAPIKey != "" || cfg.GroqModel != "openai/gpt-oss-120b" {
+		t.Fatalf("Groq legacy key compatibility failed: groq=%q grok=%q model=%q", cfg.GroqAPIKey, cfg.GrokAPIKey, cfg.GroqModel)
 	}
 	t.Setenv("GROQ_API_KEY", "gsk_current")
 	t.Setenv("GROQ_MODEL", "openai/gpt-oss-20b")
-	if cfg := mustLoad(t); cfg.GroqAPIKey != "gsk_current" || cfg.GroqModel != "openai/gpt-oss-20b" {
-		t.Fatal("Groq settings not applied")
+	if cfg := mustLoad(t); cfg.GroqAPIKey != "gsk_current" || cfg.GrokAPIKey != "" || cfg.GroqModel != "openai/gpt-oss-20b" {
+		t.Fatalf("Groq settings not applied or gsk_ leaked to GrokAPIKey: groq=%q grok=%q model=%q", cfg.GroqAPIKey, cfg.GrokAPIKey, cfg.GroqModel)
 	}
 	t.Setenv("GROQ_API_KEY", "")
 	t.Setenv("GROK_API_KEY", "xai-real")
-	if cfg := mustLoad(t); cfg.GroqAPIKey != "" {
-		t.Fatal("xAI credential must not be used for Groq")
+	if cfg := mustLoad(t); cfg.GroqAPIKey != "" || cfg.GrokAPIKey != "xai-real" {
+		t.Fatalf("xAI credential mismatch: groq=%q grok=%q", cfg.GroqAPIKey, cfg.GrokAPIKey)
 	}
 }
 

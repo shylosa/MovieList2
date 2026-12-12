@@ -501,6 +501,7 @@ const htmlLayout = `<!DOCTYPE html>
                         <h2 class="title-ua">
                             <a href="{{if .TmdbID}}https://www.themoviedb.org/{{if eq .MediaType "tv"}}tv{{else}}movie{{end}}/{{.TmdbID}}{{else}}https://www.themoviedb.org/search/{{if eq .MediaType "tv"}}tv{{else}}movie{{end}}?query={{.TitleUA}}{{end}}"
                                target="_blank"
+                               rel="noopener noreferrer"
                                onclick="event.stopPropagation();">
                                {{.TitleUA}}
                             </a>
@@ -553,7 +554,10 @@ const htmlLayout = `<!DOCTYPE html>
         }
 
         // Універсальна функція перемикання вигляду
-        let isListView = localStorage.getItem('viewMode') === 'list';
+        let isListView = false;
+        try {
+            isListView = localStorage.getItem('viewMode') === 'list';
+        } catch (e) {}
 
         function setViewMode(toList) {
             isListView = toList;
@@ -587,7 +591,7 @@ const htmlLayout = `<!DOCTYPE html>
             const sort = sortSelect.value;
 
             let visible = cards.filter(card => {
-                const text = card.innerText.toLowerCase();
+                const text = (card.textContent || '').toLowerCase();
                 const isMatch = text.includes(query);
                 card.style.display = isMatch ? '' : 'none';
                 return isMatch;

@@ -130,11 +130,16 @@ func Load(baseDir string) (*Config, error) {
 		}
 	}
 
-	// Налаштування середовища; версія збірки зберігається окремо.
+	// Environment settings; build version is stored separately.
 	groqKey := os.Getenv("GROQ_API_KEY")
+	grokKey := os.Getenv("GROK_API_KEY")
 	// Compatibility for the Groq credential previously stored under GROK_API_KEY.
-	if groqKey == "" && strings.HasPrefix(os.Getenv("GROK_API_KEY"), "gsk_") {
-		groqKey = os.Getenv("GROK_API_KEY")
+	// Clear grokKey so a Groq key is never sent to xAI.
+	if strings.HasPrefix(grokKey, "gsk_") {
+		if groqKey == "" {
+			groqKey = grokKey
+		}
+		grokKey = ""
 	}
 	return &Config{
 		BaseDir:            baseDir,
@@ -153,7 +158,7 @@ func Load(baseDir string) (*Config, error) {
 		PostersDir:         postersDir,
 		GoogleSheetURL:     getEnvOrDefault("GOOGLE_SHEET_URL", ""),
 		SheetWorksheetName: getEnvOrDefault("GOOGLE_SHEET_WORKSHEET_NAME", "base"),
-		GrokAPIKey:         os.Getenv("GROK_API_KEY"),
+		GrokAPIKey:         grokKey,
 		GrokModel:          getEnvOrDefault("GROK_MODEL", "grok-3-mini"),
 		GroqAPIKey:         groqKey,
 		GroqModel:          getEnvOrDefault("GROQ_MODEL", "openai/gpt-oss-120b"),

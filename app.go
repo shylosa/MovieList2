@@ -269,6 +269,22 @@ func (a *App) resolveMediaPath(filename string) string {
 	return cfg.ResolveMediaPath(filename)
 }
 
+func (a *App) enrichMovieDisplayFields(m *storage.Movie) {
+	a.enrichMovieDisplayFieldsWithConfig(a.configSnapshot(), m)
+}
+
+func (a *App) enrichMovieDisplayFieldsWithConfig(cfg *config.Config, m *storage.Movie) {
+	if m == nil {
+		return
+	}
+	m.FileLabel = utils.DisplayFileLabel(m.Filename)
+	if cfg != nil {
+		m.FilePath = cfg.ResolveMediaPath(m.Filename)
+	} else {
+		m.FilePath = m.Filename
+	}
+}
+
 func (a *App) emitEvent(ctx context.Context, name string, data ...interface{}) {
 	a.confirmMutex.RLock()
 	defer a.confirmMutex.RUnlock()
@@ -485,10 +501,7 @@ func (a *App) GetMovies() ([]storage.Movie, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		movies[i].FileLabel = utils.DisplayFileLabel(movies[i].Filename)
-		if cfg != nil {
-			movies[i].FilePath = cfg.ResolveMediaPath(movies[i].Filename)
-		}
+		a.enrichMovieDisplayFieldsWithConfig(cfg, &movies[i])
 	}
 	return movies, nil
 }
@@ -532,7 +545,7 @@ func (a *App) DeleteMovie(filename string) error {
 	cfg := a.configSnapshot()
 	m, err := a.db.DeleteMovieWithPoster(ctx, cfg, filename)
 	if err != nil {
-		a.logFront(fmt.Sprintf("❌ Помилка видалення %s: %v", filename, err))
+		a.logFront(fmt.Sprintf("❌ Помилка видалення %s: %v", utils.DisplayFileLabel(filename), err))
 		return err
 	}
 	logger := utils.LoggerWithTrace(utils.EnsureTrace(ctx))
@@ -542,7 +555,7 @@ func (a *App) DeleteMovie(filename string) error {
 	}
 	logger.Debug("catalog_record_deleted", slog.String("file", filename), slog.Int("previous_tmdb_id", oldID))
 
-	a.logFront(fmt.Sprintf("🗑 Видалено: %s", filename))
+	a.logFront(fmt.Sprintf("🗑 Видалено: %s", utils.DisplayFileLabel(filename)))
 	return nil
 }
 
@@ -1939,7 +1952,7 @@ func (a *App) FixSelected(selected []FixRequest) {
 		}
 
 		current++
-		a.emitProgress(current, total, "🔄 "+fix.Filename)
+		a.emitProgress(current, total, "🔄 "+utils.DisplayFileLabel(fix.Filename))
 
 		// Передаємо локальний ctx
 		if err := a.updateMovieWithMediaType(ctx, fix.Filename, fix.Hint, fix.MediaType); err != nil {

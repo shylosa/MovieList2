@@ -37,6 +37,31 @@ func TestDisplayFileLabel(t *testing.T) {
 			relativePath: `Shows\Severance\S02E01.mkv`,
 			expected:     "Shows",
 		},
+		{
+			name:         "Empty path returns empty string",
+			relativePath: "",
+			expected:     "",
+		},
+		{
+			name:         "Source prefix with empty suffix returns empty string",
+			relativePath: "source:abc/",
+			expected:     "",
+		},
+		{
+			name:         "Leading slash is trimmed",
+			relativePath: "/Movie.mkv",
+			expected:     "Movie.mkv",
+		},
+		{
+			name:         "Leading backslash is trimmed",
+			relativePath: `\Movie.mkv`,
+			expected:     "Movie.mkv",
+		},
+		{
+			name:         "Source prefix with leading slash in suffix",
+			relativePath: "source:abc//Folder/Movie.mkv",
+			expected:     "Folder",
+		},
 	}
 
 	for _, tt := range tests {

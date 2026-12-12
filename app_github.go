@@ -40,8 +40,9 @@ func validPagesRepository(raw string) bool {
 
 func runPagesGit(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	// Keep normal system/user credentials. Do not inherit a caller's repository,
-	// index, object store or askpass program. Disable hooks in the disposable clone.
-	cmd := exec.CommandContext(ctx, name, append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.askPass="}, args...)...)
+	// index, object store or askpass program. Disable hooks and commit signing
+	// in the disposable clone.
+	cmd := exec.CommandContext(ctx, name, append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.askPass=", "-c", "commit.gpgsign=false"}, args...)...)
 	cmd.Dir = dir
 	for _, entry := range cmd.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -53,7 +54,9 @@ func runPagesGit(ctx context.Context, dir, name string, args ...string) ([]byte,
 		case "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_INDEX_VERSION",
 			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE",
 			"GIT_NAMESPACE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_QUARANTINE_PATH",
-			"GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CURL_VERBOSE":
+			"GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR",
+			"GIT_ASKPASS", "SSH_ASKPASS", "GIT_CURL_VERBOSE",
+			"GIT_HTTP_EXTRAHEADER", "GIT_SSL_NO_VERIFY", "GIT_EXEC_PATH", "GIT_PROXY_COMMAND":
 			continue
 		}
 		cmd.Env = append(cmd.Env, entry)

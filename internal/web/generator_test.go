@@ -56,6 +56,15 @@ func TestGeneratePosterSourcesAndStableIDs(t *testing.T) {
 			if !strings.Contains(html, ".movie-list.list-mode .rating { justify-self: start; }") || !strings.Contains(html, "width: max-content") {
 				t.Fatal("TMDB rating must remain compact in list mode")
 			}
+			if !strings.Contains(html, `rel="noopener noreferrer"`) {
+				t.Fatal("external TMDB links must include rel=\"noopener noreferrer\"")
+			}
+			if !strings.Contains(html, "try {\n            isListView = localStorage.getItem('viewMode') === 'list';\n        } catch (e) {}") {
+				t.Fatal("localStorage.getItem('viewMode') must be guarded by try/catch")
+			}
+			if !strings.Contains(html, "(card.textContent || '').toLowerCase()") || strings.Contains(html, "card.innerText") {
+				t.Fatal("search filter must use card.textContent instead of card.innerText")
+			}
 		})
 	}
 }

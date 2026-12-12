@@ -83,3 +83,13 @@ func TestGitUnchangedCommitIsInformationalAndSkipsPush(t *testing.T) {
 		t.Fatalf("unchanged commit handling: %v, pushed=%v", event, pushed)
 	}
 }
+
+func TestSafeGitDiagnosticMasksUNCPaths(t *testing.T) {
+	got := safeGitDiagnostic(`fatal: repository '\\server\share\repo' not found`)
+	if strings.Contains(got, `\\server\share\repo`) {
+		t.Fatalf("UNC path was not masked: %q", got)
+	}
+	if !strings.Contains(got, "[path]") {
+		t.Fatalf("expected [path] placeholder, got %q", got)
+	}
+}

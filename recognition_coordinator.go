@@ -202,7 +202,7 @@ dispatch:
 
 			// Атомарно збільшуємо лічильник для UI
 			current := atomic.AddInt32(&processedCount, 1)
-			a.emitProgress(int(current), totalFiles, "🔍 TMDB: "+fname)
+			a.emitProgress(int(current), totalFiles, "🔍 TMDB: "+utils.DisplayFileLabel(fname))
 
 			logger.Info("start_processing",
 				slog.String("file", fname),
@@ -412,7 +412,7 @@ func (a *App) processScanResults(ctx context.Context, results <-chan scanResult)
 				unit.selected, unit.outcome = movie, "tmdb_accepted"
 			}
 			toSave = append(toSave, movie)
-			a.logFront(fmt.Sprintf("✅ TMDB: '%s' → '%s'", res.fname, res.info.TitleUA))
+			a.logFront(fmt.Sprintf("✅ TMDB: '%s' → '%s'", utils.DisplayFileLabel(res.fname), res.info.TitleUA))
 			if a.movieInfoNeedsTranslation(res.info) {
 				translationQueue = append(translationQueue, res.fname)
 			}
