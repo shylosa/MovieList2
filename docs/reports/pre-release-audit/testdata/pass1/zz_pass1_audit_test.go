@@ -171,11 +171,11 @@ func create305Database(t *testing.T, dbPath string) {
 		t.Fatalf("seed ai_resolutions: %v", err)
 	}
 	state := map[string]string{
-		`last_scan_at`:            `2026-12-01 10:00`,
-		`media_folder_path`:       `D:/Media`,
-		`scan_folders`:            `{"root":"D:/Media","folders":["D:/Media","E:/More"],"sources":["D:/Media","E:/More"]}`,
-		`selected_gemini_models`:  `["gemini-2.5-flash"]`,
-		`excluded_folders`:        `["sample"]`,
+		`last_scan_at`:           `2026-12-01 10:00`,
+		`media_folder_path`:      `D:/Media`,
+		`scan_folders`:           `{"root":"D:/Media","folders":["D:/Media","E:/More"],"sources":["D:/Media","E:/More"]}`,
+		`selected_gemini_models`: `["gemini-2.5-flash"]`,
+		`excluded_folders`:       `["sample"]`,
 	}
 	for k, v := range state {
 		if _, err := raw.Exec(`INSERT INTO app_state (key, value) VALUES (?, ?)`, k, v); err != nil {

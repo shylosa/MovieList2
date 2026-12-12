@@ -441,6 +441,9 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.aiModelsHTTPClient != nil {
 		a.aiModelsHTTPClient.CloseIdleConnections()
 	}
+	if a.aiClient != nil {
+		a.aiClient.Close()
+	}
 	if a.tmdbClient != nil {
 		a.tmdbClient.Close()
 	}
@@ -2136,16 +2139,10 @@ func (a *App) updateMovieHint(ctx context.Context, filename, hint, requestedMedi
 		}
 		if info != nil {
 			existing.RecognitionSource = "manual_id"
-			if info.TitleUA != "" && utils.HasCyrillic(info.TitleUA) {
-				applyTMDBToMovie(existing, info)
-				a.logFront(fmt.Sprintf("🎯 [TMDB Істина] Знайдено офіційний переклад '%s', пропуск Gemini", info.TitleUA))
-				if err := change.save(a.db, *existing); err != nil {
-					return err
-				}
-				return nil
-			}
 			applyTMDBToMovie(existing, info)
-
+			if !movieNeedsLocalization(ctx, *existing) {
+				a.logFront(fmt.Sprintf("🎯 [TMDB Істина] Знайдено офіційний переклад '%s', пропуск Gemini", info.TitleUA))
+			}
 			if err := change.save(a.db, *existing); err != nil {
 				return err
 			}

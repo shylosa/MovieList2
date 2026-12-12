@@ -597,8 +597,6 @@ func (c *Client) SearchExactTitle(ctx context.Context, title string, year int, p
 			info.NeedsReview, info.ReviewReason = true, "year_conflict"
 		} else if reliableYear && detailType == MediaTypeMovie && detailYear > 0 && abs(detailYear-year) == 2 {
 			info.NeedsReview, info.ReviewReason = true, "year_conflict"
-		} else if info.VerificationScore < ReviewVerificationThreshold {
-			info.NeedsReview, info.ReviewReason = true, "low_verification_score"
 		}
 		info.SearchTitle = title
 		info.MatchedAlias = best.matchedAlias

@@ -191,9 +191,21 @@ func (c *Client) getGenaiClient(ctx context.Context) (*genai.Client, error) {
 	return c.genaiClient, nil
 }
 
-// Close залишено для уніфікованого lifecycle API клієнта.
-// У поточній версії google.golang.org/genai Client не має методу Close().
-func (c *Client) Close() {}
+// Close closes idle connections on the client's HTTP transports.
+func (c *Client) Close() {
+	if c == nil {
+		return
+	}
+	if c.httpClient != nil {
+		c.httpClient.CloseIdleConnections()
+	}
+	if c.grokHTTPClient != nil {
+		c.grokHTTPClient.CloseIdleConnections()
+	}
+	if c.groqHTTPClient != nil {
+		c.groqHTTPClient.CloseIdleConnections()
+	}
+}
 
 // ResetQuotaLock clears the Gemini quota lock flag so that recovered quotas
 // are retried in the next scan session rather than skipped permanently.

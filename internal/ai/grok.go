@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"movielist-app/internal/utils"
+	"movielist-app/internal/version"
 )
 
 const grokAPIURL = "https://api.x.ai/v1/chat/completions"
@@ -50,13 +51,16 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (resul
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if c.cfg.GrokAPIKey == "" {
+		return "", fmt.Errorf("grok: API key not configured")
+	}
 	if c.grokLimiter != nil {
 		if err := c.grokLimiter.Wait(ctx); err != nil {
 			return "", err
 		}
 	}
-	if c.cfg.GrokAPIKey == "" {
-		return "", fmt.Errorf("grok: API key not configured")
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 
 	reasoning := c.grokReasoningEffort(model)
@@ -76,6 +80,7 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (resul
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.cfg.GrokAPIKey)
+	req.Header.Set("User-Agent", "MovieList/"+version.Current)
 
 	observation := startAIRequest(ctx, "grok", model)
 	observation.thinking = reasoning
@@ -95,29 +100,29 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (resul
 	if resp.StatusCode != http.StatusOK {
 		var apiErr struct {
 			Error struct {
-				Message string `json:"message"`
-				Code    string `json:"code"`
+				Code string `json:"code"`
 			} `json:"error"`
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		if readErr != nil {
 			utils.LoggerWithTrace(ctx).Warn("grok_error_body_read_failed", slog.Any("error", readErr))
 		}
 		// safe to ignore: malformed error bodies fall through to the generic status error.
 		_ = json.Unmarshal(body, &apiErr)
-		if apiErr.Error.Message != "" {
-			if resp.StatusCode == http.StatusTooManyRequests {
-				return "", fmt.Errorf("grok: rate_limited (429) — %s (code: %s)",
-					apiErr.Error.Message, apiErr.Error.Code)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if apiErr.Error.Code != "" {
+				return "", fmt.Errorf("grok: rate_limited (429) (code: %s)", apiErr.Error.Code)
 			}
-			return "", fmt.Errorf("grok: status %d — %s (code: %s)",
-				resp.StatusCode, apiErr.Error.Message, apiErr.Error.Code)
+			return "", fmt.Errorf("grok: rate_limited (429)")
+		}
+		if apiErr.Error.Code != "" {
+			return "", fmt.Errorf("grok: status %d (code: %s)", resp.StatusCode, apiErr.Error.Code)
 		}
 		return "", fmt.Errorf("grok: unexpected status %d", resp.StatusCode)
 	}
 
 	var result grokResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
 		return "", err
 	}
 	observation.chatResponse(result)

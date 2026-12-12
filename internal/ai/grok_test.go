@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"movielist-app/internal/config"
+	"movielist-app/internal/version"
 )
 
 func TestGrokCascadeRetriesInvalidJSONAndReportsSuccessfulModel(t *testing.T) {
@@ -62,7 +63,9 @@ func TestModelSelectionSnapshotSurvivesSubsequentChanges(t *testing.T) {
 // TestCallGrok_HappyPath verifies that callGrok returns valid content
 // when the server responds with a well-formed OpenAI-compatible JSON.
 func TestCallGrok_HappyPath(t *testing.T) {
+	var gotUserAgent string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUserAgent = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{
@@ -83,6 +86,10 @@ func TestCallGrok_HappyPath(t *testing.T) {
 	raw, err := client.callGrok(context.Background(), "test prompt")
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
+	}
+	client.Close()
+	if gotUserAgent != "MovieList/"+version.Current {
+		t.Errorf("User-Agent = %q, want %q", gotUserAgent, "MovieList/"+version.Current)
 	}
 
 	// Verify the raw content is valid JSON array
@@ -198,8 +205,11 @@ func TestCallGrok_Non200Error(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for HTTP 429, got nil")
 	}
-	if !strings.Contains(err.Error(), "rate limit exceeded") {
-		t.Errorf("error should contain 'rate limit exceeded', got: %v", err)
+	if !strings.Contains(err.Error(), "rate_limited (429)") || !strings.Contains(err.Error(), "rate_limit_exceeded") {
+		t.Errorf("error should classify 429 with code, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "rate limit exceeded") {
+		t.Errorf("error should not leak raw xAI message, got: %v", err)
 	}
 }
 

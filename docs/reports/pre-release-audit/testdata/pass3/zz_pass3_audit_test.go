@@ -39,13 +39,13 @@ func pass3EvilMovies() []storage.Movie {
 }
 
 var pass3RawMarkers = []string{
-	"<script>alert",       // unescaped script tag
-	"<img src=x",          // unescaped injected img tag
-	"<svg onload",         // unescaped injected svg tag
-	`src="javascript:`,    // dangerous scheme in src attribute
-	`href="javascript:`,   // dangerous scheme in href attribute
-	`onclick="alert`,      // unescaped attribute breakout
-	`"><script>`,          // attribute breakout into tag
+	"<script>alert",     // unescaped script tag
+	"<img src=x",        // unescaped injected img tag
+	"<svg onload",       // unescaped injected svg tag
+	`src="javascript:`,  // dangerous scheme in src attribute
+	`href="javascript:`, // dangerous scheme in href attribute
+	`onclick="alert`,    // unescaped attribute breakout
+	`"><script>`,        // attribute breakout into tag
 }
 
 func TestPass3ShowcaseEscapesUntrustedFields(t *testing.T) {

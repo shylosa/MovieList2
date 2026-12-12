@@ -95,28 +95,5 @@ type TMDBCandidate struct {
 	votes         voteCount
 }
 
-// Scoring — ваги для ранжування результатів пошуку
-const (
-	ScoreExactMatch     = 200
-	ScoreContainsMatch  = 70
-	ScoreYearExact      = 150
-	ScoreYearDiffOne    = 80
-	ScoreYearDiffTooFar = -400
-	ScoreMediaTypeMatch = 30
-	ScoreLangUA         = 20
-	ScoreLangEN         = 10
-	ScoreLangRURecent   = -50  // ru, рік >= 2010
-	ScoreLangRUOld      = -300 // ru, рік < 2010
-
-	ScorePopularityLimit = 50 // max бонус від popularity
-
-	// ScoreThreshold is the normal automatic acceptance boundary. Contextual
-	// search may accept a lower score, but such a result requires review.
-	ScoreThreshold              = 200
-	ReviewVerificationThreshold = 0.90
-	IdentityTieWindow           = 30
-	SearchThresholdDefault      = ScoreThreshold - 30
-	SearchThresholdExactYear    = ScoreThreshold - 50
-	SearchThresholdAdjacentYear = ScoreThreshold - 10
-	SearchThresholdConflictYear = ScoreThreshold + 20
-)
+// ScoreThreshold normalizes deterministic verification scores in SearchExactTitle.
+const ScoreThreshold = 200
