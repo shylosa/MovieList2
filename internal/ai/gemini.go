@@ -36,9 +36,11 @@ func isQuotaExhaustedError(err error) bool {
 type Client struct {
 	cfg                   *config.Config
 	modelTimeout          time.Duration
+	now                   func() time.Time
 	limiter               *rate.Limiter
 	grokLimiter           *rate.Limiter
 	quotaLocked           atomic.Bool
+	breaker               circuitBreaker
 	recognitionBatchCalls atomic.Int64
 	geminiGenerateCalls   atomic.Int64
 	grokCalls             atomic.Int64
@@ -50,6 +52,7 @@ type Client struct {
 	modelsMu             sync.RWMutex
 	unavailableModels    sync.Map
 	genaiClient          *genai.Client
+	genaiAPIKey          string
 	initMu               sync.Mutex
 	httpClient           *http.Client // 🔴 ДОДАНО ДЛЯ ТЕСТІВ: Дозволяє мокувати відповіді API
 	grokHTTPClient       *http.Client
@@ -82,6 +85,7 @@ func (c *Client) CallMetrics() CallMetrics {
 func NewClient(cfg *config.Config) *Client {
 	return &Client{
 		cfg: cfg,
+		now: time.Now,
 		// rate.Every(4 * time.Second) = 15 RPM. Burst = 1.
 		limiter: rate.NewLimiter(rate.Every(4*time.Second), 1),
 		// Grok: rate.Every(2 * time.Second) = 30s per minute, burst=1 (conservative)
@@ -101,6 +105,7 @@ func (c *Client) SetModels(models []string) {
 		c.unavailableModels.Delete(key)
 		return true
 	})
+	c.breaker.clearDisabledModels("gemini")
 }
 
 // RefreshModelAvailability permits retrying models disabled after an earlier 404.
@@ -110,6 +115,7 @@ func (c *Client) RefreshModelAvailability() {
 		c.unavailableModels.Delete(key)
 		return true
 	})
+	c.breaker.clearDisabledModels("")
 }
 
 // getModels повертає актуальний список моделей для каскаду
@@ -166,20 +172,24 @@ func (c *Client) getGenaiClient(ctx context.Context) (*genai.Client, error) {
 	c.initMu.Lock()
 	defer c.initMu.Unlock()
 
-	if c.genaiClient != nil {
-		return c.genaiClient, nil
-	}
 	if c.cfg.GeminiAPIKey == "" {
 		return nil, fmt.Errorf("gemini: API key not configured")
 	}
-
-	clientConfig := &genai.ClientConfig{
-		APIKey:  c.cfg.GeminiAPIKey,
-		Backend: genai.BackendGeminiAPI,
+	if c.genaiClient != nil && c.genaiAPIKey == c.cfg.GeminiAPIKey {
+		return c.genaiClient, nil
 	}
+
+	httpClient := &http.Client{Transport: metaRoundTripper{base: http.DefaultTransport}}
 	// 🔴 ХІРУРГІЧНЕ ВТРУЧАННЯ: Якщо є тестовий клієнт — використовуємо його
 	if c.httpClient != nil {
-		clientConfig.HTTPClient = c.httpClient
+		copied := *c.httpClient
+		copied.Transport = metaRoundTripper{base: c.httpClient.Transport}
+		httpClient = &copied
+	}
+	clientConfig := &genai.ClientConfig{
+		APIKey:     c.cfg.GeminiAPIKey,
+		Backend:    genai.BackendGeminiAPI,
+		HTTPClient: httpClient,
 	}
 
 	client, err := genai.NewClient(ctx, clientConfig)
@@ -188,6 +198,7 @@ func (c *Client) getGenaiClient(ctx context.Context) (*genai.Client, error) {
 	}
 
 	c.genaiClient = client
+	c.genaiAPIKey = c.cfg.GeminiAPIKey
 	return c.genaiClient, nil
 }
 
@@ -261,11 +272,6 @@ func (c *Client) makeRequest(ctx context.Context, prompt, modelName string) (res
 	resp, err := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), config)
 	observation.geminiResponse(resp, err)
 	if err != nil {
-		if isQuotaExhaustedError(err) {
-			if c.quotaLocked.CompareAndSwap(false, true) {
-				utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_enabled", "reason_code", "quota_exhausted")
-			}
-		}
 		return nil, fmt.Errorf("помилка API Gemini: %w", err)
 	}
 
@@ -442,7 +448,8 @@ func (c *Client) translateObserved(ctx context.Context, operation string, items 
 	ctx, cancel := WithBatchBudget(ctx)
 	defer cancel()
 	batch := startLocalizationBatch(ctx, operation, items)
-	results, err := c.translateBulkPrompt(batch.ctx, prompt)
+	attemptCtx := withAttemptBudgetSpec(batch.ctx, operation, len(items))
+	results, err := c.translateBulkPrompt(attemptCtx, operation, prompt)
 	if ctx.Err() != nil {
 		results, err = nil, ctx.Err()
 	}
@@ -463,42 +470,125 @@ func (c *Client) translateObserved(ctx context.Context, operation string, items 
 	return results, err
 }
 
-func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]BulkTranslateItem, error) {
+func (c *Client) translationCandidates(ctx context.Context, operation string) []cascadeCandidate {
+	var candidates []cascadeCandidate
+	if c.cfg != nil && c.cfg.GeminiAPIKey != "" && !c.quotaLocked.Load() {
+		for _, model := range c.modelsForOperation(ctx, operation) {
+			if _, unavailable := c.unavailableModels.Load(model); unavailable {
+				continue
+			}
+			candidates = append(candidates, cascadeCandidate{provider: "gemini", model: model})
+		}
+	}
+	switch c.reserveProvider() {
+	case "groq":
+		for _, model := range c.groqModelsForOperation(ctx, operation) {
+			candidates = append(candidates, cascadeCandidate{provider: "groq", model: model})
+		}
+	case "grok":
+		for _, model := range c.grokModelsForContext(ctx) {
+			candidates = append(candidates, cascadeCandidate{provider: "grok", model: model})
+		}
+	}
+	return candidates
+}
+
+func (c *Client) translateCandidate(ctx context.Context, cand cascadeCandidate, prompt string) ([]BulkTranslateItem, *responseMeta, error) {
+	switch cand.provider {
+	case "gemini":
+		attemptCtx, meta := withResponseMeta(ctx)
+		res, err := c.translateWithModel(attemptCtx, prompt, cand.model)
+		return res, meta, err
+	case "groq":
+		raw, err := c.callGroq(ctx, prompt, cand.model)
+		var result []BulkTranslateItem
+		if err == nil {
+			err = json.Unmarshal([]byte(cleanJSON(raw)), &result)
+		}
+		if err == nil && len(result) == 0 {
+			err = fmt.Errorf("groq: empty translation results")
+		}
+		if err == nil {
+			noteChatResults(ctx, len(result))
+			utils.LoggerWithTrace(ctx).Info("groq_translate_success", slog.String("model", cand.model), slog.Int("results_count", len(result)))
+		}
+		return result, nil, err
+	case "grok":
+		c.grokCalls.Add(1)
+		raw, err := c.callGrokModel(ctx, prompt, cand.model)
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		var result []BulkTranslateItem
+		if err == nil {
+			err = json.Unmarshal([]byte(cleanJSON(raw)), &result)
+		}
+		if err == nil && len(result) == 0 {
+			err = fmt.Errorf("grok: empty translation results")
+		}
+		if err == nil {
+			noteChatResults(ctx, len(result))
+			utils.LoggerWithTrace(ctx).Info("grok_translate_success", slog.String("model", cand.model), slog.Int("results_count", len(result)))
+		}
+		return result, nil, err
+	default:
+		return nil, nil, fmt.Errorf("unknown translation provider: %s", cand.provider)
+	}
+}
+
+func (c *Client) translateBulkPrompt(ctx context.Context, operation, prompt string) ([]BulkTranslateItem, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	// Quota locked: skip Gemini cascade entirely and go straight to Grok.
 	if c.quotaLocked.Load() {
 		utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_skip_to_grok", "reason_code", "quota_lock")
 		logAIFallback(ctx, "gemini", c.reserveProvider(), "quota_lock")
-		return c.grokTranslateFallback(ctx, prompt)
 	}
 
-	var lastErr error
-	for _, modelName := range c.modelsForContext(ctx) {
+	candidates := c.translationCandidates(ctx, operation)
+	var geminiErr, reserveErr, lastErr error
+	attempted := 0
+	switchedToReserve := c.quotaLocked.Load() || c.cfg == nil || c.cfg.GeminiAPIKey == ""
+
+	for _, cand := range candidates {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if _, unavailable := c.unavailableModels.Load(modelName); unavailable {
+		now := c.currentTime()
+		decision := c.breaker.check(cand.provider, cand.model, c.providerAPIKey(cand.provider), now)
+		if !decision.allowed {
+			logCooldownSkipped(ctx, cand.provider, cand.model, decision, now)
 			continue
 		}
-		logModelFallback(ctx, "gemini", modelName, lastErr)
-		result, err := c.translateWithModel(ctx, prompt, modelName)
+		if cand.provider != "gemini" && !switchedToReserve {
+			switchedToReserve = true
+			reason := aiFailureReason(geminiErr, 0)
+			if geminiErr == nil {
+				reason = "cooldown"
+			}
+			logAIFallback(ctx, "gemini", cand.provider, reason)
+		}
+		logModelFallback(ctx, cand.provider, cand.model, lastErr)
+		attempted++
+		result, meta, err := c.translateCandidate(ctx, cand, prompt)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil {
+			c.recordAttemptOutcome(ctx, cand.provider, cand.model, nil, meta)
 			return result, nil
 		}
+		c.recordAttemptOutcome(ctx, cand.provider, cand.model, err, meta)
 		lastErr = err
-		quotaHit := isQuotaExhaustedError(err)
-		if quotaHit && c.quotaLocked.CompareAndSwap(false, true) {
-			utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_enabled", "reason_code", "quota_exhausted")
-		}
-		if isModelUnavailableError(err) {
-			c.unavailableModels.Store(modelName, true)
-		}
-		utils.LoggerWithTrace(ctx).Warn("bulk_translate_failed", "model", modelName, "reason_code", aiFailureReason(err, 0))
-		if quotaHit && c.reserveProvider() != "none" {
-			break
+		if cand.provider == "gemini" {
+			geminiErr = err
+			if isModelUnavailableError(err) {
+				c.unavailableModels.Store(cand.model, true)
+			}
+			utils.LoggerWithTrace(ctx).Warn("bulk_translate_failed", "model", cand.model, "reason_code", aiFailureReason(err, 0))
+		} else {
+			reserveErr = err
 		}
 	}
 
@@ -506,17 +596,38 @@ func (c *Client) translateBulkPrompt(ctx context.Context, prompt string) ([]Bulk
 		return nil, ctx.Err()
 	}
 
-	// Grok fallback after all Gemini models failed.
-	logAIFallback(ctx, "gemini", c.reserveProvider(), aiFailureReason(lastErr, 0))
-	result, grokErr := c.grokTranslateFallback(ctx, prompt)
+	if attempted == 0 {
+		now := c.currentTime()
+		if probe, expiry, ok := c.breaker.selectHalfOpenProbe(candidates, c.quotaLocked.Load(), now); ok {
+			logCooldownProbe(ctx, probe.provider, probe.model, expiry, now)
+			result, meta, err := c.translateCandidate(ctx, probe, prompt)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err == nil {
+				c.recordAttemptOutcome(ctx, probe.provider, probe.model, nil, meta)
+				return result, nil
+			}
+			c.recordAttemptOutcome(ctx, probe.provider, probe.model, err, meta)
+			if probe.provider == "gemini" {
+				geminiErr = err
+			} else {
+				reserveErr = err
+			}
+		}
+	}
+
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if grokErr == nil {
-		return result, nil
+	if reserveErr != nil {
+		utils.LoggerWithTrace(ctx).Warn("grok_translate_fallback_failed", slog.Any("error", reserveErr))
+		return nil, fmt.Errorf("all AI models unavailable for translation (incl. Grok): gemini=%w; grok=%w", geminiErr, reserveErr)
 	}
-	utils.LoggerWithTrace(ctx).Warn("grok_translate_fallback_failed", slog.Any("error", grokErr))
-	return nil, fmt.Errorf("all AI models unavailable for translation (incl. Grok): gemini=%w; grok=%w", lastErr, grokErr)
+	if geminiErr != nil {
+		return nil, fmt.Errorf("all AI models unavailable for translation: gemini=%w", geminiErr)
+	}
+	return nil, fmt.Errorf("all AI models unavailable for translation")
 }
 
 func (c *Client) translateWithModel(ctx context.Context, prompt, model string) (result []BulkTranslateItem, requestErr error) {
@@ -575,6 +686,9 @@ func (c *Client) reserveProvider() string {
 }
 
 func (c *Client) grokTranslateFallback(ctx context.Context, prompt string) ([]BulkTranslateItem, error) {
+	if _, ok := ctx.Value(attemptBudgetKey{}).(attemptBudgetSpec); !ok {
+		ctx = withAttemptBudgetSpec(ctx, "localization", 1)
+	}
 	if c.cfg.GroqAPIKey != "" {
 		return c.groqTranslateFallback(ctx, prompt)
 	}
@@ -582,31 +696,58 @@ func (c *Client) grokTranslateFallback(ctx context.Context, prompt string) ([]Bu
 		return nil, fmt.Errorf("grok: not configured")
 	}
 	utils.LoggerWithTrace(ctx).Info("grok_translate_fallback")
+	models := c.grokModelsForContext(ctx)
+	candidates := make([]cascadeCandidate, len(models))
+	for i, m := range models {
+		candidates[i] = cascadeCandidate{provider: "grok", model: m}
+	}
+	return c.runReserveTranslateCascade(ctx, "grok", candidates, prompt)
+}
+
+func (c *Client) runReserveTranslateCascade(ctx context.Context, provider string, candidates []cascadeCandidate, prompt string) ([]BulkTranslateItem, error) {
 	var lastErr error
-	for _, model := range c.grokModelsForContext(ctx) {
+	attempted := 0
+	for _, cand := range candidates {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		logModelFallback(ctx, "grok", model, lastErr)
-		c.grokCalls.Add(1)
-		raw, err := c.callGrokModel(ctx, prompt, model)
+		now := c.currentTime()
+		decision := c.breaker.check(cand.provider, cand.model, c.providerAPIKey(cand.provider), now)
+		if !decision.allowed {
+			logCooldownSkipped(ctx, cand.provider, cand.model, decision, now)
+			continue
+		}
+		logModelFallback(ctx, cand.provider, cand.model, lastErr)
+		attempted++
+		results, _, err := c.translateCandidate(ctx, cand, prompt)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		var results []BulkTranslateItem
 		if err == nil {
-			err = json.Unmarshal([]byte(cleanJSON(raw)), &results)
+			c.recordAttemptOutcome(ctx, cand.provider, cand.model, nil, nil)
+			return results, nil
 		}
-		if err == nil && len(results) == 0 {
-			err = fmt.Errorf("grok: empty translation results")
-		}
-		if err != nil {
+		c.recordAttemptOutcome(ctx, cand.provider, cand.model, err, nil)
+		lastErr = err
+	}
+	if attempted == 0 && ctx.Err() == nil {
+		now := c.currentTime()
+		if probe, expiry, ok := c.breaker.selectHalfOpenProbe(candidates, false, now); ok {
+			logCooldownProbe(ctx, probe.provider, probe.model, expiry, now)
+			results, _, err := c.translateCandidate(ctx, probe, prompt)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err == nil {
+				c.recordAttemptOutcome(ctx, probe.provider, probe.model, nil, nil)
+				return results, nil
+			}
+			c.recordAttemptOutcome(ctx, probe.provider, probe.model, err, nil)
 			lastErr = err
-			continue
 		}
-		noteChatResults(ctx, len(results))
-		utils.LoggerWithTrace(ctx).Info("grok_translate_success", slog.String("model", model), slog.Int("results_count", len(results)))
-		return results, nil
+	}
+	if provider == "groq" {
+		return nil, fmt.Errorf("groq translate failed: %w", lastErr)
 	}
 	return nil, fmt.Errorf("grok translate: %w", lastErr)
 }

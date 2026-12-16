@@ -234,6 +234,7 @@ func (a *App) GetGrokModelCatalog() (AIModelCatalog, error) {
 		a.discoveredGrokModels = append([]string(nil), available...)
 		a.modelsMutex.Unlock()
 		if a.aiClient != nil {
+			a.aiClient.SyncCatalogAvailability("grok", current, available)
 			a.aiClient.SetGrokReasoningEfforts(effortsByModel)
 		}
 		return available, nil

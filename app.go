@@ -989,7 +989,7 @@ func (a *App) getAIModelCatalog(ctx context.Context) (AIModelCatalog, error) {
 		a.discoveredAIModels = append([]string(nil), available...)
 		a.modelsMutex.Unlock()
 		if a.aiClient != nil {
-			a.aiClient.RefreshModelAvailability()
+			a.aiClient.SyncCatalogAvailability("gemini", current, available)
 		}
 		return available, nil
 	})

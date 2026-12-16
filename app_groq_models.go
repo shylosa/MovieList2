@@ -106,6 +106,9 @@ func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {
 		a.modelsMutex.Lock()
 		a.discoveredGroqModels = append([]string(nil), available...)
 		a.modelsMutex.Unlock()
+		if a.aiClient != nil {
+			a.aiClient.SyncCatalogAvailability("groq", current, available)
+		}
 		return available, nil
 	})
 	select {

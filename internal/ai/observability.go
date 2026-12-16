@@ -144,8 +144,12 @@ func startAIRequest(ctx context.Context, provider, model string) *aiRequest {
 
 func (r *aiRequest) finish(err error) {
 	budget, _ := r.ctx.Value(budgetKey{}).(budgetDeadlines)
+	modelTimeout := ModelTimeout
+	if dynamic, ok := r.ctx.Value(attemptTimeoutKey{}).(time.Duration); ok {
+		modelTimeout = dynamic
+	}
 	fields := []any{"model", r.model, "usage", r.usage, "choices_count", r.choices,
-		"model_timeout_ms", ModelTimeout.Milliseconds(), "batch_remaining_ms", remainingMillis(budget.batch),
+		"model_timeout_ms", modelTimeout.Milliseconds(), "batch_remaining_ms", remainingMillis(budget.batch),
 		"stage_remaining_ms", remainingMillis(budget.stage), "thinking_or_reasoning", r.thinking}
 	if batch, ok := r.ctx.Value(aiBatchKey{}).(*aiBatch); ok {
 		batch.attempts++
@@ -176,9 +180,21 @@ func (r *aiRequest) finish(err error) {
 
 func aiFailureReason(err error, status int) string {
 	if status == 0 {
+		var httpErr *providerHTTPError
+		if errors.As(err, &httpErr) {
+			status = httpErr.status
+		}
+	}
+	if status == 0 {
 		var apiErr genai.APIError
 		if errors.As(err, &apiErr) {
 			status = apiErr.Code
+		}
+	}
+	if status == 0 {
+		var apiErrPtr *genai.APIError
+		if errors.As(err, &apiErrPtr) && apiErrPtr != nil {
+			status = apiErrPtr.Code
 		}
 	}
 	switch {
@@ -186,15 +202,19 @@ func aiFailureReason(err error, status int) string {
 		return "no_eligible_model"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded) || isNetworkTimeoutError(err):
 		return "provider_timeout"
+	case status == 401 || status == 403:
+		return "auth_failed"
 	case status == 429:
 		return "rate_limited"
 	case isQuotaExhaustedError(err):
 		return "quota_exhausted"
 	case status == 503:
 		return "service_unavailable"
-	case isModelUnavailableError(err):
+	case status == 504:
+		return "gateway_timeout"
+	case isModelUnavailableError(err) || status == 404:
 		return "model_unavailable"
 	case status >= 400:
 		return "http_error"

@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 
-	"movielist-app/internal/utils"
 	"movielist-app/internal/version"
 )
 
@@ -99,11 +97,19 @@ func (c *Client) callGroq(ctx context.Context, prompt, model string) (resultText
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
+		if isNetworkTimeoutError(err) {
+			return "", &providerTimeoutError{provider: "groq", err: err}
+		}
 		return "", fmt.Errorf("groq: network request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("groq: HTTP %d", resp.StatusCode)
+		return "", &providerHTTPError{
+			provider:   "groq",
+			status:     resp.StatusCode,
+			retryAfter: resp.Header.Get("Retry-After"),
+			message:    fmt.Sprintf("groq: HTTP %d", resp.StatusCode),
+		}
 	}
 	var result grokResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
@@ -117,27 +123,13 @@ func (c *Client) callGroq(ctx context.Context, prompt, model string) (resultText
 }
 
 func (c *Client) groqTranslateFallback(ctx context.Context, prompt string) ([]BulkTranslateItem, error) {
-	var lastErr error
-	for _, model := range c.groqModelsForContext(ctx) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		logModelFallback(ctx, "groq", model, lastErr)
-		raw, err := c.callGroq(ctx, prompt, model)
-		var result []BulkTranslateItem
-		if err == nil {
-			err = json.Unmarshal([]byte(cleanJSON(raw)), &result)
-		}
-		if err == nil && len(result) == 0 {
-			err = fmt.Errorf("groq: empty translation results")
-		}
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		noteChatResults(ctx, len(result))
-		utils.LoggerWithTrace(ctx).Info("groq_translate_success", slog.String("model", model), slog.Int("results_count", len(result)))
-		return result, nil
+	if _, ok := ctx.Value(attemptBudgetKey{}).(attemptBudgetSpec); !ok {
+		ctx = withAttemptBudgetSpec(ctx, "localization", 1)
 	}
-	return nil, fmt.Errorf("groq translate failed: %w", lastErr)
+	models := c.groqModelsForOperation(ctx, "localization")
+	candidates := make([]cascadeCandidate, len(models))
+	for i, m := range models {
+		candidates[i] = cascadeCandidate{provider: "groq", model: m}
+	}
+	return c.runReserveTranslateCascade(ctx, "groq", candidates, prompt)
 }

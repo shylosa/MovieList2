@@ -24,8 +24,9 @@ func TestRecognitionReserveAfterTwoTechnicalFailures(t *testing.T) {
 	c.groqHTTPClient = &http.Client{Transport: groqTransport(func(r *http.Request) (*http.Response, error) {
 		reserve++
 		deadline, _ := r.Context().Deadline()
-		if remaining := time.Until(deadline); remaining <= 14*time.Second || remaining > ModelTimeout {
-			t.Fatalf("reserve budget = %s", remaining)
+		want := computeAttemptTimeout("recognition", 1)
+		if remaining := time.Until(deadline); remaining <= want-2*time.Second || remaining > want {
+			t.Fatalf("reserve budget = %s, want within (%s, %s]", remaining, want-2*time.Second, want)
 		}
 		body := fmt.Sprintf(`{"choices":[{"message":{"content":%q}}]}`, `[{"request_id":"a","action":"abstain"}]`)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil

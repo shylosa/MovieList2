@@ -27,7 +27,7 @@ type RecognitionOption struct {
 }
 
 type RecognitionEvidence struct {
-	Reason             string              `json:"-"`
+	Reason             string              `json:"ai_reason,omitempty"`
 	OriginalFile       string              `json:"original_file"`
 	CleanTitle         string              `json:"parsed_title"`
 	ParentDir          string              `json:"parent_folder,omitempty"`

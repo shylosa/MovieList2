@@ -94,7 +94,9 @@ func TestGeminiModelAvailabilityAcrossOperations(t *testing.T) {
 			const reserve = "gemini-flash-lite-latest"
 			var requested []string
 			var recovered bool
+			now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 			client := NewClient(&config.Config{GeminiAPIKey: "fixture", GeminiModels: []string{first, reserve}})
+			client.now = func() time.Time { return now }
 			client.limiter = rate.NewLimiter(rate.Inf, 1)
 			client.httpClient = &http.Client{Transport: geminiTestTransport(func(req *http.Request) (*http.Response, error) {
 				model := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/v1beta/models/"), ":generateContent")
@@ -115,11 +117,11 @@ func TestGeminiModelAvailabilityAcrossOperations(t *testing.T) {
 				}
 			}
 			recognize(reserve, first, reserve)
+			recognize(reserve, reserve)
 			if status == http.StatusNotFound {
-				recognize(reserve, reserve)
 				client.RefreshModelAvailability()
 			} else {
-				recognize(reserve, first, reserve)
+				now = now.Add(3 * time.Minute)
 			}
 			recovered = true
 			recognize(first, first)
@@ -310,8 +312,15 @@ func TestTranslateBulk_Gemini429FallsBackToGrok(t *testing.T) {
 	if results[0].Filename != "test.mkv" || results[0].Title != "Офіційна назва" {
 		t.Errorf("unexpected translated result: %#v", results[0])
 	}
-	if geminiCalls != 1 || grokCalls != 1 {
-		t.Errorf("expected immediate break to reserve after first 429 (1 Gemini + 1 Grok), got gemini=%d grok=%d", geminiCalls, grokCalls)
+	if geminiCalls != 2 || grokCalls != 1 {
+		t.Errorf("expected per-model 429 cooldown to try both Gemini models then reserve (2 Gemini + 1 Grok), got gemini=%d grok=%d", geminiCalls, grokCalls)
+	}
+	// Immediate subsequent call skips both cooled-down Gemini models and goes directly to Grok.
+	if _, err := client.TranslateBulk(context.Background(), []BulkTranslateItem{{Filename: "test.mkv", Title: "", OriginalTitle: "Original", Plot: "Plot"}}); err != nil {
+		t.Fatalf("second TranslateBulk failed: %v", err)
+	}
+	if geminiCalls != 2 || grokCalls != 2 {
+		t.Errorf("expected cooled-down Gemini models to be skipped on second call, got gemini=%d grok=%d", geminiCalls, grokCalls)
 	}
 }
 
@@ -498,19 +507,24 @@ func TestRecognizeBulkReserveBudgetExceeds15SecondsWithoutGemini(t *testing.T) {
 			if deadline, ok := req.Context().Deadline(); ok {
 				remaining = time.Until(deadline)
 			}
+			payload := `[{"request_id":"recognition-0","action":"propose","search_title":"Enemy","media_type":"movie"},{"request_id":"recognition-1","action":"abstain"},{"request_id":"recognition-2","action":"abstain"},{"request_id":"recognition-3","action":"abstain"},{"request_id":"recognition-4","action":"abstain"}]`
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"[{\"request_id\":\"recognition-0\",\"action\":\"propose\",\"search_title\":\"Enemy\",\"media_type\":\"movie\"}]"}}]}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":` + strconv.Quote(payload) + `}}]}`)),
 			}, nil
 		})},
 	}
-	rows, err := client.RecognizeBulk(context.Background(), []FileRecognitionContext{FileRecognitionContextFromPath("Enemy.2013.mkv")})
-	if err != nil || len(rows) != 1 || rows[0] == nil {
+	inputs := make([]FileRecognitionContext, 5)
+	for i := range inputs {
+		inputs[i] = FileRecognitionContextFromPath("Enemy.2013.mkv")
+	}
+	rows, err := client.RecognizeBulk(context.Background(), inputs)
+	if err != nil || len(rows) != 5 || rows[0] == nil {
 		t.Fatalf("RecognizeBulk failed: rows=%+v err=%v", rows, err)
 	}
-	if remaining <= 15*time.Second {
-		t.Fatalf("reserve request budget = %v, want > 15s (full model budget up to 30s)", remaining)
+	if remaining <= 15*time.Second || remaining > computeAttemptTimeout("recognition", 5)+time.Second {
+		t.Fatalf("reserve request budget = %v, want > 15s (dynamic batch timeout ~17.5s for N=5)", remaining)
 	}
 }
 

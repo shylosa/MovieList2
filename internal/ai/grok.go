@@ -93,6 +93,12 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (resul
 		observation.status = resp.StatusCode
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if isNetworkTimeoutError(err) {
+			return "", &providerTimeoutError{provider: "grok", err: err}
+		}
 		return "", err
 	}
 	defer resp.Body.Close()
@@ -109,16 +115,25 @@ func (c *Client) callGrokModel(ctx context.Context, prompt, model string) (resul
 		}
 		// safe to ignore: malformed error bodies fall through to the generic status error.
 		_ = json.Unmarshal(body, &apiErr)
+		retryAfter := resp.Header.Get("Retry-After")
+		var msg string
 		if resp.StatusCode == http.StatusTooManyRequests {
 			if apiErr.Error.Code != "" {
-				return "", fmt.Errorf("grok: rate_limited (429) (code: %s)", apiErr.Error.Code)
+				msg = fmt.Sprintf("grok: rate_limited (429) (code: %s)", apiErr.Error.Code)
+			} else {
+				msg = "grok: rate_limited (429)"
 			}
-			return "", fmt.Errorf("grok: rate_limited (429)")
+		} else if apiErr.Error.Code != "" {
+			msg = fmt.Sprintf("grok: status %d (code: %s)", resp.StatusCode, apiErr.Error.Code)
+		} else {
+			msg = fmt.Sprintf("grok: unexpected status %d", resp.StatusCode)
 		}
-		if apiErr.Error.Code != "" {
-			return "", fmt.Errorf("grok: status %d (code: %s)", resp.StatusCode, apiErr.Error.Code)
+		return "", &providerHTTPError{
+			provider:   "grok",
+			status:     resp.StatusCode,
+			retryAfter: retryAfter,
+			message:    msg,
 		}
-		return "", fmt.Errorf("grok: unexpected status %d", resp.StatusCode)
 	}
 
 	var result grokResponse
