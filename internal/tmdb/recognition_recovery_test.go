@@ -528,3 +528,234 @@ func TestRecoveryCyrillicYoFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestRecoverySlavicCAndJeVariantsWithinBudget(t *testing.T) {
+	cases := []struct {
+		name     string
+		filename string
+		wantID   int
+		wantYear int
+		match    string
+	}{
+		{"dom_konca_vremjon_yo", "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi", 207686, 2013, "Дом конца времён"},
+		{"mixed_c_club", "Bojcovskij.club.1999.mkv", 550, 1999, "Бойцовский клуб"},
+		{"loanword_c_doctor", "Chernyj.doctor.2020.mkv", 991, 2020, "Черный доктор"},
+		{"je_digraph_pojezd", "Pojezd.v.Pusan.2016.mkv", 396535, 2016, "Поезд в Пусан"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recoverySearches := 0
+			c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/3/search/multi" {
+					t.Fatalf("forbidden /search/multi call: %s", req.URL)
+				}
+				switch req.URL.Path {
+				case "/3/search/movie":
+					q := req.URL.Query()
+					if q.Get("language") != "en-US" {
+						recoverySearches++
+					}
+					if q.Get("query") == tc.match && q.Get("language") == "ru-RU" {
+						return r2Response(200, fmt.Sprintf(`{"results":[{"id":%d,"title":%q,"original_title":"Original","release_date":"%d-01-01","vote_count":300}]}`, tc.wantID, tc.match, tc.wantYear))
+					}
+					return r2Response(200, r2Empty)
+				case "/3/search/tv":
+					return r2Response(200, r2Empty)
+				case fmt.Sprintf("/3/movie/%d", tc.wantID):
+					return r2Response(200, stage26Movie(tc.wantID, "Original", tc.wantYear, 100, "[]",
+						fmt.Sprintf(`,"vote_count":300,"alternative_titles":{"titles":[{"title":%q}]},"translations":{"translations":[{"iso_639_1":"ru","iso_3166_1":"RU","data":{"title":%q}}]},"credits":{"cast":[]}`, tc.match, tc.match)))
+				default:
+					t.Fatalf("unexpected request %s", req.URL)
+					return nil, nil
+				}
+			})
+			info, reason, err := c.RecognizeFromParsed(t.Context(), ParseFilename(tc.filename), tc.filename)
+			if err != nil || info == nil || info.TMDBID != tc.wantID || info.NeedsReview || reason != "" {
+				t.Fatalf("info=%+v reason=%q err=%v calls=%v", info, reason, err, *calls)
+			}
+			if recoverySearches == 0 || recoverySearches > recoverySearchLimit {
+				t.Fatalf("recoverySearches=%d, want 1..%d; calls=%v", recoverySearches, recoverySearchLimit, *calls)
+			}
+		})
+	}
+
+	t.Run("english_title_unaffected", func(t *testing.T) {
+		c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				q := req.URL.Query()
+				if q.Get("language") != "en-US" || q.Get("query") != "Chicago" {
+					t.Fatalf("unexpected transliteration/locale search for English title: %s", req.URL)
+				}
+				return r2Response(200, `{"results":[{"id":1574,"title":"Chicago","original_title":"Chicago","release_date":"2002-12-26","vote_count":2500}]}`)
+			case "/3/movie/1574":
+				return r2Response(200, stage26Movie(1574, "Chicago", 2002, 113, "[]", `,"vote_count":2500,"credits":{"cast":[]}`))
+			default:
+				t.Fatalf("unexpected request %s", req.URL)
+				return nil, nil
+			}
+		})
+		info, reason, err := c.RecognizeFromParsed(t.Context(), ParseFilename("Chicago.2002.mkv"), "Chicago.2002.mkv")
+		if err != nil || info == nil || info.TMDBID != 1574 || reason != "" {
+			t.Fatalf("info=%+v reason=%q err=%v calls=%v", info, reason, err, *calls)
+		}
+	})
+}
+
+func TestVerifyHypothesisUnverifiedProposalGuardrails(t *testing.T) {
+	const movieID = 207686
+	const originalTitle = "La casa del fin de los tiempos"
+	for _, tc := range []struct {
+		name          string
+		filename      string
+		searchTitle   string
+		selection     string
+		detailYear    int
+		runtime       int
+		country       string
+		alias         string
+		twoCandidates bool
+		wantID        int
+		wantReview    bool
+		wantHintID    int
+		wantReason    string
+	}{
+		{
+			name:        "dom_konca_vremjon_2013_accepted_with_review",
+			filename:    "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi",
+			searchTitle: originalTitle,
+			detailYear:  2013,
+			runtime:     101,
+			wantID:      movieID,
+			wantReview:  true,
+			wantReason:  "filename_title_unverified",
+		},
+		{
+			name:        "clean_auto_accept_with_independent_alias",
+			filename:    "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi",
+			searchTitle: originalTitle,
+			detailYear:  2013,
+			runtime:     101,
+			alias:       `[{"title":"Дом конца времён"}]`,
+			wantID:      movieID,
+			wantReview:  false,
+			wantReason:  "",
+		},
+		{
+			name:        "no_filename_year_stays_unresolved",
+			filename:    "Dom.konca.vremjon.L1.HDRip.1400Mb.avi",
+			searchTitle: originalTitle,
+			detailYear:  2013,
+			runtime:     101,
+			wantReason:  "insufficient_independent_evidence",
+		},
+		{
+			name:        "adjacent_year_stays_b1",
+			filename:    "Dom.konca.vremjon.2012.L1.HDRip.1400Mb.avi",
+			searchTitle: originalTitle,
+			detailYear:  2013,
+			runtime:     101,
+			wantHintID:  movieID,
+			wantReason:  "filename_title_unverified",
+		},
+		{
+			name:        "short_runtime_stays_b1",
+			filename:    "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi",
+			searchTitle: originalTitle,
+			detailYear:  2013,
+			runtime:     45,
+			wantHintID:  movieID,
+			wantReason:  "filename_title_unverified",
+		},
+		{
+			name:          "two_compatible_candidates_stays_unresolved",
+			filename:      "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi",
+			searchTitle:   originalTitle,
+			detailYear:    2013,
+			runtime:       101,
+			twoCandidates: true,
+			wantReason:    "multiple_verified_hypotheses",
+		},
+		{
+			name:        "non_exact_strong_hypothesis_stays_b1",
+			filename:    "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi",
+			searchTitle: "La casa del fin de los tiempo",
+			detailYear:  2013,
+			runtime:     101,
+			wantHintID:  movieID,
+			wantReason:  "filename_title_unverified",
+		},
+		{
+			name:        "ru_country_still_rejected",
+			filename:    "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi",
+			searchTitle: originalTitle,
+			detailYear:  2013,
+			runtime:     101,
+			country:     "RU",
+			wantReason:  AutomaticCountryRejection,
+		},
+		{
+			name:        "strict_tv_conflict_still_rejected",
+			filename:    "Dom.konca.vremjon.S01E01.2013.avi",
+			searchTitle: originalTitle,
+			detailYear:  2013,
+			runtime:     101,
+			wantReason:  "tmdb_no_match",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			aliases := tc.alias
+			if aliases == "" {
+				aliases = "[]"
+			}
+			countryJSON := "[]"
+			if tc.country != "" {
+				countryJSON = fmt.Sprintf(`[{"iso_3166_1":%q}]`, tc.country)
+			}
+			c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/3/search/movie":
+					if req.URL.Query().Get("query") == tc.searchTitle {
+						rows := fmt.Sprintf(`{"id":%d,"title":"The House at the End of Time","original_title":%q,"release_date":"%d-06-21","vote_count":450}`,
+							movieID, originalTitle, tc.detailYear)
+						if tc.twoCandidates {
+							rows += fmt.Sprintf(`,{"id":%d,"title":%q,"original_title":%q,"release_date":"%d-01-01","vote_count":100}`,
+								movieID+1, originalTitle, originalTitle, tc.detailYear)
+						}
+						return r2Response(200, `{"results":[`+rows+`]}`)
+					}
+					return r2Response(200, r2Empty)
+				case "/3/search/tv":
+					return r2Response(200, r2Empty)
+				case fmt.Sprintf("/3/movie/%d", movieID), fmt.Sprintf("/3/movie/%d", movieID+1):
+					id := movieID
+					if strings.HasSuffix(req.URL.Path, fmt.Sprintf("/%d", movieID+1)) {
+						id = movieID + 1
+					}
+					return r2Response(200, stage26Movie(id, originalTitle, tc.detailYear, tc.runtime, countryJSON,
+						fmt.Sprintf(`,"vote_count":450,"alternative_titles":{"titles":%s},"translations":{"translations":[]},"credits":{"cast":[]}`, aliases)))
+				default:
+					return r2Response(200, r2Empty)
+				}
+			})
+			lookup := c.NewFileRecognition(t.Context(), ParseFilename(tc.filename), tc.filename)
+			info, hint, reason, err := lookup.VerifyHypothesis(t.Context(), tc.selection, tc.searchTitle, 2013)
+			if err != nil {
+				t.Fatalf("VerifyHypothesis error: %v, calls=%v", err, *calls)
+			}
+			gotID := 0
+			gotReview := false
+			gotReviewReason := ""
+			if info != nil {
+				gotID = info.TMDBID
+				gotReview = info.NeedsReview
+				gotReviewReason = info.ReviewReason
+			}
+			if gotID != tc.wantID || gotReview != tc.wantReview || hint.TMDBID != tc.wantHintID || reason != tc.wantReason ||
+				(tc.wantReview && gotReviewReason != "filename_title_unverified") {
+				t.Fatalf("got info=%+v hint=%+v reason=%q; want id=%d review=%t hint=%d reason=%q; calls=%v",
+					info, hint, reason, tc.wantID, tc.wantReview, tc.wantHintID, tc.wantReason, *calls)
+			}
+		})
+	}
+}

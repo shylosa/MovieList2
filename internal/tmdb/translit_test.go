@@ -124,3 +124,91 @@ func TestManualReverseSpellingsCyrillicYoFallback(t *testing.T) {
 		t.Fatalf("manualReverseSpellings(%q) = %q, want single form", "Nochnoj Rejs", gotNoYo)
 	}
 }
+
+func TestSlavicTransliterationJoJeAndCVariants(t *testing.T) {
+	latinTests := []struct {
+		input, want string
+	}{
+		{"Dom konca vremjon", "Дом конца времён"},
+		{"Dom konca vremjen", "Дом конца времен"},
+		{"Pojezd v Pusan", "Поезд в Пусан"},
+		{"Jevgenij", "Евгений"},
+		{"Zabiraja Chjensa", "Забирая Ченса"},
+		{"Kraljevstvo", "Кралевство"},
+		{"Kanjon", "Канён"},
+		{"Nochnoj Rejs", "Ночной Рейс"},
+		{"Shchuka", "Щука"},
+		{"Schuka", "Щука"},
+	}
+	for _, tt := range latinTests {
+		if got := latinToCyrillic(tt.input); got != tt.want {
+			t.Errorf("latinToCyrillic(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+
+	variants, _, _ := transliterationVariantsForFile(ParseFilename("Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi"), "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi")
+	if len(variants) == 0 || variants[0] != "Дом конца времён" {
+		t.Fatalf("transliterationVariantsForFile = %q, want [\"Дом конца времён\"]", variants)
+	}
+
+	reverseTests := []struct {
+		input string
+		want  []string
+	}{
+		{"Dom konca", []string{"Дом конца"}},
+		{"Bojcovskij club", []string{"Бойцовский цлуб", "Бойцовский клуб"}},
+		{"Chernyj doctor", []string{"Черный доцтор", "Черный доктор"}},
+		{"Moj secret", []string{"Мой сецрет", "Мой секрет"}},
+		{"Secretnyj agent", []string{"Сецретный агент", "Секретный агент"}},
+		{"Nochnoj alice", []string{"Ночной алице", "Ночной алисе"}},
+		{"Pojezd v Pusan", []string{"Поезд в Пусан"}},
+		{"Konec tura", []string{"Конец тура"}},
+	}
+	for _, tt := range reverseTests {
+		if got := manualReverseSpellings(tt.input); !slices.Equal(got, tt.want) {
+			t.Errorf("manualReverseSpellings(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+
+	for _, english := range []string{"Inception", "Chicago", "Doctor", "Club", "Secret", "The Dark Knight"} {
+		if score, _ := isLikelySlavicTransliteration(english); score >= transliterationMinScore {
+			t.Errorf("isLikelySlavicTransliteration(%q) = %d, want < %d", english, score, transliterationMinScore)
+		}
+		if hint := TransliterationHint(english); hint != "" {
+			t.Errorf("TransliterationHint(%q) = %q, want empty", english, hint)
+		}
+	}
+}
+
+func TestCommonScriptTitleJoJeAndC(t *testing.T) {
+	matches := []struct {
+		latin, cyrillic string
+	}{
+		{"Dom konca vremjon", "Дом конца времён"},
+		{"Dom konca vremjon", "Дом конца времен"},
+		{"Pojezd v Pusan", "Поезд в Пусан"},
+		{"Jolki 2", "Ёлки 2"},
+		{"Konec tura", "Конец тура"},
+		{"Chjornyj voron", "Чёрный ворон"},
+	}
+	for _, tc := range matches {
+		got := commonScriptTitle(tc.latin, tc.cyrillic)
+		if got.class != titleTransliterated || got.match != "transliterated_exact" {
+			t.Errorf("commonScriptTitle(%q, %q) = %+v (%q / %q); want titleTransliterated",
+				tc.latin, tc.cyrillic, got, phoneticTitle(tc.latin), phoneticTitle(tc.cyrillic))
+		}
+	}
+
+	nonMatches := []struct {
+		latin, cyrillic string
+	}{
+		{"Inception", "Начало"},
+		{"Chicago", "Чикаго"},
+		{"Scarpetta", "Скарпетта"},
+	}
+	for _, tc := range nonMatches {
+		if got := commonScriptTitle(tc.latin, tc.cyrillic); got.class != titleNone {
+			t.Errorf("commonScriptTitle(%q, %q) = %+v; want titleNone", tc.latin, tc.cyrillic, got)
+		}
+	}
+}

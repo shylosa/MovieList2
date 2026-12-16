@@ -12,7 +12,7 @@ import (
 
 const recoverySearchLimit = 4
 
-var recoveryReleaseTag = regexp.MustCompile(`(?i)\b(?:mkv|mp4|avi|mov|HDTVRip|HDTV|WEB[ ._-]DL(?:Rip)?|WEBRip|HDRip|BDRip|BluRay|DVDRip|GeneralFilm|1080p|720p|2160p|[xh][ ._-]?26[45]|HEVC)\b`)
+var recoveryReleaseTag = regexp.MustCompile(`(?i)\b(?:mkv|mp4|avi|mov|HDTVRip|HDTV|WEB[ ._-]DL(?:Rip)?|WEBRip|HDRip|BDRip|BluRay|DVDRip|GeneralFilm|1080p|720p|2160p|[xh][ ._-]?26[45]|HEVC|L1|L2|\d{3,4}Mb)\b`)
 var recoveryOCRYearTail = regexp.MustCompile(`(?i)\s+(?:[12][oо]\d{2}|[12]\d[oо]\d|[12]\d\d[oо])(?:\s+[a-z])?$`)
 
 func CleanRecoveryTitle(title string) string {
@@ -240,7 +240,7 @@ func (r *fileRecognition) recoverHypothesis(title string, year int, attempted ma
 				for _, p := range r.order {
 					p.direct = r.prove(p, p.observed[:priorSearch[p]], false)
 				}
-				proposed, outside, overflow := r.rankHypothesis(key, page, form, attempted)
+				proposed, outside, overflow, _ := r.rankHypothesis(key, page, form, attempted)
 				if overflow || len(proposed) == 0 && len(outside) > 0 {
 					stop = "ambiguous_tmdb_hypothesis"
 					return nil, TMDBCandidate{}, stop, nil

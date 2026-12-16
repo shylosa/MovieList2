@@ -2,17 +2,19 @@
 
 ## Version / HEAD
 - **Version:** `3.1.2` (`internal/version/VERSION`)
-- **HEAD:** `4561570` (`main`, `Release 3.1.2`)
-- **Date:** 2026-12-12
+- **HEAD:** `19522a6` (`main`, `AUDIT-001`)
+- **Date:** 2026-12-16
 
 ## Last Completed
+- **Захищене прийняття AI-гіпотези (`NeedsReview = true`):**
+  - У `VerifyHypothesis` / `verifyProposalsWithCompatibility` ([recognition_ai.go](internal/tmdb/recognition_ai.go)) додано `canAcceptUnverifiedProposal`: за `propose`, `hypothesis_title_class == "exact"`, `compatible_candidates == 1`, явного року релізу у файлі (`movie_year_class == 0`, `runtime >= 60`) або strict/explicit TV без hard-rejections кандидат приймається з `NeedsReview = true` та `ReviewReason = "filename_title_unverified"` без послаблення `independentAIProof` для чистого автоприйняття.
+  - Оновлено `TestRecognitionActionsUseIndependentEvidenceAndReuseDetails`, додано `TestVerifyHypothesisUnverifiedProposalGuardrails` і `TestDomKoncaVremjonUnverifiedProposalSavedWithReview`; оновлено [AGENTS.md](AGENTS.md) і [RECOGNITION.md](docs/architecture/RECOGNITION.md).
+- **Транслітерація та кандидатний пошук (`internal/tmdb`):**
+  - Додано диграф `"je": "е"` (`client.go`), оновлено `phoneticForms` (`recognition_rank.go`), додано `reverseCSpelling` (`score > 0`) і `applyManualInfinitive` (`client.go`), fallback у `SearchManualCandidates` (`search.go`) і теги `L1|L2|\d{3,4}Mb` у `recoveryReleaseTag` (`recognition_recovery.go`).
 - **Release 3.1.2 (`4561570`):** фіналізовано версію `3.1.2` у `VERSION`, `wails.json`, `frontend/package.json`, `frontend/index.html` та `CHANGELOG.md`.
-- Додано fallback для `ё`/`е` у `manualReverseSpellings` (зокрема `Dom konca vremjon`) із тестами в `internal/tmdb/translit_test.go`, `recognition_recovery_test.go` та `app_candidates_test.go`.
-- Завершено та архівовано фази 1–5 плану аудиту (`docs/reports/audit-2026-12/00-action-plan.md`, коміти `bc26a63..36d279f`).
 
 ## Current Focus (WIP)
-- Робоче дерево чисте (поза поточним впровадженням workflow синхронізації контексту).
-- Очікується чиста production-збірка та ручне приймання `3.1.2` у реальному середовищі.
+- Покращення транслітерації та захищене прийняття AI `propose` (`NeedsReview = true` / `filename_title_unverified`) у робочому дереві (очікує рев’ю, без коміту).
 
 ## Known Issues / Backlog
 - Відкладені позиції аудиту (`00-action-plan.md`):

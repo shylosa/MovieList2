@@ -113,22 +113,27 @@ func TestRecognitionActionsUseIndependentEvidenceAndReuseDetails(t *testing.T) {
 		paths = append(paths, filepath.Join(dir, name))
 	}
 	result := a.recognizeAutomaticScan(t.Context(), paths)
-	// Beacon is verified with the filtered page. Only Unknown needs a search without the year.
-	if result.aiAccepted != 1 || result.unresolved != 4 || aiCalls != 1 || selectedDetails != 1 || proposalSearch != 3 || proposalFiltered != 2 {
+	// Both Beacon and Unknown resolve from the year-filtered Harbor page.
+	if result.aiAccepted != 2 || result.unresolved != 3 || aiCalls != 1 || selectedDetails != 1 || proposalSearch != 2 || proposalFiltered != 2 {
 		t.Fatalf("scan=%+v AI=%d selected details=%d proposed search=%d with year=%d", result, aiCalls, selectedDetails, proposalSearch, proposalFiltered)
 	}
 	for i, name := range names {
 		movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), name)
-		wantID, wantHint := 0, 0
+		wantID, wantHint, wantReview, wantReason := 0, 0, false, ""
 		switch i {
 		case 0:
 			wantHint = 42
+			wantReview, wantReason = true, "unresolved"
 		case 1:
 			wantID = 43
 		case 2:
-			wantHint = 43
+			wantID = 43
+			wantReview, wantReason = true, "filename_title_unverified"
+		case 3, 4:
+			wantReview, wantReason = true, "unresolved"
 		}
-		if err != nil || movie == nil || movie.TmdbID != wantID || hint.TMDBID != wantHint {
+		if err != nil || movie == nil || movie.TmdbID != wantID || hint.TMDBID != wantHint ||
+			movie.NeedsReview != wantReview || movie.ReviewReason != wantReason {
 			t.Fatalf("%s movie=%+v hint=%+v err=%v", name, movie, hint, err)
 		}
 	}

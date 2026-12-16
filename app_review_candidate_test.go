@@ -289,3 +289,58 @@ func TestReviewCandidateVariantsPreserveBaseline(t *testing.T) {
 		})
 	}
 }
+
+func TestDomKoncaVremjonUnverifiedProposalSavedWithReview(t *testing.T) {
+	a, dir := newTestAppDB(t, nil)
+	a.ctx = t.Context()
+	a.cfg.MediaFolderPath = dir
+	a.cfg.DBPath = filepath.Join(dir, "movies.db")
+	a.cfg.PostersDir = filepath.Join(dir, "posters")
+	a.cfg.TMDBAPIKey, a.cfg.GeminiAPIKey = "fixture", "fixture"
+	a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+
+	const filename = "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi"
+	const movieID = 207686
+	const originalTitle = "La casa del fin de los tiempos"
+	year := 2013
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload, _ := json.Marshal([]ai.RecognizedTitle{{
+			RequestID:   "recognition-0",
+			Action:      "propose",
+			SearchTitle: originalTitle,
+			MediaType:   "movie",
+			Year:        &year,
+		}})
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, payload)
+	}))
+	defer server.Close()
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+	a.aiClient = ai.NewClient(a.cfg)
+	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/3/search/movie":
+			if req.URL.Query().Get("query") == originalTitle {
+				return fixtureResponse(fmt.Sprintf(`{"results":[{"id":%d,"title":"The House at the End of Time","original_title":%q,"release_date":"2013-06-21","vote_count":450}]}`, movieID, originalTitle))
+			}
+		case fmt.Sprintf("/3/movie/%d", movieID):
+			return fixtureResponse(fmt.Sprintf(`{"id":%d,"title":"Будинок у кінці часів","original_title":%q,"release_date":"2013-06-21","runtime":101,"overview":"Повний український опис фільму.","vote_count":450,"alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}}`, movieID, originalTitle))
+		case fmt.Sprintf("/3/movie/%d/credits", movieID):
+			return fixtureResponse(fmt.Sprintf(`{"id":%d,"cast":[]}`, movieID))
+		}
+		return fixtureResponse(`{"results":[]}`)
+	}))
+
+	result := a.recognizeAutomaticScan(t.Context(), []string{filepath.Join(dir, filename)})
+	if result.aiAccepted != 1 || result.unresolved != 0 || len(result.translationQueue) != 1 || result.translationQueue[0] != filename {
+		t.Fatalf("unexpected scan result: %+v", result)
+	}
+	movie, candidate, err := a.db.GetMovieAndReviewCandidate(t.Context(), filename)
+	if err != nil || movie == nil || movie.TmdbID != movieID || movie.MediaType != "movie" ||
+		!movie.NeedsReview || movie.ReviewReason != "filename_title_unverified" || candidate.Valid() {
+		t.Fatalf("expected NeedsReview acceptance without B1, got movie=%+v candidate=%+v err=%v", movie, candidate, err)
+	}
+	assertNullReviewCandidate(t, a.cfg.DBPath, filename)
+}

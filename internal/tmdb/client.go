@@ -551,7 +551,7 @@ func manualReverseSpellings(title string) []string {
 		alternate, primary = primary, latinToCyrillic(withSoftSign)
 	}
 	if alternate == "" {
-		if withSoftSign := manualInfinitive.ReplaceAllString(source, "${1}'"); withSoftSign != source {
+		if withSoftSign := applyManualInfinitive(source); withSoftSign != "" {
 			alternate = latinToCyrillic(withSoftSign)
 		}
 	}
@@ -568,6 +568,13 @@ func manualReverseSpellings(title string) []string {
 	if alternate == "" {
 		if folded := foldCyrillicYo(primary); folded != primary {
 			alternate = folded
+		}
+	}
+	if alternate == "" && score > 0 {
+		if altSource := reverseCSpelling(source); altSource != "" {
+			alternate = latinToCyrillic(manualCHJE.ReplaceAllStringFunc(altSource, func(match string) string {
+				return match[:1] + "he"
+			}))
 		}
 	}
 	if score == 0 {
@@ -588,6 +595,134 @@ func manualReverseSpellings(title string) []string {
 
 func isASCIILetter(r rune) bool { return r >= 'a' && r <= 'z' }
 
+// applyManualInfinitive appends a soft sign to words ending in -[aeiy]t unless
+// the matched word itself contains bare 'c', so loanwords like "secret" fall
+// through to reverseCSpelling instead of producing bogus "-ть" endings.
+func applyManualInfinitive(source string) string {
+	for _, word := range strings.Fields(source) {
+		if manualInfinitive.MatchString(word) {
+			if _, hasBareC := replaceBareCInWord(word); hasBareC {
+				return ""
+			}
+		}
+	}
+	withSoftSign := manualInfinitive.ReplaceAllString(source, "${1}'")
+	if withSoftSign == source {
+		return ""
+	}
+	return withSoftSign
+}
+
+// reverseCSpelling generates a fallback Latin spelling where bare 'c' (outside
+// polygraphs/digraphs such as shch, sch, ch, ck) is converted to 's' before
+// front vowels (e, i, y) and 'k' elsewhere. When a title mixes Slavic-marked
+// words with unmarked loanwords containing bare 'c', only the unmarked words
+// are rewritten so Slavic 'c' -> 'ц' stays intact.
+func reverseCSpelling(source string) string {
+	type wordEdit struct {
+		start, end int
+		alt        string
+		score      int
+	}
+	var edits []wordEdit
+	var hasMarked, hasUnmarked bool
+
+	for i := 0; i < len(source); {
+		if !isASCIIAlphaByte(source[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(source) && isASCIIAlphaByte(source[i]) {
+			i++
+		}
+		word := source[start:i]
+		alt, changed := replaceBareCInWord(word)
+		if !changed {
+			continue
+		}
+		score, _ := isLikelySlavicTransliteration(word)
+		if score > 0 {
+			hasMarked = true
+		} else {
+			hasUnmarked = true
+		}
+		edits = append(edits, wordEdit{start: start, end: i, alt: alt, score: score})
+	}
+	if len(edits) == 0 {
+		return ""
+	}
+
+	var out strings.Builder
+	pos := 0
+	applied := false
+	for _, edit := range edits {
+		if hasMarked && hasUnmarked && edit.score > 0 {
+			continue
+		}
+		out.WriteString(source[pos:edit.start])
+		out.WriteString(edit.alt)
+		pos = edit.end
+		applied = true
+	}
+	if !applied {
+		return ""
+	}
+	out.WriteString(source[pos:])
+	return out.String()
+}
+
+func isASCIIAlphaByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func replaceBareCInWord(word string) (string, bool) {
+	origRunes := []rune(word)
+	lowerRunes := []rune(strings.ToLower(word))
+	var out strings.Builder
+	changed := false
+	for i := 0; i < len(lowerRunes); {
+		matched := false
+		for width := min(4, len(lowerRunes)-i); width >= 2; width-- {
+			seq := string(lowerRunes[i : i+width])
+			_, ok := transliterationMap[seq]
+			if ok && transliterationSuffixOnly[seq] && i+width < len(lowerRunes) && isASCIILetter(lowerRunes[i+width]) {
+				continue
+			}
+			if ok {
+				for _, r := range origRunes[i : i+width] {
+					out.WriteRune(r)
+				}
+				i += width
+				matched = true
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+		if lowerRunes[i] == 'c' {
+			rep := 'k'
+			if i+1 < len(lowerRunes) && (lowerRunes[i+1] == 'e' || lowerRunes[i+1] == 'i' || lowerRunes[i+1] == 'y') {
+				rep = 's'
+			}
+			if isUpper(origRunes[i]) {
+				rep -= 'a' - 'A'
+			}
+			out.WriteRune(rep)
+			changed = true
+			i++
+			continue
+		}
+		out.WriteRune(origRunes[i])
+		i++
+	}
+	if !changed {
+		return word, false
+	}
+	return out.String(), true
+}
+
 // digraphMap — двосимвольні комбінації (порядок важливий: обробляються першими)
 var transliterationMap = map[string]string{
 	"shch": "щ", "sch": "щ",
@@ -601,6 +736,7 @@ var transliterationMap = map[string]string{
 	"ya": "я",
 	"ju": "ю",
 	"ja": "я",
+	"je": "е",
 	"jo": "ё",
 	"yu": "ю",
 	"yo": "ё",

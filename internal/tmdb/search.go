@@ -105,6 +105,16 @@ func (c *Client) SearchManualCandidates(ctx context.Context, title string, year 
 			if variant := softSignTransliteration(title); variant != "" {
 				queries = append(queries, variant)
 			}
+			if folded := foldCyrillicYo(queries[1]); folded != queries[1] && !slices.Contains(queries, folded) {
+				queries = append(queries, folded)
+			}
+			if len(queries) == 2 {
+				if altSource := reverseCSpelling(title); altSource != "" {
+					if alt := strings.TrimSpace(latinToCyrillic(altSource)); alt != "" && !slices.Contains(queries, alt) {
+						queries = append(queries, alt)
+					}
+				}
+			}
 		}
 	}
 	stopReason := "locales_exhausted"

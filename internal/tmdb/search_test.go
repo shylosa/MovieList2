@@ -492,3 +492,52 @@ func TestDownloadPosterPreservesFlattenedPathPrefix(t *testing.T) {
 		t.Fatalf("poster filename = %q, want flattened path prefix", got)
 	}
 }
+
+func TestSearchManualCandidatesSlavicVariants(t *testing.T) {
+	cases := []struct {
+		name      string
+		query     string
+		year      int
+		reverse   bool
+		matchText string
+		wantID    int
+	}{
+		{"reverse_dom_konca_vremjon_yo", "Dom konca vremjon", 2013, true, "Дом конца времён", 207686},
+		{"reverse_dom_konca_vremjon_ye", "Dom konca vremjon", 2013, true, "Дом конца времен", 207686},
+		{"reverse_bojcovskij_club", "Bojcovskij club", 1999, true, "Бойцовский клуб", 550},
+		{"reverse_pojezd_je", "Pojezd v Pusan", 2016, true, "Поезд в Пусан", 396535},
+		{"direct_dom_konca_vremjon_ye", "Dom konca vremjon", 2013, false, "Дом конца времен", 207686},
+		{"direct_bojcovskij_club", "Bojcovskij club", 1999, false, "Бойцовский клуб", 550},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/search/multi") {
+					t.Fatalf("forbidden /search/multi call: %s", r.URL)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/search/movie") && r.URL.Query().Get("query") == tc.matchText {
+					fmt.Fprintf(w, `{"results":[{"id":%d,"title":%q,"original_title":"Original","release_date":"%d-01-01","vote_count":300}]}`, tc.wantID, tc.matchText, tc.year)
+					return
+				}
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			}))
+			defer server.Close()
+
+			c := &Client{client: &http.Client{Transport: &searchRewriteTransport{serverURL: server.URL}}, rateLimiter: rate.NewLimiter(rate.Inf, 1)}
+			var manual *ManualSearch
+			if tc.reverse {
+				manual = &ManualSearch{}
+			}
+			got, err := c.SearchManualCandidates(context.Background(), tc.query, tc.year, "auto", manual, tc.reverse)
+			if err != nil {
+				t.Fatalf("SearchManualCandidates error: %v", err)
+			}
+			if !slices.ContainsFunc(got, func(cand TMDBCandidate) bool {
+				return cand.TMDBID == tc.wantID && cand.MediaType == MediaTypeMovie
+			}) {
+				t.Fatalf("expected movie %d (%q), got %+v", tc.wantID, tc.matchText, got)
+			}
+		})
+	}
+}

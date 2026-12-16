@@ -328,3 +328,14 @@ func TestCleanExactContextTitlePreservesNonVideoSuffixes(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTorrentSlavicFilenameNoTagLeak(t *testing.T) {
+	const filename = "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi"
+	got := ParseFilename(filename)
+	if got.CleanTitle != "Dom konca vremjon" || got.Year != 2013 || got.MediaType != MediaTypeMovie || got.TitleLang != TitleLangLatin {
+		t.Fatalf("ParseFilename(%q) = %+v; want CleanTitle=%q Year=2013 MediaType=movie", filename, got, "Dom konca vremjon")
+	}
+	if cleaned := CleanRecoveryTitle("Dom konca vremjon L1 HDRip 1400Mb"); cleaned != "Dom konca vremjon" {
+		t.Fatalf("CleanRecoveryTitle leaked release tags: %q", cleaned)
+	}
+}
