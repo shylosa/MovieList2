@@ -929,6 +929,25 @@ button.nav-btn.active { background: var(--nav-active); }
 .about-close { position: absolute; top: 8px; right: 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 24px; padding: 2px 10px; cursor: pointer; }
 .about-close:hover { background: var(--nav-hover); color: var(--text-primary); }
 
+.settings-json-dialog { width: min(780px, calc(100vw - 48px)); max-height: calc(100vh - 64px); padding: 20px 22px; border: 1px solid var(--sidebar-brd); border-radius: 14px; background: var(--sidebar-bg); color: var(--text-primary); box-shadow: 0 20px 70px #0008; }
+.settings-json-dialog[open] { display: flex; flex-direction: column; gap: 12px; }
+.settings-json-dialog::backdrop { background: #0008; }
+.settings-json-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.settings-json-header h2 { margin: 0; font-size: 18px; }
+.settings-json-path { margin: 4px 0 0; font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+.settings-json-close { border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 22px; line-height: 1; padding: 2px 9px; cursor: pointer; }
+.settings-json-close:hover { background: var(--nav-hover); color: var(--text-primary); }
+.settings-json-hint { margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+.settings-json-content { width: 100%; min-height: 320px; flex: 1 1 auto; resize: vertical; padding: 14px 16px; border: 1px solid var(--sidebar-brd); border-radius: 10px; background: var(--bg); color: var(--text-primary); font: 13px/1.6 Consolas, 'Courier New', monospace; tab-size: 2; white-space: pre; overflow: auto; }
+.settings-json-error { padding: 9px 12px; border: 1px solid #854956; border-radius: 8px; background: #33202a; color: #ffabb3; font-size: 12px; line-height: 1.45; }
+.settings-json-error[hidden] { display: none; }
+.settings-json-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 4px; }
+.settings-json-status { font-size: 12px; color: var(--text-muted); }
+.settings-json-actions { display: flex; gap: 10px; margin-left: auto; }
+.settings-json-cancel { padding: 9px 15px; border: 1px solid var(--sidebar-brd); border-radius: 8px; background: var(--stat-bg); color: var(--text-primary); font: inherit; cursor: pointer; }
+.settings-json-cancel:hover { background: var(--nav-hover); }
+.settings-json-actions .primary-button { padding: 9px 16px; }
+
 #panel-models h1 { margin: 0 0 10px; }
 #models-status { margin: 0 0 8px; font-size: 13px; color: var(--text-muted); }
 #models-status:empty { display: none; }

@@ -16,7 +16,7 @@ const doc = {activeElement: null, handlers: {}, addEventListener(type, handler) 
 const anchor = new Node(doc); doc.anchor = anchor;
 const toggle = new Node(doc, anchor);
 const menu = new Node(doc, anchor); menu.hidden = true;
-const items = Array.from({length: 4}, () => new Node(doc, menu));
+const items = Array.from({length: 5}, () => new Node(doc, menu));
 menu.querySelector = () => items[0]; menu.querySelectorAll = () => items;
 bindSettingsMenu(toggle, menu, doc);
 

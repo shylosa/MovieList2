@@ -221,5 +221,10 @@ export function createModelTables({api, document: doc = document}) {
         })();
         try { await loadPromise; } finally { loadPromise = null; }
     }
-    return {load};
+    async function reload() {
+        if (!loaded) return;
+        loaded = false;
+        return load();
+    }
+    return {load, reload};
 }

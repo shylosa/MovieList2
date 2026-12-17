@@ -80,4 +80,29 @@ import {createStartupNotice} from './startup-notice.js';
     assert.equal(messageEl.textContent, 'Відновлено settings.json');
 }
 
+// 4. Programmatic show() displays calm restart notice and supports auto-hide confirmations.
+{
+    const container = {hidden: true};
+    const messageEl = {textContent: ''};
+    const dismissBtn = new EventTarget();
+    const notice = createStartupNotice({
+        container,
+        messageEl,
+        dismissBtn,
+        fetchNotice: async () => ({}),
+    });
+
+    notice.show('Налаштування збережено. Щоб застосувати новий шлях БД або постерів, перезапустіть програму.');
+    assert.equal(container.hidden, false);
+    assert.match(messageEl.textContent, /перезапустіть програму/);
+
+    dismissBtn.dispatchEvent(new Event('click'));
+    assert.equal(container.hidden, true);
+
+    notice.show('Налаштування збережено та застосовано.', {autoHideMs: 15});
+    assert.equal(container.hidden, false);
+    await new Promise(resolve => setTimeout(resolve, 35));
+    assert.equal(container.hidden, true);
+}
+
 console.log('startup notice tests passed');

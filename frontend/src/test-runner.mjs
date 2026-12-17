@@ -4,6 +4,7 @@ import './metadata-popover.test.mjs';
 import './settings-menu.test.mjs';
 import './folder-tables.test.mjs';
 import './config-editor.test.mjs';
+import './settings-json-editor.test.mjs';
 import './about-dialog.test.mjs';
 import './startup-notice.test.mjs';
 import './individual-fix.test.mjs';

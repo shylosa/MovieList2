@@ -3,10 +3,11 @@ import './style.css';
 import { bindSettingsMenu } from './settings-menu.js';
 import { createFolderTables } from './folder-tables.js';
 import { createConfigEditor } from './config-editor.js';
+import { createSettingsJsonEditor } from './settings-json-editor.js';
 import { bindAboutDialog } from './about-dialog.js';
 import { createStartupNotice } from './startup-notice.js';
 
-import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, FixIndividual, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig, GetStartupNotice } from '../wailsjs/go/main/App.js';
+import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, FixIndividual, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig, GetSettingsRaw, SaveSettingsRaw, GetStartupNotice } from '../wailsjs/go/main/App.js';
 import { Quit, WindowMinimise, WindowToggleMaximise, EventsOn } from '../wailsjs/runtime/runtime.js';
 import logoUrl from './assets/images/appicon.png';
 import noPosterUrl from './assets/images/no-poster.jpg';
@@ -44,7 +45,8 @@ document.querySelector('#app').innerHTML = `
             <button type="button" class="nav-btn" id="btn-folders"><span class="nav-icon">▱</span> Папки сканування</button>
             <div class="settings-anchor">
                 <div id="settings-menu" class="settings-menu" hidden>
-                    <button type="button" id="btn-config">⚙ Конфігурація</button>
+                    <button type="button" id="btn-config">⚙ Конфігурація (.env)</button>
+                    <button type="button" id="btn-settings-json">{ } Налаштування (settings.json)</button>
                     <button type="button" id="btn-models">✦ Моделі ШІ</button>
                     <button type="button" id="btn-logs">☷ Папка з логами</button>
                     <hr>
@@ -185,6 +187,25 @@ document.querySelector('#app').innerHTML = `
             <h2 id="about-title">MovieList <span id="about-version"></span></h2>
             <p>Каталог локальної колекції фільмів і серіалів.</p>
             <a href="#" id="sidebar-author-link">© 2026 shylosa</a>
+        </dialog>
+        <dialog id="settings-json-dialog" class="settings-json-dialog" aria-labelledby="settings-json-title">
+            <div class="settings-json-header">
+                <div>
+                    <h2 id="settings-json-title">Налаштування (settings.json)</h2>
+                    <p id="settings-json-path" class="settings-json-path"></p>
+                </div>
+                <button type="button" id="settings-json-close" class="settings-json-close" aria-label="Закрити">×</button>
+            </div>
+            <p class="settings-json-hint">Безпечні параметри застосовуються одразу після збереження; зміна шляхів БД або постерів потребує перезапуску.</p>
+            <textarea id="settings-json-content" class="settings-json-content" aria-label="Вміст файла settings.json" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" disabled></textarea>
+            <div id="settings-json-error" class="settings-json-error" role="alert" hidden></div>
+            <div class="settings-json-footer">
+                <span id="settings-json-status" class="settings-json-status" role="status"></span>
+                <div class="settings-json-actions">
+                    <button type="button" id="settings-json-cancel" class="settings-json-cancel">Скасувати</button>
+                    <button type="button" id="settings-json-save" class="primary-button">Зберегти</button>
+                </div>
+            </div>
         </dialog>
         <div id="panel-editor" class="panel">
             <div class="editor-toolbar">
@@ -390,6 +411,25 @@ const configEditor = createConfigEditor({input: document.getElementById('config-
 document.getElementById('btn-config').onclick = async () => {
     switchTab('config', 'Конфігурація');
     await configEditor.load();
+};
+const settingsJsonEditor = createSettingsJsonEditor({
+    dialog: document.getElementById('settings-json-dialog'),
+    input: document.getElementById('settings-json-content'),
+    pathEl: document.getElementById('settings-json-path'),
+    errorEl: document.getElementById('settings-json-error'),
+    statusEl: document.getElementById('settings-json-status'),
+    saveBtn: document.getElementById('settings-json-save'),
+    cancelBtn: document.getElementById('settings-json-cancel'),
+    closeBtn: document.getElementById('settings-json-close'),
+    returnFocus: settingsButton,
+    api: {GetSettingsRaw, SaveSettingsRaw},
+    onSaved: async () => {
+        await Promise.allSettled([modelTables.reload(), folderTables.load()]);
+    },
+    showNotice: (message, options) => startupNotice.show(message, options),
+});
+document.getElementById('btn-settings-json').onclick = () => {
+    settingsJsonEditor.open();
 };
 
 async function runExport(label, action, button) {

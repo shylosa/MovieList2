@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const (
@@ -251,11 +253,18 @@ func backupCorruptedSettingsFile(src, dst string) error {
 	}
 }
 
-// WriteSettingsFile persists settings atomically as pretty-printed UTF-8 JSON (LF, no BOM).
-func WriteSettingsFile(path string, s Settings) error {
-	if strings.TrimSpace(path) == "" {
-		return errors.New("settings path is empty")
+// ValidateLogLevel reports whether level is an accepted log_level value.
+func ValidateLogLevel(level string) bool {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "", "debug", "info", "warn", "error":
+		return true
+	default:
+		return false
 	}
+}
+
+// FormatSettingsJSON normalizes and encodes s as pretty-printed UTF-8 JSON (LF, no BOM).
+func FormatSettingsJSON(s Settings) (string, error) {
 	cp := s.Clone()
 	normalizeSettings(&cp)
 	if cp.ScanFolders == nil && cp.MediaFolderPath == "" {
@@ -267,7 +276,91 @@ func WriteSettingsFile(path string, s Settings) error {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(cp); err != nil {
-		return fmt.Errorf("encode settings.json: %w", err)
+		return "", fmt.Errorf("encode settings.json: %w", err)
+	}
+	return buf.String(), nil
+}
+
+// ParseAndValidateSettingsJSON strictly validates raw JSON text for settings.json
+// and returns normalized Settings on success or a user-readable Ukrainian error.
+func ParseAndValidateSettingsJSON(raw, baseDir string) (Settings, error) {
+	if len(raw) > 1024*1024 || !utf8.ValidString(raw) || strings.ContainsRune(raw, '\x00') {
+		return Settings{}, errors.New("Некоректний вміст settings.json (очікується UTF-8 текст до 1 МБ).")
+	}
+	cleaned := strings.ReplaceAll(raw, "\r\n", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
+	cleaned = strings.TrimPrefix(cleaned, "\ufeff")
+	trimmed := strings.TrimSpace(cleaned)
+	if trimmed == "" {
+		return Settings{}, errors.New("Файл settings.json не може бути порожнім. Очікується JSON-об’єкт.")
+	}
+	if trimmed[0] != '{' {
+		return Settings{}, errors.New("Коренем settings.json має бути JSON-об’єкт ({...}).")
+	}
+
+	s := DefaultSettings()
+	s.ScanFolders = nil
+
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	if err := dec.Decode(&s); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			if typeErr.Field != "" {
+				return Settings{}, fmt.Errorf("Некоректний тип поля %q у settings.json.", typeErr.Field)
+			}
+			return Settings{}, errors.New("Некоректний тип значення у settings.json.")
+		}
+		var syntaxErr *json.SyntaxError
+		if errors.As(err, &syntaxErr) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+			return Settings{}, fmt.Errorf("Некоректний синтаксис JSON у settings.json: %v", err)
+		}
+		return Settings{}, fmt.Errorf("Не вдалося розібрати settings.json: %v", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return Settings{}, errors.New("Некоректний синтаксис JSON: зайві дані після кореневого об’єкта.")
+	}
+
+	var topLevel map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &topLevel); err == nil {
+		if rawAI, ok := topLevel["ai_models"]; ok && string(bytes.TrimSpace(rawAI)) == "null" {
+			return Settings{}, errors.New("Некоректний тип поля \"ai_models\" у settings.json: очікується об’єкт.")
+		}
+	}
+
+	if !ValidateLogLevel(s.LogLevel) {
+		return Settings{}, fmt.Errorf("Непідтримуване значення log_level: %q. Допустимі значення: debug, info, warn, error.", strings.TrimSpace(s.LogLevel))
+	}
+
+	normalizeSettings(&s)
+	s.LogLevel = strings.ToLower(s.LogLevel)
+	if s.ScanFolders == nil && s.MediaFolderPath == "" {
+		s.ScanFolders = []string{}
+	}
+
+	if baseDir != "" {
+		if _, err := internalPathValue(baseDir, "db_path", s.DBPath, DefaultDBPath); err != nil {
+			return Settings{}, errors.New("Поле \"db_path\" має вказувати на файл усередині каталогу програми.")
+		}
+		if _, err := internalPathValue(baseDir, "html_path", s.HTMLPath, DefaultHTMLPath); err != nil {
+			return Settings{}, errors.New("Поле \"html_path\" має вказувати на файл усередині каталогу програми.")
+		}
+		if _, err := internalPathValue(baseDir, "posters_dir", s.PostersDir, DefaultPostersDir); err != nil {
+			return Settings{}, errors.New("Поле \"posters_dir\" має вказувати на папку всередині каталогу програми.")
+		}
+	}
+
+	return s, nil
+}
+
+// WriteSettingsFile persists settings atomically as pretty-printed UTF-8 JSON (LF, no BOM).
+func WriteSettingsFile(path string, s Settings) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("settings path is empty")
+	}
+	formatted, err := FormatSettingsJSON(s)
+	if err != nil {
+		return err
 	}
 
 	dir := filepath.Dir(path)
@@ -295,7 +388,7 @@ func WriteSettingsFile(path string, s Settings) error {
 		_ = tmp.Close()
 		return fmt.Errorf("chmod temp settings file: %w", err)
 	}
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
+	if _, err := tmp.WriteString(formatted); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write temp settings file: %w", err)
 	}

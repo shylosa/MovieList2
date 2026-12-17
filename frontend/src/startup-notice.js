@@ -2,10 +2,37 @@ export function createStartupNotice({container, messageEl, dismissBtn, fetchNoti
     let loaded = false;
     let loading = null;
     let dismissed = false;
+    let hideTimer = null;
+
+    function clearHideTimer() {
+        if (hideTimer !== null) {
+            clearTimeout(hideTimer);
+            hideTimer = null;
+        }
+    }
 
     function dismiss() {
+        clearHideTimer();
         dismissed = true;
         if (container) container.hidden = true;
+    }
+
+    function show(message, {autoHideMs = 0} = {}) {
+        clearHideTimer();
+        const text = typeof message === 'string' ? message.trim() : '';
+        if (!text) {
+            if (container) container.hidden = true;
+            return;
+        }
+        dismissed = false;
+        if (messageEl) messageEl.textContent = text;
+        if (container) container.hidden = false;
+        if (autoHideMs > 0) {
+            hideTimer = setTimeout(() => {
+                hideTimer = null;
+                if (container) container.hidden = true;
+            }, autoHideMs);
+        }
     }
 
     if (dismissBtn) {
@@ -35,5 +62,5 @@ export function createStartupNotice({container, messageEl, dismissBtn, fetchNoti
         return loading;
     }
 
-    return {load, dismiss};
+    return {load, show, dismiss};
 }

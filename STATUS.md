@@ -2,11 +2,14 @@
 
 ## Version / HEAD
 - **Version:** `3.1.2` (`internal/version/VERSION`)
-- **HEAD:** `776684c` (`main`)
+- **HEAD:** `c42701a` (`main`)
 - **Date:** 2026-12-17
 
 ## Last Completed
-- **Виправлення AI-шару Groq/Mistral за підсумками 258-файлового скану (`internal/ai`, без коміту):**
+- **Raw JSON-редактор `settings.json` у UI (без коміту):**
+  - Backend (`internal/config/settings.go`, `internal/config/config.go`, `app_settings.go`): додано `GetSettingsRaw()` / `SaveSettingsRaw(content, revision)`, сувору валідацію JSON (синтаксис, кореневий об’єкт, типи полів, `log_level`, межі `BaseDir`), атомарне збереження через `SettingsStore`, миттєвий hot-reload безпечних полів (`log_level` + `utils.SetLogLevel`, `ai_models`, `media_folder_path`, `scan_folders`, `media_sources`, `excluded_folders`, `html_path`, `github_*`) і визначення `restartRequired` / `restartFields` при зміні `db_path`/`posters_dir` без розриву активної БД; регенеровано Wails bindings.
+  - Frontend (`frontend/src/settings-json-editor.js`, `main.js`, `startup-notice.js`, `model-tables.js`, `style.css`): додано пункт «Налаштування (settings.json)» у меню налаштувань поруч із `.env`, модальний monospace-редактор з inline-помилками валідації, оновленням таблиць моделей/папок і спокійним інфо-банером про перезапуск; додано Go та frontend unit-тести.
+- **Виправлення AI-шару Groq/Mistral за підсумками 258-файлового скану (`c42701a`):**
   - **Groq Structured Outputs + нормалізація:** додано `response_format` (`json_schema`, `strict: true`, обгортка `{"results":[...]}` з розпакуванням) для сумісних моделей (`openai/gpt-oss-*`, `meta-llama/llama-4-*`, `moonshotai/kimi-k2*`) із чистим fallback на повтор без `response_format` при HTTP 400; уточнено `recognitionPrompt` (`recognition-v2.3`); у `recognition_response.go` додано хірургічну нормалізацію `"identity"` → `"candidate"` для `action="select"` та однозначних shorthand-об’єктів (`"select"`, `"propose"`, `"reject_all"`, `"abstain"`) зі збереженням whitelist/`StrictTV`/conflict-інваріантів.
   - **Mistral HTTP 200 десеріалізація, спостережуваність і timeout:** `chatMessageContent.UnmarshalJSON` тепер підтримує `string`, `null` і масив content-частин Mistral (пропускає `thinking`/`reasoning`, склеює `text`/`output_text`); при HTTP 200 parse/empty-помилках логуються безпечні структурні поля (`parse_error`, `response_bytes`, `top_level_keys`, `finish_reason`, `content_shape`) + обмежений санітизований `DEBUG`-сніпет; `computeAttemptTimeout("technical_slots", N)` піднято до бази `20s` (стеля `25s`, із clamp до `BatchTimeout`).
 - **`settings.json` як єдине джерело нечутливих налаштувань (`776684c`):**
@@ -18,7 +21,7 @@
   - Трирівневий каскад `Gemini` → `Groq` → `Mistral`, каталог `GetMistralModelCatalog` і колонка `Mistral AI` у [model-tables.js](frontend/src/model-tables.js).
 
 ## Current Focus (WIP)
-- Стабілізація AI-шару Groq/Mistral у `internal/ai` (у робочому дереві, без коміту); окремий наступний крок — правки парсера/транслітерації (`internal/tmdb/`).
+- Raw JSON-редактор `settings.json` у UI (у робочому дереві, без коміту); окремий наступний крок — правки парсера/транслітерації (`internal/tmdb/`).
 
 ## Known Issues / Backlog
 - Відкладені позиції аудиту (`00-action-plan.md`):
@@ -29,4 +32,4 @@
 - Потрібно оновити історичні згадки Grok і `.env`/SQLite-налаштувань у `AGENTS.md` та `docs/` окремим doc-комітом.
 
 ## Next Step
-- Переглянути diff у `internal/ai`, перевірити в повторному реальному скані та перейти до окремої задачі парсера/транслітерації (`internal/tmdb/`).
+- Перевірити diff raw JSON-редактора `settings.json` у UI, виконати коміт за потреби та перейти до окремої задачі парсера/транслітерації (`internal/tmdb/`).

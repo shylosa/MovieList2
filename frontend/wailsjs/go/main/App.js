@@ -58,6 +58,10 @@ export function GetScanFolders() {
   return window['go']['main']['App']['GetScanFolders']();
 }
 
+export function GetSettingsRaw() {
+  return window['go']['main']['App']['GetSettingsRaw']();
+}
+
 export function GetStartupNotice() {
   return window['go']['main']['App']['GetStartupNotice']();
 }
@@ -108,6 +112,10 @@ export function RunScan() {
 
 export function SaveEnvConfig(arg1, arg2) {
   return window['go']['main']['App']['SaveEnvConfig'](arg1, arg2);
+}
+
+export function SaveSettingsRaw(arg1, arg2) {
+  return window['go']['main']['App']['SaveSettingsRaw'](arg1, arg2);
 }
 
 export function SearchTMDBCandidates(arg1) {

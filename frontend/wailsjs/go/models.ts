@@ -178,6 +178,26 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class SaveSettingsResult {
+	    saved: boolean;
+	    restartRequired: boolean;
+	    restartFields?: string[];
+	    content: string;
+	    revision: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SaveSettingsResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.saved = source["saved"];
+	        this.restartRequired = source["restartRequired"];
+	        this.restartFields = source["restartFields"];
+	        this.content = source["content"];
+	        this.revision = source["revision"];
+	    }
+	}
 	export class ScanFolders {
 	    root: string;
 	    folders: string[];
@@ -192,6 +212,22 @@ export namespace main {
 	        this.root = source["root"];
 	        this.folders = source["folders"];
 	        this.excluded = source["excluded"];
+	    }
+	}
+	export class SettingsDocument {
+	    path: string;
+	    content: string;
+	    revision: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SettingsDocument(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.content = source["content"];
+	        this.revision = source["revision"];
 	    }
 	}
 	export class StartupNotice {

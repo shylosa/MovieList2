@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -204,6 +205,68 @@ func (c *Config) ApplySettings(s Settings) error {
 	c.GithubPageURL = cp.GithubPageURL
 	c.GitHubPagesBranch = cp.GitHubPagesBranch
 	return nil
+}
+
+// ApplyHotSettings updates safe runtime settings in memory without altering active
+// DBPath or PostersDir. Any storage paths that differ from the active runtime values
+// are returned in restartFields so the UI can show a calm restart notice.
+func (c *Config) ApplyHotSettings(s Settings) ([]string, error) {
+	cp := s.Clone()
+	normalizeSettings(&cp)
+
+	var restartFields []string
+	if c.BaseDir != "" {
+		dbPath, err := internalPathValue(c.BaseDir, "db_path", cp.DBPath, DefaultDBPath)
+		if err != nil {
+			return nil, err
+		}
+		htmlPath, err := internalPathValue(c.BaseDir, "html_path", cp.HTMLPath, DefaultHTMLPath)
+		if err != nil {
+			return nil, err
+		}
+		postersDir, err := internalPathValue(c.BaseDir, "posters_dir", cp.PostersDir, DefaultPostersDir)
+		if err != nil {
+			return nil, err
+		}
+		if c.DBPath != "" && !sameResolvedPath(c.DBPath, dbPath) {
+			restartFields = append(restartFields, "db_path")
+		}
+		if c.PostersDir != "" && !sameResolvedPath(c.PostersDir, postersDir) {
+			restartFields = append(restartFields, "posters_dir")
+		}
+		c.HTMLPath = htmlPath
+	} else {
+		if c.DBPath != "" && !sameResolvedPath(c.DBPath, cp.DBPath) {
+			restartFields = append(restartFields, "db_path")
+		}
+		if c.PostersDir != "" && !sameResolvedPath(c.PostersDir, cp.PostersDir) {
+			restartFields = append(restartFields, "posters_dir")
+		}
+		c.HTMLPath = cp.HTMLPath
+	}
+
+	c.LogLevel = cp.LogLevel
+	c.MediaFolderPath = cp.MediaFolderPath
+	c.MediaFolders = cp.ScanFolders
+	c.MediaSources = cp.MediaSources
+	c.ExcludeFolders = cp.ExcludedFolders
+	c.GeminiModels = cp.AIModels.Gemini
+	c.GroqModels = cp.AIModels.Groq
+	c.MistralModels = cp.AIModels.Mistral
+	c.GithubName = cp.GithubName
+	c.GithubURL = cp.GithubURL
+	c.GithubPageURL = cp.GithubPageURL
+	c.GitHubPagesBranch = cp.GitHubPagesBranch
+	return restartFields, nil
+}
+
+func sameResolvedPath(a, b string) bool {
+	ca := filepath.Clean(strings.TrimSpace(a))
+	cb := filepath.Clean(strings.TrimSpace(b))
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
 }
 
 // ToSettings exports Config's non-sensitive fields into a Settings snapshot.
