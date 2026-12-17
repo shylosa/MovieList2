@@ -2,10 +2,12 @@
 
 ## Version / HEAD
 - **Version:** `3.1.2` (`internal/version/VERSION`)
-- **HEAD:** `20e8819` (`main`)
-- **Date:** 2026-12-16
+- **HEAD:** `11e7153` (`main`)
+- **Date:** 2026-12-17
 
 ## Last Completed
+- **Golden-регресійний набір для парсера й транслітерації (`internal/tmdb`):**
+  - Додано табличний набір [golden_filenames.json](internal/tmdb/testdata/golden_filenames.json) і раннер [golden_test.go](internal/tmdb/golden_test.go) для перевірки `ParseFilename`, `manualReverseSpellings`, `recoveryForms` і `transliterationVariants` (8 стартових кейсів, зокрема `Dom konca vremjon`, `AMZN`, кирилична серія без `SxxExx`, `Kto ya`, `US`, `Bojcovskij club`, `Cam`/`Coda`).
 - **Стійкий AI-каскад і Circuit Breaker (`internal/ai`, `internal/tmdb`):**
   - Додано спільний потокобезпечний `circuitBreaker` ([circuit_breaker.go](internal/ai/circuit_breaker.go)) з інжектованим годинником: cooldown `3m -> 6m` на `500/503/504`/timeout, provider-level `3m` після 2 поспіль відмов різних моделей на `503/504`/timeout, `90s` / обмежений `Retry-After` на `429`, сесійне вимкнення моделі на `404`/відсутності в каталозі, сесійне вимкнення провайдера на `401/403` (скидання при зміні API-ключа), half-open probe найближчої моделі при повному cooldown і події `ai_cooldown_applied` / `ai_cooldown_skipped` / `ai_cooldown_probe`.
   - Розділено порядок моделей за операцією (`recognition` vs `localization`) у [model_selection.go](internal/ai/model_selection.go), замінено фіксований `30s` таймаут на динамічний (`min(10s+1.5s*N, 25s)` для recognition і `min(8s+1.0s*N, 20s)` для localization з обмеженням `batchRemaining`) у [budget.go](internal/ai/budget.go).

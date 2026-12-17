@@ -1,0 +1,70 @@
+[
+  {
+    "name": "slavic_translit_yo_recovery",
+    "filename": "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi",
+    "expected_clean_title": "Dom konca vremjon",
+    "expected_year": 2013,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "expected_recovery_forms": ["Дом конца времён", "Дом конца времен"]
+  },
+  {
+    "name": "tv_amzn_strip",
+    "filename": "Dom.Sevidzhej.S01.AMZN.WEB-DLRip.mkv",
+    "expected_clean_title": "Dom Sevidzhej",
+    "expected_media_type": "tv",
+    "expected_strict_tv": true
+  },
+  {
+    "name": "cyrillic_single_episode_no_sxxexx",
+    "filename": "Скарпетта/Скарпетта 8.WEB-DLRip.mkv",
+    "expected_clean_title": "Скарпетта 8",
+    "expected_media_type": "movie",
+    "expected_strict_tv": false
+  },
+  {
+    "name": "slavic_translit_short_kto_ya",
+    "filename": "Kto.ya.2014.BDRip.mkv",
+    "expected_clean_title": "Kto ya",
+    "expected_year": 2014,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "expected_recovery_forms": ["Кто я"]
+  },
+  {
+    "name": "two_letter_country_title_us_no_panic",
+    "filename": "US.2019.1080p.BluRay.mkv",
+    "expected_clean_title": "US",
+    "expected_year": 2019,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "mixed_slavic_english_c_handling",
+    "filename": "Bojcovskij.club.1999.BDRip.mkv",
+    "expected_clean_title": "Bojcovskij club",
+    "expected_year": 1999,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "expected_recovery_forms": ["Бойцовский цлуб", "Бойцовский клуб"]
+  },
+  {
+    "name": "english_c_control_cam",
+    "filename": "Cam.2018.1080p.WEB-DL.mkv",
+    "expected_clean_title": "",
+    "expected_year": 2018,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "english_c_control_coda",
+    "filename": "Coda.2021.1080p.mkv",
+    "expected_clean_title": "Coda",
+    "expected_year": 2021,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "forbid_recovery_forms": true
+  }
+]
