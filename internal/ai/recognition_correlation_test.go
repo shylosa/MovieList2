@@ -112,3 +112,198 @@ func TestRecognitionResponseNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestRecognitionDriftedGroqNormalization(t *testing.T) {
+	movieInput := FileRecognitionContext{RequestID: "r", RecognitionEvidence: tmdb.RecognitionEvidence{
+		Candidates: []tmdb.RecognitionOption{{Identity: "movie:42"}},
+	}}
+	strictTVInput := FileRecognitionContext{RequestID: "r", RecognitionEvidence: tmdb.RecognitionEvidence{
+		Candidates: []tmdb.RecognitionOption{{Identity: "tv:42"}},
+		StrictTV:   true,
+	}}
+
+	for _, tc := range []struct {
+		name      string
+		input     FileRecognitionContext
+		fields    string
+		wantAct   string
+		wantCand  string
+		wantTitle string
+		wantYear  int
+		wantErr   string
+		wantNorm  string
+	}{
+		{
+			name:     "select identity alias",
+			input:    movieInput,
+			fields:   `"action":"select","identity":"movie:42"`,
+			wantAct:  "select",
+			wantCand: "movie:42",
+			wantNorm: "alias_identity_to_candidate",
+		},
+		{
+			name:     "select identity alias with null candidate",
+			input:    movieInput,
+			fields:   `"action":"select","candidate":null,"identity":"movie:42"`,
+			wantAct:  "select",
+			wantCand: "movie:42",
+			wantNorm: "alias_identity_to_candidate",
+		},
+		{
+			name:    "select identity alias rejects unlisted candidate",
+			input:   movieInput,
+			fields:  `"action":"select","identity":"movie:9"`,
+			wantErr: "candidate_not_in_whitelist",
+		},
+		{
+			name:    "select identity alias enforces strict_tv",
+			input:   strictTVInput,
+			fields:  `"action":"select","identity":"movie:42"`,
+			wantErr: "strict_media_type_mismatch",
+		},
+		{
+			name:    "select candidate and identity conflict rejected",
+			input:   movieInput,
+			fields:  `"action":"select","candidate":"movie:42","identity":"movie:99"`,
+			wantErr: "conflicting_response",
+		},
+		{
+			name:    "select identity wrong type rejected",
+			input:   movieInput,
+			fields:  `"action":"select","identity":42`,
+			wantErr: "invalid_field_type",
+		},
+		{
+			name:     "top-level select string shorthand",
+			input:    movieInput,
+			fields:   `"select":"movie:42"`,
+			wantAct:  "select",
+			wantCand: "movie:42",
+			wantNorm: "shorthand_select",
+		},
+		{
+			name:     "top-level select object with identity",
+			input:    movieInput,
+			fields:   `"select":{"identity":"movie:42"}`,
+			wantAct:  "select",
+			wantCand: "movie:42",
+			wantNorm: "shorthand_select",
+		},
+		{
+			name:     "top-level select object with candidate",
+			input:    movieInput,
+			fields:   `"select":{"candidate":"movie:42"}`,
+			wantAct:  "select",
+			wantCand: "movie:42",
+			wantNorm: "shorthand_select",
+		},
+		{
+			name:     "top-level select bool with identity",
+			input:    movieInput,
+			fields:   `"select":true,"identity":"movie:42"`,
+			wantAct:  "select",
+			wantCand: "movie:42",
+			wantNorm: "shorthand_select",
+		},
+		{
+			name:      "top-level propose object shorthand",
+			input:     movieInput,
+			fields:    `"propose":{"search_title":"Enemy","year":2013}`,
+			wantAct:   "propose",
+			wantTitle: "Enemy",
+			wantYear:  2013,
+			wantNorm:  "shorthand_propose",
+		},
+		{
+			name:      "top-level propose string shorthand",
+			input:     movieInput,
+			fields:    `"propose":"Enemy"`,
+			wantAct:   "propose",
+			wantTitle: "Enemy",
+			wantNorm:  "shorthand_propose",
+		},
+		{
+			name:      "top-level propose bool shorthand",
+			input:     movieInput,
+			fields:    `"propose":true,"search_title":"Enemy","year":2013`,
+			wantAct:   "propose",
+			wantTitle: "Enemy",
+			wantYear:  2013,
+			wantNorm:  "shorthand_propose",
+		},
+		{
+			name:     "top-level abstain shorthand",
+			input:    movieInput,
+			fields:   `"abstain":true`,
+			wantAct:  "abstain",
+			wantNorm: "shorthand_abstain",
+		},
+		{
+			name:     "top-level reject_all shorthand",
+			input:    movieInput,
+			fields:   `"reject_all":true`,
+			wantAct:  "reject_all",
+			wantNorm: "shorthand_reject_all",
+		},
+		{
+			name:    "ambiguous select and propose shorthand rejected",
+			input:   movieInput,
+			fields:  `"select":"movie:42","propose":{"search_title":"Enemy"}`,
+			wantErr: "contradictory_action_fields",
+		},
+		{
+			name:    "select shorthand unlisted candidate rejected",
+			input:   movieInput,
+			fields:  `"select":"movie:9"`,
+			wantErr: "candidate_not_in_whitelist",
+		},
+		{
+			name:    "propose shorthand with contradictory candidate rejected",
+			input:   movieInput,
+			fields:  `"propose":{"search_title":"Enemy","candidate":"movie:42"}`,
+			wantErr: "contradictory_action_fields",
+		},
+		{
+			name:    "select shorthand invalid type rejected",
+			input:   movieInput,
+			fields:  `"select":42`,
+			wantErr: "invalid_field_type",
+		},
+		{
+			name:    "select shorthand false rejected",
+			input:   movieInput,
+			fields:  `"select":false`,
+			wantErr: "invalid_action",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := parseRecognizeResponse(`[{"request_id":"r",` + tc.fields + `}]`)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("parse failed: rows=%+v err=%v", rows, err)
+			}
+			got := make([]*RecognizedTitle, 1)
+			correlateRecognition(t.Context(), recognitionAttempt{}, []FileRecognitionContext{tc.input}, rows, got, make([]string, 1), nil)
+			if tc.wantErr != "" {
+				if got[0] != nil || !slices.Contains(rows[0].diagnostic.reasons, tc.wantErr) {
+					t.Fatalf("accepted=%+v reasons=%v, want %s", got[0], rows[0].diagnostic.reasons, tc.wantErr)
+				}
+				return
+			}
+			if got[0] == nil || got[0].Action != tc.wantAct {
+				t.Fatalf("got=%+v reasons=%v, want action=%s", got[0], rows[0].diagnostic.reasons, tc.wantAct)
+			}
+			if tc.wantCand != "" && got[0].Candidate != tc.wantCand {
+				t.Fatalf("candidate=%q, want %q", got[0].Candidate, tc.wantCand)
+			}
+			if tc.wantTitle != "" && got[0].SearchTitle != tc.wantTitle {
+				t.Fatalf("search_title=%q, want %q", got[0].SearchTitle, tc.wantTitle)
+			}
+			if tc.wantYear != 0 && (got[0].Year == nil || *got[0].Year != tc.wantYear) {
+				t.Fatalf("year=%v, want %d", got[0].Year, tc.wantYear)
+			}
+			if tc.wantNorm != "" && !slices.Contains(rows[0].diagnostic.normalized, tc.wantNorm) {
+				t.Fatalf("normalized=%v, want %q", rows[0].diagnostic.normalized, tc.wantNorm)
+			}
+		})
+	}
+}

@@ -14,7 +14,7 @@ import (
 )
 
 const recognitionContract = "recognition-v2"
-const recognitionPromptVersion = "recognition-v2.2"
+const recognitionPromptVersion = "recognition-v2.3"
 
 type recognitionInputCountKey struct{}
 
@@ -39,11 +39,12 @@ const recognitionPrompt = `Identify the actual title of the movie or series in e
 Use the original filename first. Parsed titles, folders, years and transliterations are clues and may contain errors. Recognize localized and transliterated release titles. A literal translation may not be a release title.
 When ai_reason is "tmdb_no_match", parsed_title (clean_title) and transliterated_hint already returned zero results on TMDB; do NOT echo them back as search_title—propose the original-language or English release title instead.
 The application determines media type. You have no live TMDB access. Do not generate IDs or catalog metadata.
-Return only the raw JSON array without markdown code fences or explanations. Return one object per exact request_id and one action:
-- select: return candidate with one exact typed identity supplied for that request if the work matches.
-- propose: if no candidate matches and you recognize the work, return search_title with its actual original or known international title in any language. Optionally return an integer release year. Omit an unknown year. An episode year is not a series premiere year.
-- reject_all: the supplied candidates do not match and you have no useful alternative title.
-- abstain: evidence is insufficient.
+Return only the raw JSON array without markdown code fences or explanations. Return one object per exact request_id with keys "request_id", "action" ("select", "propose", "reject_all", or "abstain"), and only the payload fields for that action:
+- select: set "action":"select" and "candidate" to one exact typed identity supplied for that request if the work matches (use key "candidate", not "identity").
+- propose: if no candidate matches and you recognize the work, set "action":"propose" and "search_title" to its actual original or known international title in any language. Optionally return an integer release "year". Omit an unknown year. An episode year is not a series premiere year.
+- reject_all: set "action":"reject_all" when the supplied candidates do not match and you have no useful alternative title.
+- abstain: set "action":"abstain" when evidence is insufficient.
+Example objects: {"request_id":"r0","action":"select","candidate":"movie:123"} or {"request_id":"r1","action":"propose","search_title":"Original Title","year":2020}
 Unused fields may be omitted, null or empty.
 Input JSON:
 `
@@ -233,7 +234,7 @@ func (a *recognitionAttempts) executeCandidate(batchCtx, attemptCtx context.Cont
 	var err error
 	switch provider {
 	case "groq":
-		raw, err = a.client.callGroq(attempt, prompt, model)
+		raw, err = a.client.callGroqWithFormat(attempt, prompt, model, groqRecognitionResponseFormat())
 	case "mistral":
 		raw, err = a.client.callMistral(attempt, prompt, model)
 	default:
@@ -253,7 +254,11 @@ func (a *recognitionAttempts) executeCandidate(batchCtx, attemptCtx context.Cont
 }
 
 func (a *recognitionAttempts) run(ctx context.Context, inputs []FileRecognitionContext, prompt string, single bool) ([]RecognizedTitle, error) {
-	ctx = withAttemptBudgetSpec(context.WithValue(ctx, recognitionInputCountKey{}, len(inputs)), "recognition", len(inputs))
+	operation := "recognition"
+	if single {
+		operation = "technical_slots"
+	}
+	ctx = withAttemptBudgetSpec(context.WithValue(ctx, recognitionInputCountKey{}, len(inputs)), operation, len(inputs))
 	attempted := 0
 	geminiSkippedCooldown := false
 

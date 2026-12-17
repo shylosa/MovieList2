@@ -21,11 +21,108 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
+type chatMessageContent string
+
+// UnmarshalJSON accepts a plain string, null, or Mistral-style structured
+// content-part arrays (skipping internal thinking/reasoning blocks and
+// concatenating text output chunks).
+func (c *chatMessageContent) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*c = ""
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*c = chatMessageContent(s)
+		return nil
+	case '[':
+		var rawParts []json.RawMessage
+		if err := json.Unmarshal(trimmed, &rawParts); err != nil {
+			return err
+		}
+		var b strings.Builder
+		for _, rawPart := range rawParts {
+			text, err := extractChatContentPartText(rawPart)
+			if err != nil {
+				return err
+			}
+			b.WriteString(text)
+		}
+		*c = chatMessageContent(b.String())
+		return nil
+	case '{':
+		text, err := extractChatContentPartText(trimmed)
+		if err != nil {
+			return err
+		}
+		*c = chatMessageContent(text)
+		return nil
+	default:
+		return &json.UnmarshalTypeError{Value: jsonTokenKind(trimmed[0]), Field: "content"}
+	}
+}
+
+func extractChatContentPartText(raw []byte) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return "", err
+		}
+		return s, nil
+	case '{':
+		var part struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(trimmed, &part); err != nil {
+			return "", err
+		}
+		switch strings.ToLower(strings.TrimSpace(part.Type)) {
+		case "thinking", "reasoning":
+			return "", nil
+		case "", "text", "output_text":
+			return part.Text, nil
+		default:
+			return "", nil
+		}
+	default:
+		return "", &json.UnmarshalTypeError{Value: jsonTokenKind(trimmed[0]), Field: "content"}
+	}
+}
+
+func jsonTokenKind(first byte) string {
+	switch first {
+	case 't', 'f':
+		return "boolean"
+	case '{':
+		return "object"
+	case '[':
+		return "array"
+	case '"':
+		return "string"
+	case 'n':
+		return "null"
+	default:
+		return "number"
+	}
+}
+
 type chatResponse struct {
 	Usage   json.RawMessage `json:"usage"`
 	Choices []struct {
-		Message struct {
-			Content string `json:"content"`
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
+			Content chatMessageContent `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
 }
@@ -141,16 +238,35 @@ func (c *Client) callMistral(ctx context.Context, prompt, model string) (resultT
 		}
 	}
 
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if isNetworkTimeoutError(err) {
+			return "", &providerTimeoutError{provider: "mistral", err: err}
+		}
+		observation.recordInvalidHTTP200(body, nil, "body_read_error", c.configuredSecrets()...)
+		return "", fmt.Errorf("mistral: invalid response")
+	}
+
 	var result chatResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
+	if err := json.Unmarshal(body, &result); err != nil {
+		observation.recordInvalidHTTP200(body, err, "json_decode_error", c.configuredSecrets()...)
 		return "", fmt.Errorf("mistral: invalid response")
 	}
 	observation.chatResponse(result)
-	if len(result.Choices) == 0 || result.Choices[0].Message.Content == "" {
+	if len(result.Choices) == 0 {
+		observation.recordInvalidHTTP200(body, nil, "empty_choices", c.configuredSecrets()...)
+		return "", fmt.Errorf("mistral: empty response")
+	}
+	content := string(result.Choices[0].Message.Content)
+	if strings.TrimSpace(content) == "" {
+		observation.recordInvalidHTTP200(body, nil, "empty_content", c.configuredSecrets()...)
 		return "", fmt.Errorf("mistral: empty response")
 	}
 
-	return result.Choices[0].Message.Content, nil
+	return content, nil
 }
 
 func (c *Client) SetMistralModels(models []string) {

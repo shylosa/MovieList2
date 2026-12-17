@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -153,19 +154,9 @@ func parseRecognitionObject(row json.RawMessage, index int) RecognizedTitle {
 	}
 	// The array decoder has validated the JSON. Preserve the first value
 	// for diagnostics and reject duplicate keys before correlating the row.
-	fields := make(map[string]json.RawMessage)
-	decoder := json.NewDecoder(strings.NewReader(string(row)))
-	_, _ = decoder.Token()
-	for decoder.More() {
-		token, _ := decoder.Token()
-		key := token.(string)
-		var value json.RawMessage
-		_ = decoder.Decode(&value)
-		if _, duplicate := fields[key]; duplicate {
-			d.reject("conflicting_response")
-			continue
-		}
-		fields[key] = value
+	fields, hasDuplicate := decodeJSONObjectFields(row)
+	if hasDuplicate {
+		d.reject("conflicting_response")
 	}
 	var extra []string
 	for key := range fields {
@@ -183,6 +174,7 @@ func parseRecognitionObject(row json.RawMessage, index int) RecognizedTitle {
 	if len(extra) > 16 {
 		d.fields = append(d.fields, "additional_fields_omitted")
 	}
+	normalizeRecognitionFields(fields, d)
 	targets := []any{&item.RequestID, &item.Action, &item.Candidate, &item.SearchTitle, &item.MediaType, &item.Year}
 	for i, name := range recognitionFields {
 		value := fields[name]
@@ -202,6 +194,221 @@ func parseRecognitionObject(row json.RawMessage, index int) RecognizedTitle {
 	}
 	validateRecognitionAction(&item, fields)
 	return item
+}
+
+func decodeJSONObjectFields(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	fields := make(map[string]json.RawMessage)
+	hasDuplicate := false
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	_, _ = decoder.Token()
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		key, ok := token.(string)
+		if !ok {
+			break
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			break
+		}
+		if _, duplicate := fields[key]; duplicate {
+			hasDuplicate = true
+			continue
+		}
+		fields[key] = value
+	}
+	return fields, hasDuplicate
+}
+
+// normalizeRecognitionFields maps unambiguous drifted field layouts from reserve
+// providers into canonical recognition-v2 fields prior to strict validation:
+//   - Top-level shorthand action keys ("select", "propose", "reject_all", "abstain")
+//     when "action" is absent, null, or empty.
+//   - Legacy/drifted "identity" alias -> "candidate" when effective action is "select".
+//
+// Ambiguous multi-action shorthands, conflicting values, and invalid types are
+// rejected rather than guessed.
+func normalizeRecognitionFields(fields map[string]json.RawMessage, d *recognitionDiagnostic) {
+	if isJSONNullOrEmptyString(fields["action"]) {
+		normalizeActionShorthand(fields, d)
+	}
+	var action string
+	if rawAction := bytes.TrimSpace(fields["action"]); len(rawAction) > 0 && rawAction[0] == '"' {
+		_ = json.Unmarshal(rawAction, &action)
+	}
+	if action == "select" {
+		if idRaw, ok := fields["identity"]; ok && !isJSONNullOrEmptyString(idRaw) {
+			if isJSONNullOrEmptyString(fields["candidate"]) {
+				fields["candidate"] = idRaw
+				d.noteNormalized("alias_identity_to_candidate")
+			} else if !jsonValuesEquivalent(fields["candidate"], idRaw) {
+				d.reject("conflicting_response")
+			}
+		}
+	}
+}
+
+func normalizeActionShorthand(fields map[string]json.RawMessage, d *recognitionDiagnostic) {
+	shorthandKeys := []string{"select", "propose", "reject_all", "abstain"}
+	var active []string
+	for _, key := range shorthandKeys {
+		raw, ok := fields[key]
+		if !ok || isInactiveShorthandValue(raw) {
+			continue
+		}
+		active = append(active, key)
+	}
+	if len(active) == 0 {
+		return
+	}
+	if len(active) > 1 {
+		d.reject("contradictory_action_fields")
+		return
+	}
+	key := active[0]
+	val := bytes.TrimSpace(fields[key])
+	switch key {
+	case "select":
+		switch {
+		case val[0] == '"':
+			fields["action"] = json.RawMessage(`"select"`)
+			assignNormalizedField(fields, "candidate", val, d)
+			d.noteNormalized("shorthand_select")
+		case val[0] == '{':
+			nested, dup := decodeJSONObjectFields(val)
+			if dup {
+				d.reject("conflicting_response")
+			}
+			candRaw, hasCand := nested["candidate"]
+			idRaw, hasID := nested["identity"]
+			candNonEmpty := hasCand && !isJSONNullOrEmptyString(candRaw)
+			idNonEmpty := hasID && !isJSONNullOrEmptyString(idRaw)
+			if candNonEmpty && idNonEmpty && !jsonValuesEquivalent(candRaw, idRaw) {
+				d.reject("conflicting_response")
+			}
+			if candNonEmpty {
+				assignNormalizedField(fields, "candidate", candRaw, d)
+			} else if idNonEmpty {
+				assignNormalizedField(fields, "candidate", idRaw, d)
+				d.noteNormalized("alias_identity_to_candidate")
+			}
+			for _, passthrough := range []string{"search_title", "media_type", "year"} {
+				if v, ok := nested[passthrough]; ok && !isJSONNullOrEmptyString(v) {
+					assignNormalizedField(fields, passthrough, v, d)
+				}
+			}
+			fields["action"] = json.RawMessage(`"select"`)
+			d.noteNormalized("shorthand_select")
+		case bytes.Equal(val, []byte("true")):
+			fields["action"] = json.RawMessage(`"select"`)
+			d.noteNormalized("shorthand_select")
+		default:
+			d.reject("invalid_field_type")
+		}
+	case "propose":
+		switch {
+		case val[0] == '"':
+			fields["action"] = json.RawMessage(`"propose"`)
+			assignNormalizedField(fields, "search_title", val, d)
+			d.noteNormalized("shorthand_propose")
+		case val[0] == '{':
+			nested, dup := decodeJSONObjectFields(val)
+			if dup {
+				d.reject("conflicting_response")
+			}
+			titleRaw, hasTitle := nested["search_title"]
+			if hasTitle && !isJSONNullOrEmptyString(titleRaw) {
+				assignNormalizedField(fields, "search_title", titleRaw, d)
+			} else if altRaw, hasAlt := nested["title"]; hasAlt && !isJSONNullOrEmptyString(altRaw) {
+				assignNormalizedField(fields, "search_title", altRaw, d)
+				d.noteNormalized("alias_title_to_search_title")
+			}
+			for _, passthrough := range []string{"year", "media_type", "candidate"} {
+				if v, ok := nested[passthrough]; ok && !isJSONNullOrEmptyString(v) {
+					assignNormalizedField(fields, passthrough, v, d)
+				}
+			}
+			fields["action"] = json.RawMessage(`"propose"`)
+			d.noteNormalized("shorthand_propose")
+		case bytes.Equal(val, []byte("true")):
+			fields["action"] = json.RawMessage(`"propose"`)
+			d.noteNormalized("shorthand_propose")
+		default:
+			d.reject("invalid_field_type")
+		}
+	case "reject_all", "abstain":
+		switch {
+		case bytes.Equal(val, []byte("true")):
+			fields["action"] = json.RawMessage(`"` + key + `"`)
+			d.noteNormalized("shorthand_" + key)
+		case val[0] == '{':
+			nested, dup := decodeJSONObjectFields(val)
+			if dup {
+				d.reject("conflicting_response")
+			}
+			for _, passthrough := range []string{"candidate", "search_title", "media_type", "year"} {
+				if v, ok := nested[passthrough]; ok && !isJSONNullOrEmptyString(v) {
+					assignNormalizedField(fields, passthrough, v, d)
+				}
+			}
+			fields["action"] = json.RawMessage(`"` + key + `"`)
+			d.noteNormalized("shorthand_" + key)
+		default:
+			d.reject("invalid_field_type")
+		}
+	}
+}
+
+func isJSONNullOrEmptyString(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			return strings.TrimSpace(s) == ""
+		}
+	}
+	return false
+}
+
+func isInactiveShorthandValue(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return isJSONNullOrEmptyString(trimmed) || bytes.Equal(trimmed, []byte("false"))
+}
+
+func jsonValuesEquivalent(a, b json.RawMessage) bool {
+	ta, tb := bytes.TrimSpace(a), bytes.TrimSpace(b)
+	if len(ta) > 0 && len(tb) > 0 && ta[0] == '"' && tb[0] == '"' {
+		var sa, sb string
+		if json.Unmarshal(ta, &sa) == nil && json.Unmarshal(tb, &sb) == nil {
+			return strings.TrimSpace(sa) == strings.TrimSpace(sb)
+		}
+	}
+	return bytes.Equal(ta, tb)
+}
+
+func assignNormalizedField(fields map[string]json.RawMessage, key string, value json.RawMessage, d *recognitionDiagnostic) {
+	if isJSONNullOrEmptyString(value) {
+		return
+	}
+	if isJSONNullOrEmptyString(fields[key]) {
+		fields[key] = value
+		return
+	}
+	if !jsonValuesEquivalent(fields[key], value) {
+		d.reject("conflicting_response")
+	}
+}
+
+func (d *recognitionDiagnostic) noteNormalized(code string) {
+	if !slices.Contains(d.normalized, code) {
+		d.normalized = append(d.normalized, code)
+	}
 }
 
 func validateRecognitionAction(item *RecognizedTitle, fields map[string]json.RawMessage) {

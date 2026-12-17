@@ -1,11 +1,18 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"movielist-app/internal/utils"
 
@@ -127,15 +134,20 @@ func noteChatResults(ctx context.Context, count int) {
 }
 
 type aiRequest struct {
-	ctx      context.Context
-	provider string
-	model    string
-	thinking string
-	started  time.Time
-	status   int
-	usage    map[string]int64
-	choices  int
-	results  *int
+	ctx           context.Context
+	provider      string
+	model         string
+	thinking      string
+	started       time.Time
+	status        int
+	usage         map[string]int64
+	choices       int
+	results       *int
+	responseBytes int
+	parseError    string
+	finishReason  string
+	topLevelKeys  []string
+	contentShape  string
 }
 
 func startAIRequest(ctx context.Context, provider, model string) *aiRequest {
@@ -174,6 +186,21 @@ func (r *aiRequest) finish(err error) {
 			reason = aiFailureReason(err, r.status)
 		}
 		fields = append(fields, "reason_code", reason)
+		if r.responseBytes > 0 || r.parseError != "" {
+			fields = append(fields, "response_bytes", r.responseBytes)
+		}
+		if r.parseError != "" {
+			fields = append(fields, "parse_error", r.parseError)
+		}
+		if r.finishReason != "" {
+			fields = append(fields, "finish_reason", r.finishReason)
+		}
+		if len(r.topLevelKeys) > 0 {
+			fields = append(fields, "top_level_keys", r.topLevelKeys)
+		}
+		if r.contentShape != "" {
+			fields = append(fields, "content_shape", r.contentShape)
+		}
 	}
 	utils.LogRequest(r.ctx, r.provider, "generation", r.started, r.status, err, fields...)
 }
@@ -279,6 +306,9 @@ type chatUsage struct {
 
 func (r *aiRequest) chatResponse(response chatResponse) {
 	r.choices = len(response.Choices)
+	if len(response.Choices) > 0 {
+		r.finishReason = strings.TrimSpace(response.Choices[0].FinishReason)
+	}
 	if len(response.Usage) == 0 {
 		return
 	}
@@ -298,4 +328,180 @@ func (r *aiRequest) chatResponse(response chatResponse) {
 			r.usage[key] = *value
 		}
 	}
+}
+
+var (
+	diagnosticSecretTokenRE = regexp.MustCompile(`(?i)(bearer\s+\S+|api_key=\S+|authorization:\s*\S+|gsk_[A-Za-z0-9_-]+|AIza[0-9A-Za-z_-]{10,}|sk-[A-Za-z0-9_-]{10,})`)
+	diagnosticURLRE         = regexp.MustCompile(`https?://\S+`)
+)
+
+// recordInvalidHTTP200 captures structural metadata for an HTTP 200 provider
+// response that failed deserialization or contained no usable assistant text,
+// and emits a bounded secret-free DEBUG snippet for post-mortem diagnosis.
+func (r *aiRequest) recordInvalidHTTP200(body []byte, parseErr error, fallbackReason string, secrets ...string) {
+	r.responseBytes = len(body)
+	if parseErr != nil {
+		r.parseError = parseErrorDetail(parseErr)
+	} else {
+		r.parseError = fallbackReason
+	}
+	r.topLevelKeys = jsonTopLevelKeys(body)
+	r.contentShape = choiceContentShape(body)
+
+	logger := utils.LoggerWithTrace(r.ctx)
+	if !logger.Enabled(r.ctx, slog.LevelDebug) {
+		return
+	}
+	attrs := []any{
+		"provider", r.provider,
+		"model", r.model,
+		"http_status", r.status,
+		"response_bytes", r.responseBytes,
+		"choices_count", r.choices,
+		"parse_error", r.parseError,
+		"snippet", redactDiagnosticSnippet(body, secrets),
+	}
+	if r.finishReason != "" {
+		attrs = append(attrs, "finish_reason", r.finishReason)
+	}
+	if len(r.topLevelKeys) > 0 {
+		attrs = append(attrs, "top_level_keys", r.topLevelKeys)
+	}
+	if r.contentShape != "" {
+		attrs = append(attrs, "content_shape", r.contentShape)
+	}
+	logger.Debug("ai_provider_response_diagnostic", attrs...)
+}
+
+func parseErrorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		field := utils.DiagnosticText(typeErr.Field)
+		val := utils.DiagnosticText(typeErr.Value)
+		typ := "unknown"
+		if typeErr.Type != nil {
+			typ = typeErr.Type.String()
+		}
+		if field != "" {
+			return "json_type_error:" + field + ":" + val + "->" + typ
+		}
+		return "json_type_error:" + val + "->" + typ
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return "json_syntax_error@" + strconv.FormatInt(syntaxErr.Offset, 10)
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "json_eof"
+	}
+	return "json_decode_error"
+}
+
+func jsonTopLevelKeys(raw []byte) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || len(obj) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, utils.DiagnosticText(k))
+	}
+	slices.Sort(keys)
+	if len(keys) > 12 {
+		keys = keys[:12]
+	}
+	return keys
+}
+
+func choiceContentShape(raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ""
+	}
+	var envelope struct {
+		Choices []struct {
+			Message struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(trimmed, &envelope); err != nil || len(envelope.Choices) == 0 {
+		return ""
+	}
+	content := bytes.TrimSpace(envelope.Choices[0].Message.Content)
+	if len(content) == 0 {
+		return "absent"
+	}
+	switch content[0] {
+	case 'n':
+		return "null"
+	case '"':
+		return "string"
+	case '[':
+		return "array"
+	case '{':
+		return "object"
+	case 't', 'f':
+		return "boolean"
+	default:
+		return "number"
+	}
+}
+
+func redactDiagnosticSnippet(raw []byte, secrets []string) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	// Limit input scanning before sanitization to bound CPU/memory on large payloads.
+	const scanLimit = 2048
+	if len(raw) > scanLimit {
+		raw = raw[:scanLimit]
+	}
+	var b strings.Builder
+	b.Grow(min(len(raw), 256))
+	prevSpace := false
+	for _, r := range string(raw) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		prevSpace = false
+		b.WriteRune(r)
+	}
+	s := strings.TrimSpace(b.String())
+	for _, secret := range secrets {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "[redacted]")
+		}
+	}
+	s = diagnosticSecretTokenRE.ReplaceAllString(s, "[redacted]")
+	s = diagnosticURLRE.ReplaceAllString(s, "[redacted]")
+	const maxRunes = 200
+	if runes := []rune(s); len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "..."
+	}
+	return s
+}
+
+func (c *Client) configuredSecrets() []string {
+	if c == nil || c.cfg == nil {
+		return nil
+	}
+	var out []string
+	for _, key := range []string{c.cfg.GeminiAPIKey, c.cfg.GroqAPIKey, c.cfg.MistralAPIKey} {
+		if key != "" {
+			out = append(out, key)
+		}
+	}
+	return out
 }

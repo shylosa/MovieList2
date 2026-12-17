@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"movielist-app/internal/config"
+	"movielist-app/internal/tmdb"
 	"movielist-app/internal/version"
 )
 
@@ -320,5 +321,156 @@ func TestThreeProviderCascadeGeminiToGroqToMistral(t *testing.T) {
 	}
 	if !sawMistralGen || !sawGeminiToGroq || !sawGroqToMistral {
 		t.Fatalf("missing structured events: mistralGen=%t gemini->groq=%t groq->mistral=%t", sawMistralGen, sawGeminiToGroq, sawGroqToMistral)
+	}
+}
+
+func TestCallMistral_ContentPartsArrayWithThinking(t *testing.T) {
+	body := `{
+		"usage": {"prompt_tokens": 25, "completion_tokens": 40, "total_tokens": 65},
+		"choices": [{
+			"finish_reason": "stop",
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "thinking",
+						"thinking": [{"type": "text", "text": "Matching candidate movie:42 against filename."}],
+						"closed": true
+					},
+					{
+						"type": "text",
+						"text": "[{\"request_id\":\"r0\",\"action\":\"select\",\"candidate\":\"movie:42\"}]"
+					}
+				]
+			}
+		}]
+	}`
+	client := &Client{
+		cfg: &config.Config{MistralAPIKey: "mistral-test-key", MistralModels: []string{"mistral-large-latest"}},
+		mistralHTTPClient: &http.Client{Transport: groqTransport(func(*http.Request) (*http.Response, error) {
+			return httpResp(http.StatusOK, body), nil
+		})},
+	}
+
+	inputs := []FileRecognitionContext{
+		{RequestID: "r0", RecognitionEvidence: tmdb.RecognitionEvidence{Candidates: []tmdb.RecognitionOption{{Identity: "movie:42"}}}},
+	}
+	rows, err := client.RecognizeBulk(context.Background(), inputs)
+	if err != nil || len(rows) != 1 || rows[0] == nil || rows[0].Action != "select" || rows[0].Candidate != "movie:42" || rows[0].Provider != "mistral" {
+		t.Fatalf("expected structured content-part array to parse cleanly, rows=%+v err=%v", rows, err)
+	}
+}
+
+func TestCallMistral_HTTP200InvalidAndEmptyDiagnostics(t *testing.T) {
+	cases := []struct {
+		name           string
+		body           string
+		wantParseError string
+		wantFinish     string
+		wantShape      string
+	}{
+		{
+			name:           "invalid_json_with_secret",
+			body:           `{"error":"unexpected HTML mistral-secret-key Bearer tok123`,
+			wantParseError: "json_syntax_error@",
+		},
+		{
+			name:           "empty_choices",
+			body:           `{"id":"cmpl-1","choices":[]}`,
+			wantParseError: "empty_choices",
+		},
+		{
+			name:           "thinking_only_content_array",
+			body:           `{"choices":[{"finish_reason":"length","message":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"still reasoning mistral-secret-key"}]}]}}]}`,
+			wantParseError: "empty_content",
+			wantFinish:     "length",
+			wantShape:      "array",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			client := &Client{
+				cfg: &config.Config{MistralAPIKey: "mistral-secret-key"},
+				mistralHTTPClient: &http.Client{Transport: groqTransport(func(*http.Request) (*http.Response, error) {
+					return httpResp(http.StatusOK, tc.body), nil
+				})},
+			}
+
+			_, err := client.callMistral(context.Background(), "prompt", "mistral-large-latest")
+			if err == nil {
+				t.Fatal("expected error for invalid/empty HTTP 200 response")
+			}
+			if strings.Contains(err.Error(), "mistral-secret-key") {
+				t.Fatalf("error leaked secret: %v", err)
+			}
+			logText := logs.String()
+			if strings.Contains(logText, "mistral-secret-key") || strings.Contains(logText, "tok123") {
+				t.Fatalf("logs leaked secret: %s", logText)
+			}
+
+			var apiEvent, diagEvent map[string]any
+			for line := range strings.SplitSeq(strings.TrimSpace(logText), "\n") {
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatal(err)
+				}
+				switch entry["msg"] {
+				case "api_request_completed":
+					apiEvent = entry
+				case "ai_provider_response_diagnostic":
+					diagEvent = entry
+				}
+			}
+			if apiEvent == nil || diagEvent == nil {
+				t.Fatalf("missing expected log events: api=%v diag=%v", apiEvent, diagEvent)
+			}
+			gotParseErr, _ := apiEvent["parse_error"].(string)
+			if !strings.HasPrefix(gotParseErr, tc.wantParseError) {
+				t.Fatalf("parse_error = %q, want prefix %q (event=%v)", gotParseErr, tc.wantParseError, apiEvent)
+			}
+			if tc.wantFinish != "" && apiEvent["finish_reason"] != tc.wantFinish {
+				t.Fatalf("finish_reason = %v, want %q", apiEvent["finish_reason"], tc.wantFinish)
+			}
+			if tc.wantShape != "" && apiEvent["content_shape"] != tc.wantShape {
+				t.Fatalf("content_shape = %v, want %q", apiEvent["content_shape"], tc.wantShape)
+			}
+		})
+	}
+}
+
+func TestMistralTechnicalSlotsFallbackTimeoutBudget(t *testing.T) {
+	var mistralBudget time.Duration
+	client := &Client{
+		cfg: &config.Config{
+			GroqAPIKey:    "k-groq",
+			GroqModels:    []string{"openai/gpt-oss-120b"},
+			MistralAPIKey: "k-mistral",
+			MistralModels: []string{"mistral-large-latest"},
+		},
+		groqHTTPClient: &http.Client{Transport: groqTransport(func(*http.Request) (*http.Response, error) {
+			// Deliver r0 cleanly and omit r1 so technical_slots fallback triggers for N=1.
+			return httpResp(http.StatusOK, `{"choices":[{"message":{"content":"[{\"request_id\":\"r0\",\"action\":\"abstain\"}]"}}]}`), nil
+		})},
+		mistralHTTPClient: &http.Client{Transport: groqTransport(func(r *http.Request) (*http.Response, error) {
+			if deadline, ok := r.Context().Deadline(); ok {
+				mistralBudget = time.Until(deadline)
+			}
+			return httpResp(http.StatusOK, `{"choices":[{"message":{"content":"[{\"request_id\":\"r1\",\"action\":\"propose\",\"search_title\":\"Signal\"}]"}}]}`), nil
+		})},
+	}
+
+	rows, err := client.RecognizeBulk(context.Background(), []FileRecognitionContext{{RequestID: "r0"}, {RequestID: "r1"}})
+	if err != nil || len(rows) != 2 || rows[0] == nil || rows[1] == nil || rows[1].Provider != "mistral" {
+		t.Fatalf("technical_slots fallback failed: rows=%+v err=%v", rows, err)
+	}
+	want := computeAttemptTimeout("technical_slots", 1)
+	if mistralBudget < want-2*time.Second || mistralBudget > want+time.Second {
+		t.Fatalf("technical_slots Mistral budget = %v, want around %v", mistralBudget, want)
 	}
 }

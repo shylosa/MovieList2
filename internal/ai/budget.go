@@ -12,12 +12,13 @@ const (
 	RecognitionTimeout  = 180 * time.Second
 	LocalizationTimeout = 60 * time.Second
 
-	recognitionBaseTimeout  = 10 * time.Second
-	recognitionPerItem      = 1500 * time.Millisecond
-	recognitionMaxTimeout   = 25 * time.Second
-	localizationBaseTimeout = 8 * time.Second
-	localizationPerItem     = 1000 * time.Millisecond
-	localizationMaxTimeout  = 20 * time.Second
+	recognitionBaseTimeout         = 10 * time.Second
+	recognitionFallbackBaseTimeout = 20 * time.Second
+	recognitionPerItem             = 1500 * time.Millisecond
+	recognitionMaxTimeout          = 25 * time.Second
+	localizationBaseTimeout        = 8 * time.Second
+	localizationPerItem            = 1000 * time.Millisecond
+	localizationMaxTimeout         = 20 * time.Second
 )
 
 var (
@@ -48,6 +49,8 @@ func computeAttemptTimeout(operation string, itemCount int) time.Duration {
 	switch operation {
 	case "localization", "metadata_repair":
 		return min(localizationBaseTimeout+time.Duration(n)*localizationPerItem, localizationMaxTimeout)
+	case "technical_slots":
+		return min(recognitionFallbackBaseTimeout+time.Duration(n)*recognitionPerItem, recognitionMaxTimeout)
 	default:
 		return min(recognitionBaseTimeout+time.Duration(n)*recognitionPerItem, recognitionMaxTimeout)
 	}
