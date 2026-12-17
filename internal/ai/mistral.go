@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"movielist-app/internal/config"
 	"movielist-app/internal/version"
 )
 
@@ -165,10 +166,10 @@ func (c *Client) getMistralModels() []string {
 	if len(c.activeMistralModels) > 0 {
 		return append([]string(nil), c.activeMistralModels...)
 	}
-	if c.cfg != nil && c.cfg.MistralModel != "" {
-		return []string{c.cfg.MistralModel}
+	if c.cfg != nil && len(c.cfg.MistralModels) > 0 {
+		return append([]string(nil), c.cfg.MistralModels...)
 	}
-	return defaultMistralModels("recognition")
+	return config.DefaultMistralModels()
 }
 
 func (c *Client) mistralTranslateFallback(ctx context.Context, prompt string) ([]BulkTranslateItem, error) {

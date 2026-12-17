@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,14 +102,14 @@ func TestChecklistLiveModelsCleanup(t *testing.T) {
 	if err := a.SetAIModels(selected); err != nil {
 		t.Fatalf("Models API cleanup failed: %v", err)
 	}
-	var persisted []string
-	if err := json.Unmarshal([]byte(db.GetState(ctx, "selected_gemini_models")), &persisted); err != nil {
-		t.Fatal(err)
+	persistedSettings, existed, err := config.ReadSettingsFile(cfg.SettingsPath)
+	if err != nil || !existed {
+		t.Fatalf("read persisted settings.json: existed=%v err=%v", existed, err)
 	}
-	for _, model := range persisted {
+	for _, model := range persistedSettings.AIModels.Gemini {
 		if strings.TrimPrefix(model, "models/") == "gemini-2.0-flash" {
 			t.Fatal("obsolete model persisted")
 		}
 	}
-	t.Logf("verified persisted Models API selection=%v", persisted)
+	t.Logf("verified persisted Models API selection=%v", persistedSettings.AIModels.Gemini)
 }

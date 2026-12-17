@@ -32,8 +32,10 @@ func TestExcludedFoldersPersistAndAffectScan(t *testing.T) {
 	if a.cfg.ExcludeFolders[0] != "Skip" {
 		t.Fatal("getter leaked mutable config")
 	}
-	a.cfg = &config.Config{MediaFolderPath: dir}
-	a.restoreExcludedFolders()
+	a.cfg = &config.Config{BaseDir: dir, SettingsPath: config.SettingsFilePath(dir), MediaFolderPath: dir}
+	if err := a.reloadSettings(); err != nil {
+		t.Fatal(err)
+	}
 	if !reflect.DeepEqual(a.cfg.ExcludeFolders, []string{"Skip"}) {
 		t.Fatalf("restored: %v", a.cfg.ExcludeFolders)
 	}
@@ -47,8 +49,10 @@ func TestExcludedFoldersPersistAndAffectScan(t *testing.T) {
 	if err := a.SetExcludedFolders(nil); err != nil {
 		t.Fatal(err)
 	}
-	a.cfg.ExcludeFolders = []string{"env-default"}
-	a.restoreExcludedFolders()
+	a.cfg.ExcludeFolders = []string{"stale-in-memory"}
+	if err := a.reloadSettings(); err != nil {
+		t.Fatal(err)
+	}
 	if len(a.cfg.ExcludeFolders) != 0 {
 		t.Fatal("empty saved selection did not override defaults")
 	}
@@ -76,7 +80,9 @@ func TestExcludedFoldersRejectInvalidAndActiveChanges(t *testing.T) {
 		t.Fatal("accepted cancelled change")
 	}
 	a.ctx = context.Background()
-	a.restoreExcludedFolders()
+	if err := a.reloadSettings(); err != nil {
+		t.Fatal(err)
+	}
 	if !reflect.DeepEqual(a.GetScanFolders().Excluded, []string{"Original"}) {
 		t.Fatal("failed request changed saved settings")
 	}
@@ -106,7 +112,9 @@ func TestScanFoldersPersistRemoveAndProtectChanges(t *testing.T) {
 		t.Fatalf("display mapping: %v %v", movies, err)
 	}
 	a.cfg.MediaFolders = nil
-	a.restoreScanFolders()
+	if err := a.reloadSettings(); err != nil {
+		t.Fatal(err)
+	}
 	if len(a.cfg.ScanRoots()) != 2 {
 		t.Fatal("sources not restored")
 	}
@@ -131,7 +139,9 @@ func TestScanFoldersPersistRemoveAndProtectChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.cfg.MediaFolders = nil
-	a.restoreScanFolders()
+	if err := a.reloadSettings(); err != nil {
+		t.Fatal(err)
+	}
 	if len(a.cfg.ScanRoots()) != 0 {
 		t.Fatal("empty source list reverted to default")
 	}

@@ -20,7 +20,7 @@ func TestRecognitionReserveAfterTwoTechnicalFailures(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"temporary"}}`))}, nil
 	})
 	c.activeModels = []string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-3-flash-preview"}
-	c.cfg.GroqAPIKey, c.cfg.GroqModel = "fixture", "openai/gpt-oss-120b"
+	c.cfg.GroqAPIKey, c.cfg.GroqModels = "fixture", []string{"openai/gpt-oss-120b"}
 	c.groqHTTPClient = &http.Client{Transport: groqTransport(func(r *http.Request) (*http.Response, error) {
 		reserve++
 		deadline, _ := r.Context().Deadline()

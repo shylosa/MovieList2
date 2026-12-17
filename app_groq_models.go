@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"movielist-app/internal/ai"
+	"movielist-app/internal/config"
 	"movielist-app/internal/utils"
 	"movielist-app/internal/version"
 )
@@ -18,18 +19,12 @@ func (a *App) configuredGroqModels() []string {
 	return a.configuredGroqModelsWith(a.lifecycleContext())
 }
 
-func (a *App) configuredGroqModelsWith(ctx context.Context) []string {
-	if a.db != nil {
-		var selected []string
-		if raw := a.db.GetState(ctx, "selected_groq_models"); raw != "" && json.Unmarshal([]byte(raw), &selected) == nil && len(selected) > 0 {
-			return selected
-		}
-	}
+func (a *App) configuredGroqModelsWith(_ context.Context) []string {
 	cfg := a.configSnapshot()
-	if cfg != nil && cfg.GroqModel != "" {
-		return []string{cfg.GroqModel}
+	if cfg != nil && len(cfg.GroqModels) > 0 {
+		return append([]string(nil), cfg.GroqModels...)
 	}
-	return []string{"openai/gpt-oss-120b"}
+	return config.DefaultGroqModels()
 }
 
 func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {

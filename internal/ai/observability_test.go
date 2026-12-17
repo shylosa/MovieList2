@@ -24,7 +24,7 @@ func TestObservabilityAIUsageAndMissingSubset(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	c := &Client{cfg: &config.Config{GroqAPIKey: "fixture", GroqModel: "openai/gpt-oss-120b"}}
+	c := &Client{cfg: &config.Config{GroqAPIKey: "fixture", GroqModels: []string{"openai/gpt-oss-120b"}}}
 	c.quotaLocked.Store(true)
 	calls := 0
 	c.groqHTTPClient = &http.Client{Transport: groqTransport(func(req *http.Request) (*http.Response, error) {

@@ -32,6 +32,8 @@ export function GetMovies():Promise<Array<storage.Movie>>;
 
 export function GetScanFolders():Promise<main.ScanFolders>;
 
+export function GetStartupNotice():Promise<main.StartupNotice>;
+
 export function GetStats():Promise<Record<string, any>>;
 
 export function GetTMDBCandidateDetails(arg1:main.CandidateConfirmRequest):Promise<tmdb.CandidateDetails>;

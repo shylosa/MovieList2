@@ -18,6 +18,12 @@ import (
 	"movielist-app/internal/web"
 )
 
+type portableFoldersOracle struct {
+	Root    string   `json:"root"`
+	Folders []string `json:"folders"`
+	Sources []string `json:"sources"`
+}
+
 func TestPortableInstallation(t *testing.T) {
 	if mode := os.Getenv("MOVIELIST_PORTABLE_TEST_CHILD"); mode != "" {
 		checkPortableInstallation(t, mode)
@@ -53,16 +59,27 @@ func TestPortableInstallation(t *testing.T) {
 		t.Fatalf("copy test executable: %v / %v", copyErr, closeErr)
 	}
 
-	dotenv := "DB_PATH=movies.db\nPOSTERS_DIR=cache/posters\nHTML_PATH=showcase/local_index.html\n" +
-		"GOOGLE_SHEET_URL=https://docs.google.com/spreadsheets/d/fixture/edit\n"
+	dotenv := "TMDB_API_KEY=portable-secret\nGOOGLE_SHEET_URL=https://docs.google.com/spreadsheets/d/fixture/edit\nGOOGLE_SHEET_WORKSHEET_NAME=base\n"
 	portableWrite(t, install, ".env", dotenv)
+	installSettings := config.DefaultSettings()
+	installSettings.DBPath = "movies.db"
+	installSettings.PostersDir = "cache/posters"
+	installSettings.HTMLPath = "showcase/local_index.html"
+	installSettings.MediaFolderPath = media[0]
+	installSettings.ScanFolders = media
+	installSettings.MediaSources = media
+	installSettings.ExcludedFolders = []string{"skip", filepath.Join(media[1], "private")}
+	if err := config.WriteSettingsFile(config.SettingsFilePath(install), installSettings); err != nil {
+		t.Fatal(err)
+	}
 	portableWrite(t, install, "credentials.json", `{"type":"authorized_user","client_id":"fixture","client_secret":"fixture","refresh_token":"fixture"}`)
 	portableWrite(t, install, "showcase/local_index.html", "old showcase")
 	portableWrite(t, install, "cache/posters/relative #%.jpg", "relative")
 	portableWrite(t, install, "cache/posters/legacy.jpg", "legacy")
 	portableWrite(t, install, "cache/posters/manual.jpg", "manual")
 	portableWrite(t, install, "cache/posters/orphan.jpg", "orphan")
-	portableWrite(t, foreign, ".env", "DB_PATH=decoy.db\nPOSTERS_DIR=decoy\nHTML_PATH=decoy.html\n")
+	portableWrite(t, foreign, ".env", "TMDB_API_KEY=decoy\n")
+	portableWrite(t, foreign, "settings.json", `{"db_path":"decoy.db","posters_dir":"decoy","html_path":"decoy.html"}`+"\n")
 	portableWrite(t, foreign, "credentials.json", "invalid decoy")
 	portableWrite(t, foreign, "movies.db", "database decoy")
 
@@ -83,18 +100,7 @@ func TestPortableInstallation(t *testing.T) {
 	if err := db.SaveMoviesBatch(ctx, fixture); err != nil {
 		t.Fatal(err)
 	}
-	state := savedScanFolders{Root: media[0], Folders: media, Sources: media}
-	save := func(key string, value any) {
-		data, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := db.SetState(ctx, key, string(data)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	save("scan_folders", state)
-	save("excluded_folders", []string{"skip", filepath.Join(media[1], "private")})
+	state := portableFoldersOracle{Root: media[0], Folders: media, Sources: media}
 	expected, err := db.GetAllMovies(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +113,7 @@ func TestPortableInstallation(t *testing.T) {
 	}
 	oracle, err := json.Marshal(struct {
 		Movies  []storage.Movie
-		Folders savedScanFolders
+		Folders portableFoldersOracle
 	}{expected, state})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +126,7 @@ func TestPortableInstallation(t *testing.T) {
 		for _, entry := range cmd.Environ() {
 			key, _, _ := strings.Cut(entry, "=")
 			switch strings.ToUpper(key) {
-			case "DB_PATH", "POSTERS_DIR", "HTML_PATH", "GOOGLE_SHEET_URL", "MEDIA_FOLDER_PATH",
+			case "TMDB_API_KEY", "DB_PATH", "POSTERS_DIR", "HTML_PATH", "GOOGLE_SHEET_URL", "GOOGLE_SHEET_WORKSHEET_NAME", "MEDIA_FOLDER_PATH",
 				"MOVIELIST_PORTABLE_TEST_CHILD", "MOVIELIST_PORTABLE_TEST_ORACLE":
 				continue
 			}
@@ -178,7 +184,7 @@ func TestPortableInstallation(t *testing.T) {
 		if err := os.CopyFS(fresh, os.DirFS(install)); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{".env", "movies.db"} {
+		for _, name := range []string{".env", "settings.json", "movies.db"} {
 			if err := os.Remove(filepath.Join(fresh, name)); err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +194,7 @@ func TestPortableInstallation(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(foreign, "movies.db")); err != nil || string(data) != "database decoy" {
 		t.Fatalf("foreign database was touched: %v", err)
 	}
-	if entries, err := os.ReadDir(foreign); err != nil || len(entries) != 3 {
+	if entries, err := os.ReadDir(foreign); err != nil || len(entries) != 4 {
 		t.Fatalf("unexpected files in foreign CWD: %v / %v", entries, err)
 	}
 	for _, dir := range []string{install, moved, sandbox, binBase} {
@@ -217,10 +223,11 @@ func checkPortableInstallation(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		cfg.BaseDir: dir,
-		cfg.EnvPath: filepath.Join(dir, ".env"),
-		cfg.DBPath:  filepath.Join(dir, "movies.db"),
-		logsDir:     filepath.Join(dir, "logs"),
+		cfg.BaseDir:      dir,
+		cfg.EnvPath:      filepath.Join(dir, ".env"),
+		cfg.SettingsPath: filepath.Join(dir, "settings.json"),
+		cfg.DBPath:       filepath.Join(dir, "movies.db"),
+		logsDir:          filepath.Join(dir, "logs"),
 	} {
 		if path != want {
 			t.Fatalf("path = %q, want %q", path, want)
@@ -245,11 +252,14 @@ func checkPortableInstallation(t *testing.T, mode string) {
 			cfg.PostersDir != filepath.Join(dir, "posters") {
 			t.Fatal("fresh installation did not use the executable directory and defaults")
 		}
+		if _, err := os.Stat(filepath.Join(dir, "settings.json")); err != nil {
+			t.Fatalf("fresh installation did not initialize settings.json beside executable: %v", err)
+		}
 		return
 	}
 	var expected struct {
 		Movies  []storage.Movie
-		Folders savedScanFolders
+		Folders portableFoldersOracle
 	}
 	if err := json.Unmarshal([]byte(os.Getenv("MOVIELIST_PORTABLE_TEST_ORACLE")), &expected); err != nil {
 		t.Fatal(err)
@@ -357,15 +367,17 @@ func TestDevBuildUsesProjectRootAsBaseDir(t *testing.T) {
 		t.Fatalf("dev-tag test build: %v\n%s", err, out)
 	}
 
-	portableWrite(t, project, ".env", "LOG_LEVEL=debug\nDB_PATH=movies.db\nPOSTERS_DIR=posters\nHTML_PATH=local_index.html\n")
-	portableWrite(t, foreign, ".env", "LOG_LEVEL=warn\nDB_PATH=decoy.db\nPOSTERS_DIR=decoy\nHTML_PATH=decoy.html\n")
+	portableWrite(t, project, ".env", "TMDB_API_KEY=dev-secret-key\nLOG_LEVEL=warn\n")
+	portableWrite(t, project, "settings.json", `{"log_level":"debug","db_path":"movies.db","posters_dir":"posters","html_path":"local_index.html"}`+"\n")
+	portableWrite(t, foreign, ".env", "TMDB_API_KEY=decoy-secret\n")
+	portableWrite(t, foreign, "settings.json", `{"log_level":"warn","db_path":"decoy.db","posters_dir":"decoy","html_path":"decoy.html"}`+"\n")
 
 	cmd := exec.CommandContext(t.Context(), devTest, "-test.run=^TestBaseDirDevBuildUsesProjectCWD$", "-test.v")
 	cmd.Dir = project // wails dev запускає бінарник із CWD = корінь проєкту
 	for _, entry := range cmd.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch strings.ToUpper(key) {
-		case "DB_PATH", "POSTERS_DIR", "HTML_PATH", "LOG_LEVEL", "MOVIELIST_DEV_BASE_DIR_CHILD":
+		case "TMDB_API_KEY", "DB_PATH", "POSTERS_DIR", "HTML_PATH", "LOG_LEVEL", "MOVIELIST_DEV_BASE_DIR_CHILD":
 			continue
 		}
 		cmd.Env = append(cmd.Env, entry)
@@ -374,7 +386,7 @@ func TestDevBuildUsesProjectRootAsBaseDir(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("dev subprocess: %v\n%s", err, out)
 	}
-	if entries, err := os.ReadDir(foreign); err != nil || len(entries) != 1 {
+	if entries, err := os.ReadDir(foreign); err != nil || len(entries) != 2 {
 		t.Fatalf("foreign CWD was touched: %v / %v", entries, err)
 	}
 	if _, err := os.Stat(filepath.Join(bin, "movies.db")); !os.IsNotExist(err) {
@@ -382,6 +394,9 @@ func TestDevBuildUsesProjectRootAsBaseDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(bin, ".env")); !os.IsNotExist(err) {
 		t.Fatalf("dev run touched the binary directory: .env exists (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("dev run touched the binary directory: settings.json exists (%v)", err)
 	}
 }
 

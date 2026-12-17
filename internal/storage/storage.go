@@ -239,6 +239,8 @@ func (db *DB) InitSchema(ctx context.Context) error {
 		return err
 	}
 
+	// app_state stores runtime scan state only (e.g. last_scan_at);
+	// non-sensitive application settings live exclusively in settings.json.
 	_, err = db.db.ExecContext(ctx, `
 	CREATE TABLE IF NOT EXISTS app_state (
 		key   TEXT PRIMARY KEY,

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,12 +15,6 @@ type ScanFolders struct {
 	Root     string   `json:"root"`
 	Folders  []string `json:"folders"`
 	Excluded []string `json:"excluded"`
-}
-
-type savedScanFolders struct {
-	Root    string   `json:"root"`
-	Folders []string `json:"folders"`
-	Sources []string `json:"sources"`
 }
 
 func (a *App) GetScanFolders() ScanFolders {
@@ -118,18 +111,17 @@ func (a *App) SetScanFolders(folders []string) error {
 			sources = append(sources, root)
 		}
 	}
-	data, err := json.Marshal(savedScanFolders{Root: anchor, Folders: clean, Sources: sources})
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := a.db.SetState(ctx, "scan_folders", string(data)); err != nil {
+	if err := a.updateSettings(func(s *config.Settings) error {
+		s.MediaFolderPath = anchor
+		s.ScanFolders = clean
+		s.MediaSources = sources
+		return nil
+	}); err != nil {
 		return err
 	}
-	a.cfgMu.Lock()
-	a.cfg.MediaFolders = clean
-	a.cfg.MediaSources = sources
-	a.cfg.MediaFolderPath = anchor
-	a.cfgMu.Unlock()
 	if a.tmdbClient != nil {
 		a.tmdbClient.SetMediaRoots(anchor, append(append([]string{}, clean...), sources...))
 	}
@@ -160,25 +152,6 @@ func (a *App) SelectExcludedFolder() error {
 		return err
 	}
 	return a.SetExcludedFolders(append(a.GetScanFolders().Excluded, path))
-}
-
-func (a *App) restoreScanFolders() {
-	data := a.db.GetState(a.lifecycleContext(), "scan_folders")
-	if data == "" {
-		return
-	}
-	var state savedScanFolders
-	if json.Unmarshal([]byte(data), &state) == nil && state.Folders != nil {
-		a.scanMutex.Lock()
-		a.cfgMu.Lock()
-		if a.cfg != nil {
-			a.cfg.MediaFolderPath = state.Root
-			a.cfg.MediaFolders = state.Folders
-			a.cfg.MediaSources = state.Sources
-		}
-		a.cfgMu.Unlock()
-		a.scanMutex.Unlock()
-	}
 }
 
 func (a *App) SetExcludedFolders(folders []string) error {
@@ -216,34 +189,11 @@ func (a *App) SetExcludedFolders(folders []string) error {
 			seen[key] = true
 		}
 	}
-	data, err := json.Marshal(clean)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := a.db.SetState(ctx, "excluded_folders", string(data)); err != nil {
-		return err
-	}
-	a.cfgMu.Lock()
-	if a.cfg != nil {
-		a.cfg.ExcludeFolders = clean
-	}
-	a.cfgMu.Unlock()
-	return nil
-}
-
-func (a *App) restoreExcludedFolders() {
-	data := a.db.GetState(a.lifecycleContext(), "excluded_folders")
-	if data == "" {
-		return
-	}
-	var folders []string
-	if json.Unmarshal([]byte(data), &folders) == nil {
-		a.scanMutex.Lock()
-		a.cfgMu.Lock()
-		if a.cfg != nil {
-			a.cfg.ExcludeFolders = folders
-		}
-		a.cfgMu.Unlock()
-		a.scanMutex.Unlock()
-	}
+	return a.updateSettings(func(s *config.Settings) error {
+		s.ExcludedFolders = clean
+		return nil
+	})
 }

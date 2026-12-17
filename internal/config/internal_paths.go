@@ -7,8 +7,12 @@ import (
 	"strings"
 )
 
-func internalPath(baseDir, key, fallback string) (string, error) {
-	path := getEnvOrDefault(key, fallback)
+func internalPathValue(baseDir, key, raw, fallback string) (string, error) {
+	path := strings.TrimSpace(raw)
+	if path == "" {
+		path = fallback
+	}
+	path = filepath.FromSlash(path)
 	if filepath.IsAbs(path) {
 		if rel, ok := relativeInside(baseDir, path); ok {
 			path = rel

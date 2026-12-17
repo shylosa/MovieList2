@@ -2,21 +2,20 @@
 
 ## Version / HEAD
 - **Version:** `3.1.2` (`internal/version/VERSION`)
-- **HEAD:** `be9621a` (`main`)
+- **HEAD:** `0b4df7b` (`main`)
 - **Date:** 2026-12-17
 
 ## Last Completed
-- **Заміна провайдера xAI Grok на Mistral AI (`Gemini` → `Groq` → `Mistral`):**
-  - Повністю видалено провайдер Grok (`internal/ai/grok.go`, `grok_test.go`, `GROK_API_KEY`, `GROK_MODEL`, `GetGrokModelCatalog`).
-  - Додано провайдер Mistral ([mistral.go](internal/ai/mistral.go), [mistral_test.go](internal/ai/mistral_test.go)) з OpenAI-сумісними ендпоїнтами `/v1/chat/completions` і `/v1/models`, `MISTRAL_API_KEY`/`MISTRAL_MODEL`, `IsMistralTextModel`, інтеграцією з `circuitBreaker`, `providerHTTPError` (`Retry-After` на `429`), `providerTimeoutError`, динамічним `computeAttemptTimeout` і структурованим логуванням (`provider: "mistral"`).
-  - Підключено трирівневий каскад `Gemini` → `Groq` → `Mistral` у `RecognizeBulk` і `TranslateBulk`/`TranslateMetadata`, додано операційне впорядкування моделей Mistral у [model_selection.go](internal/ai/model_selection.go), каталог `GetMistralModelCatalog` у [app_models.go](app_models.go), `DEBUG`-подію `ai_model_catalog_fetched` для всіх 3 провайдерів та третю колонку `Mistral AI` у [model-tables.js](frontend/src/model-tables.js).
-- **Golden-регресійний набір для парсера й транслітерації (`internal/tmdb`):**
-  - Додано табличний набір [golden_filenames.json](internal/tmdb/testdata/golden_filenames.json) і раннер [golden_test.go](internal/tmdb/golden_test.go) для перевірки `ParseFilename`, `manualReverseSpellings`, `recoveryForms` і `transliterationVariants`.
-- **Стійкий AI-каскад і Circuit Breaker (`internal/ai`, `internal/tmdb`):**
-  - Потокобезпечний `circuitBreaker` ([circuit_breaker.go](internal/ai/circuit_breaker.go)), операційні порядки моделей ([model_selection.go](internal/ai/model_selection.go)), динамічні таймаути ([budget.go](internal/ai/budget.go)) і prompt guardrail `recognition-v2.2` ([recognition.go](internal/ai/recognition.go)).
+- **`settings.json` як єдине джерело нечутливих налаштувань (`internal/config`, `app_settings.go`, `frontend/src`):**
+  - Розділено межі відповідальності: `.env` зберігає лише API-ключі й налаштування Google Sheets (`GOOGLE_SHEET_URL`, `GOOGLE_SHEET_WORKSHEET_NAME`; `credentials.json` поруч із EXE); `settings.json` зберігає всі інші нечутливі налаштування (рівень логів, шляхи, папки сканування/виключення, каскади моделей ШІ для `gemini`/`groq`/`mistral`, параметри GitHub Pages); SQLite (`app_state`) зберігає лише стан сканування (`last_scan_at`) без міграції чи налаштувань.
+  - Спільний helper `BaseFilePath` тримає `.env` і `settings.json` в одній директорії (поруч із EXE в production, корінь проєкту у `wails dev`); додано `settings.json` і `settings.json.bak` до `.gitignore`.
+  - Додано потокобезпечний `SettingsStore` з атомарним записом (temp + `os.Rename`), ігноруванням невідомих JSON-полів і чистими cold-start defaults без `gemini-2.0-flash` та з >= 2 моделями для Groq і Mistral.
+  - Додано автоматичне відновлення пошкодженого `settings.json` у `settings.json.bak` із `WARN`-логом, методом `GetStartupNotice()` (регенеровано Wails bindings) і спокійним інфо-банером із кнопкою закриття у [startup-notice.js](frontend/src/startup-notice.js).
+- **Заміна провайдера xAI Grok на Mistral AI (`0b4df7b`):**
+  - Трирівневий каскад `Gemini` → `Groq` → `Mistral`, каталог `GetMistralModelCatalog` і колонка `Mistral AI` у [model-tables.js](frontend/src/model-tables.js).
 
 ## Current Focus (WIP)
-- Заміна Grok на Mistral (`Gemini` → `Groq` → `Mistral`) у робочому дереві (очікує рев’ю, без коміту).
+- Відокремлення нечутливих налаштувань у `settings.json` (у робочому дереві, без коміту).
 
 ## Known Issues / Backlog
 - Відкладені позиції аудиту (`00-action-plan.md`):
@@ -24,7 +23,7 @@
   - `03/M-3` (п. 2): пріоритет `score > 0.95` над `containsTitleTokens` у `matchTitle` потребує офлайн A/B.
   - `02/L-2` (п. 1): відсутність `ProviderModels` у `frontend/wailsjs/go/models.ts` (обмеження Wails v2).
 - Відкладені позиції `ROADMAP.md`: F08 (байтові ліміти HTTP), F09 (ротація журналу), F10 (whitespace у bindings/звіті), F13 (невикористані policy helpers).
-- Потрібно оновити історичні згадки Grok у `AGENTS.md` та `docs/` окремим doc-комітом.
+- Потрібно оновити історичні згадки Grok і `.env`/SQLite-налаштувань у `AGENTS.md` та `docs/` окремим doc-комітом.
 
 ## Next Step
-- Переглянути diff, за потреби оновити `AGENTS.md`/`docs/` і виконати чисту production-збірку через `build.ps1`.
+- Переглянути diff, пересоздати чисту `movies.db` та виконати production-збірку через `build.ps1`.

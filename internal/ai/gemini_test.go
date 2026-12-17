@@ -339,7 +339,7 @@ func TestRecognizeBulk_GeminiQuotaLockedFallsBackToMistral(t *testing.T) {
 	defer server.Close()
 
 	client := &Client{
-		cfg:               &config.Config{MistralAPIKey: "test-key", MistralModel: "mistral-large-latest"},
+		cfg:               &config.Config{MistralAPIKey: "test-key", MistralModels: []string{"mistral-large-latest"}},
 		mistralHTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: &mistralTestTransport{serverURL: server.URL}},
 	}
 	client.quotaLocked.Store(true)
@@ -502,7 +502,7 @@ func TestTranslateBulkContinuesCascadeOnEmptyArrayOrEmptyParts(t *testing.T) {
 func TestRecognizeBulkReserveBudgetExceeds15SecondsWithoutGemini(t *testing.T) {
 	var remaining time.Duration
 	client := &Client{
-		cfg: &config.Config{MistralAPIKey: "test-key", MistralModel: "mistral-large-latest"},
+		cfg: &config.Config{MistralAPIKey: "test-key", MistralModels: []string{"mistral-large-latest"}},
 		mistralHTTPClient: &http.Client{Transport: geminiTestTransport(func(req *http.Request) (*http.Response, error) {
 			if deadline, ok := req.Context().Deadline(); ok {
 				remaining = time.Until(deadline)

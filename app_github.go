@@ -83,11 +83,11 @@ func (a *App) syncToGitHub(ctx context.Context) (bool, string) {
 	}
 	cfg := *cfgPtr
 	if !validPagesRepository(cfg.GithubURL) {
-		return false, "❌ GITHUB_URL має містити HTTPS-адресу репозиторію у форматі https://host/owner/repo."
+		return false, "❌ github_url (settings.json) має містити HTTPS-адресу репозиторію у форматі https://host/owner/repo."
 	}
 	if cfg.GitHubPagesBranch == "" || strings.HasPrefix(cfg.GitHubPagesBranch, "-") ||
 		cfg.GitHubPagesBranch == "HEAD" || cfg.GitHubPagesBranch == "@" || strings.ContainsRune(cfg.GitHubPagesBranch, 0) {
-		return false, "❌ Некоректна назва гілки GITHUB_PAGES_BRANCH."
+		return false, "❌ Некоректна назва гілки github_pages_branch (settings.json)."
 	}
 	const attempts = 3
 	for attempt := 1; attempt <= attempts; attempt++ {
@@ -228,15 +228,15 @@ func pagesGitError(command string, out []byte, err error) error {
 	case errors.Is(err, exec.ErrNotFound), errors.Is(err, exec.ErrDot):
 		return errors.New(pagesGitUnavailable())
 	case command == "check-ref-format":
-		return errors.New("некоректна назва гілки GITHUB_PAGES_BRANCH")
+		return errors.New("некоректна назва гілки github_pages_branch у settings.json")
 	case command == "show-ref" || strings.Contains(msg, "remote branch") && strings.Contains(msg, "not found"):
-		return errors.New("цільова гілка GITHUB_PAGES_BRANCH відсутня у репозиторії")
+		return errors.New("цільова гілка github_pages_branch відсутня у репозиторії")
 	case strings.Contains(msg, "authentication failed"), strings.Contains(msg, "could not read username"), strings.Contains(msg, "terminal prompts disabled"), strings.Contains(msg, "error: 401"), strings.Contains(msg, "interactivity has been disabled"):
 		return errors.New("помилка автентифікації. Перевірте збережені облікові дані Git")
 	case strings.Contains(msg, "error: 403"), strings.Contains(msg, "permission denied"), strings.Contains(msg, "denied to"), strings.Contains(msg, "protected branch"), strings.Contains(msg, "repository rule"):
 		return errors.New("доступ заборонено. Перевірте права на репозиторій та правила цільової гілки")
 	case strings.Contains(msg, "repository") && strings.Contains(msg, "not found"):
-		return errors.New("репозиторій недоступний. Перевірте GITHUB_URL і права читання")
+		return errors.New("репозиторій недоступний. Перевірте github_url у settings.json і права читання")
 	case strings.Contains(msg, "could not resolve"), strings.Contains(msg, "failed to connect"), strings.Contains(msg, "timed out"), strings.Contains(msg, "connection reset"), strings.Contains(msg, "unable to access"):
 		return errors.New("помилка мережі під час зв’язку з Git-сервером")
 	case command == "commit":

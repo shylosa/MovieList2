@@ -12,8 +12,8 @@ import (
 func TestEnvEditorAtomicSaveValidationAndConflict(t *testing.T) {
 	a := NewApp()
 	a.ctx = context.Background()
-	a.cfg = &config.Config{EnvPath: filepath.Join(t.TempDir(), ".env"), MistralModel: "active-model"}
-	t.Setenv("MISTRAL_MODEL", "active-model")
+	a.cfg = &config.Config{EnvPath: filepath.Join(t.TempDir(), ".env"), MistralAPIKey: "active-key"}
+	t.Setenv("MISTRAL_API_KEY", "active-key")
 	doc, err := a.GetEnvConfig()
 	if err != nil || doc.Content != "" {
 		t.Fatalf("missing file: %v", err)
@@ -27,7 +27,7 @@ func TestEnvEditorAtomicSaveValidationAndConflict(t *testing.T) {
 	if string(data) != strings.ReplaceAll(content, "\r\n", "\n") {
 		t.Fatal("text or comments changed")
 	}
-	if a.cfg.MistralModel != "active-model" || os.Getenv("MISTRAL_MODEL") != "active-model" {
+	if a.cfg.MistralAPIKey != "active-key" || os.Getenv("MISTRAL_API_KEY") != "active-key" {
 		t.Fatal("save changed live configuration")
 	}
 	if _, err := a.SaveEnvConfig("API_KEY=\"private-invalid", revision); err == nil || strings.Contains(err.Error(), "private-invalid") {

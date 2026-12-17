@@ -303,8 +303,57 @@ html {
 
 .panel {
     display: none;
-    height: 100%;
+    flex: 1;
+    min-height: 0;
     flex-direction: column;
+}
+
+.startup-notice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    border: 1px solid #355a7e;
+    border-radius: 10px;
+    background: #182b3e;
+    color: var(--text-primary);
+    font-size: 13px;
+    line-height: 1.45;
+    flex-shrink: 0;
+}
+
+.startup-notice[hidden] {
+    display: none;
+}
+
+.startup-notice-icon {
+    flex: none;
+    color: var(--blue-text);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.startup-notice-message {
+    flex: 1;
+    min-width: 0;
+}
+
+.startup-notice-dismiss {
+    flex: none;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.startup-notice-dismiss:hover {
+    background: var(--nav-hover);
+    color: var(--text-primary);
 }
 
 .panel.active {

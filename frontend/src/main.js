@@ -4,8 +4,9 @@ import { bindSettingsMenu } from './settings-menu.js';
 import { createFolderTables } from './folder-tables.js';
 import { createConfigEditor } from './config-editor.js';
 import { bindAboutDialog } from './about-dialog.js';
+import { createStartupNotice } from './startup-notice.js';
 
-import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, FixIndividual, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig } from '../wailsjs/go/main/App.js';
+import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, FixIndividual, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig, GetStartupNotice } from '../wailsjs/go/main/App.js';
 import { Quit, WindowMinimise, WindowToggleMaximise, EventsOn } from '../wailsjs/runtime/runtime.js';
 import logoUrl from './assets/images/appicon.png';
 import noPosterUrl from './assets/images/no-poster.jpg';
@@ -54,6 +55,11 @@ document.querySelector('#app').innerHTML = `
         </div>
     </div>
     <div class="main-area library-active">
+        <div id="startup-notice" class="startup-notice" role="status" aria-live="polite" hidden>
+            <span class="startup-notice-icon" aria-hidden="true">ℹ</span>
+            <span id="startup-notice-message" class="startup-notice-message"></span>
+            <button type="button" id="startup-notice-dismiss" class="startup-notice-dismiss" aria-label="Закрити сповіщення" title="Закрити">✕</button>
+        </div>
         <div id="panel-library" class="panel active">
             <div class="library-heading">
                 <div><h1>Моя бібліотека</h1></div>
@@ -170,7 +176,7 @@ document.querySelector('#app').innerHTML = `
         <div id="panel-config" class="panel settings-panel config-panel">
             <div class="config-heading"><h1>Конфігурація</h1><span id="config-status" role="status"></span></div>
             <p id="config-path" class="section-description"></p>
-            <p class="section-description">Автозбереження після паузи у введенні. Зміни набудуть чинності після перезапуску. Вибрані папки та моделі ШІ зберігають пріоритет над початковими значеннями .env; змінюйте їх у відповідних розділах.</p>
+            <p class="section-description">Автозбереження після паузи у введенні. Файл .env зберігає API-ключі та налаштування Google Sheets; зміни набудуть чинності після перезапуску. Інші параметри програми зберігаються у settings.json.</p>
             <div class="config-surface"><pre id="config-highlight" aria-hidden="true"></pre><textarea id="config-content" aria-label="Вміст файла .env" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" disabled></textarea></div>
         </div>
         <dialog id="about-dialog" class="about-dialog" aria-labelledby="about-title">
@@ -1603,9 +1609,17 @@ async function loadAppVersion() {
     }
 }
 
+const startupNotice = createStartupNotice({
+    container: document.getElementById('startup-notice'),
+    messageEl: document.getElementById('startup-notice-message'),
+    dismissBtn: document.getElementById('startup-notice-dismiss'),
+    fetchNotice: GetStartupNotice,
+});
+
 EventsOn('wails:ready', () => {
     console.log("⚡ wails:ready событие получено");
     loadAppVersion();
+    startupNotice.load();
     loadStats();
     loadMovies();
 });
@@ -1615,6 +1629,7 @@ console.log("📍 Ініціалізація фронтенду...");
 setTimeout(() => {
     console.log("⏱️ Спроба завантажити статистику (через setTimeout)...");
     loadAppVersion();
+    startupNotice.load();
     loadStats();
     loadMovies();
 }, 500);

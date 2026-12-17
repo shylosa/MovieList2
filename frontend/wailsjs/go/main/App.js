@@ -58,6 +58,10 @@ export function GetScanFolders() {
   return window['go']['main']['App']['GetScanFolders']();
 }
 
+export function GetStartupNotice() {
+  return window['go']['main']['App']['GetStartupNotice']();
+}
+
 export function GetStats() {
   return window['go']['main']['App']['GetStats']();
 }

@@ -28,7 +28,7 @@ type rewriteTransport struct {
 func TestMistralCatalogExplainsInvalidKeyWithoutExposingResponse(t *testing.T) {
 	app := NewApp()
 	app.ctx = context.Background()
-	app.cfg = &config.Config{MistralAPIKey: "private-key", MistralModel: "mistral-large-latest"}
+	app.cfg = &config.Config{MistralAPIKey: "private-key", MistralModels: []string{"mistral-large-latest"}}
 	app.discoveredMistralModels = []string{"mistral-large-latest"}
 	app.aiModelsHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(`{"message":"Unauthorized: private-key"}`))}, nil
@@ -46,7 +46,8 @@ func TestMistralCatalogExplainsInvalidKeyWithoutExposingResponse(t *testing.T) {
 }
 
 func TestModelSelectionsLocalAndCatalogFailurePreservesSelection(t *testing.T) {
-	db, err := storage.New(filepath.Join(t.TempDir(), "models.db"))
+	dir := t.TempDir()
+	db, err := storage.New(filepath.Join(dir, "models.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestModelSelectionsLocalAndCatalogFailurePreservesSelection(t *testing.T) {
 	}
 	app := NewApp()
 	app.ctx, app.db = ctx, db
-	app.cfg = &config.Config{GeminiAPIKey: "fake", MistralAPIKey: "secret", MistralModel: "mistral-large-latest", GeminiModels: []string{"gemini-2.5-flash", "gemini-2.5-pro"}}
+	app.cfg = &config.Config{BaseDir: dir, SettingsPath: config.SettingsFilePath(dir), GeminiAPIKey: "fake", MistralAPIKey: "secret", MistralModels: []string{"mistral-large-latest"}, GeminiModels: []string{"gemini-2.5-flash", "gemini-2.5-pro"}}
 	var calls atomic.Int32
 	app.aiModelsHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls.Add(1)
@@ -114,8 +115,13 @@ func TestModelSelectionsLocalAndCatalogFailurePreservesSelection(t *testing.T) {
 	if err := app.SetProviderModels("mistral", []string{"mistral-large-latest", "mistral-medium-latest"}); err != nil {
 		t.Fatal(err)
 	}
+	cfg2, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg2.MistralAPIKey = "secret"
 	app2 := NewApp()
-	app2.ctx, app2.db, app2.cfg = ctx, db, app.cfg
+	app2.ctx, app2.db, app2.cfg = ctx, db, cfg2
 	if got := app2.GetModelSelections()["mistral"].Current; len(got) != 2 || got[0] != "mistral-large-latest" {
 		t.Fatalf("restart selection=%v", got)
 	}
@@ -129,7 +135,8 @@ func TestAIModelCatalogSeparatesAndPersistsSelection(t *testing.T) {
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	db, err := storage.New(filepath.Join(t.TempDir(), "models.db"))
+	dir := t.TempDir()
+	db, err := storage.New(filepath.Join(dir, "models.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +146,7 @@ func TestAIModelCatalogSeparatesAndPersistsSelection(t *testing.T) {
 	}
 	app := NewApp()
 	app.ctx, app.db = context.Background(), db
-	app.cfg = &config.Config{GeminiAPIKey: "fake", GeminiModels: []string{"gemini-2.5-flash"}}
+	app.cfg = &config.Config{BaseDir: dir, SettingsPath: config.SettingsFilePath(dir), GeminiAPIKey: "fake", GeminiModels: []string{"gemini-2.5-flash"}}
 	app.aiModelsHTTPClient = &http.Client{Transport: &rewriteTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host}}
 	catalog, err := app.GetAIModelCatalog()
 	if err != nil {
@@ -164,7 +171,8 @@ func TestAIModelCatalogSeparatesCurrentAndAvailableAndPersistsSelection(t *testi
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	db, err := storage.New(filepath.Join(t.TempDir(), "models.db"))
+	dir := t.TempDir()
+	db, err := storage.New(filepath.Join(dir, "models.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +183,7 @@ func TestAIModelCatalogSeparatesCurrentAndAvailableAndPersistsSelection(t *testi
 	}
 	app := NewApp()
 	app.ctx, app.db = ctx, db
-	app.cfg = &config.Config{GeminiAPIKey: "fake", GeminiModels: []string{"gemini-2.5-flash"}}
+	app.cfg = &config.Config{BaseDir: dir, SettingsPath: config.SettingsFilePath(dir), GeminiAPIKey: "fake", GeminiModels: []string{"gemini-2.5-flash"}}
 	app.aiModelsHTTPClient = &http.Client{Transport: &rewriteTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host}}
 	catalog, err := app.GetAIModelCatalog()
 	if err != nil {
@@ -277,8 +285,8 @@ func TestGetAIModels_MistralOnlyMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error in Mistral-only mode, got: %v", err)
 	}
-	if len(names) != 1 || names[0] != "mistral-large-latest" {
-		t.Errorf("expected [mistral-large-latest], got: %v", names)
+	if !slices.Equal(names, config.DefaultMistralModels()) {
+		t.Errorf("expected %v, got: %v", config.DefaultMistralModels(), names)
 	}
 }
 
@@ -313,7 +321,8 @@ func TestGetAIModelsDiscoveryFailureUsesConfiguredFallback(t *testing.T) {
 
 func TestGeminiDiscoveryCompatibility(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.New(filepath.Join(t.TempDir(), "models.db"))
+	dir := t.TempDir()
+	db, err := storage.New(filepath.Join(dir, "models.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +332,7 @@ func TestGeminiDiscoveryCompatibility(t *testing.T) {
 	}
 	app := NewApp()
 	app.ctx, app.db = ctx, db
-	app.cfg = &config.Config{GeminiAPIKey: "fixture", GeminiModels: []string{"gemini-2.5-flash"}}
+	app.cfg = &config.Config{BaseDir: dir, SettingsPath: config.SettingsFilePath(dir), GeminiAPIKey: "fixture", GeminiModels: []string{"gemini-2.5-flash"}}
 	const fixture = `{"models":[
 		{"name":"models/gemini-4-neon","supportedGenerationMethods":["generateContent"]},
 		{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
@@ -374,8 +383,13 @@ func TestGeminiDiscoveryCompatibility(t *testing.T) {
 	if err := app.SetProviderModels("gemini", wantSelected); err != nil {
 		t.Fatal(err)
 	}
+	reopenedCfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopenedCfg.GeminiAPIKey = "fixture"
 	reopened := NewApp()
-	reopened.ctx, reopened.db, reopened.cfg = ctx, db, app.cfg
+	reopened.ctx, reopened.db, reopened.cfg = ctx, db, reopenedCfg
 	offline = true
 	reopened.aiModelsHTTPClient = app.aiModelsHTTPClient
 	if got := reopened.GetModelSelections()["gemini"].Current; !slices.Equal(got, wantSelected) || requests != 1 {

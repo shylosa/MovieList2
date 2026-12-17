@@ -1,0 +1,406 @@
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+const (
+	DefaultLogLevel           = "info"
+	DefaultDBPath             = "movies.db"
+	DefaultHTMLPath           = "local_index.html"
+	DefaultPostersDir         = "posters"
+	DefaultSheetWorksheetName = "base"
+	DefaultGithubName         = "shylosa"
+	DefaultGithubURL          = "https://github.com/shylosa/MovieList2"
+	DefaultGithubPageURL      = "https://shylosa.github.io/MovieList2"
+	DefaultGitHubPagesBranch  = "gh-pages"
+)
+
+// DefaultGeminiModels returns the clean cold-start fallback cascade for Gemini.
+func DefaultGeminiModels() []string {
+	return []string{"gemini-2.5-flash", "gemini-flash-lite-latest"}
+}
+
+// DefaultGroqModels returns the clean cold-start fallback cascade for Groq.
+func DefaultGroqModels() []string {
+	return []string{"openai/gpt-oss-120b", "openai/gpt-oss-20b"}
+}
+
+// DefaultMistralModels returns the clean cold-start fallback cascade for Mistral.
+func DefaultMistralModels() []string {
+	return []string{"mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"}
+}
+
+// AIModelSettings stores ordered per-provider AI model selections.
+type AIModelSettings struct {
+	Gemini  []string `json:"gemini"`
+	Groq    []string `json:"groq"`
+	Mistral []string `json:"mistral"`
+}
+
+// Settings holds all non-sensitive application settings persisted in settings.json.
+// Secrets (API keys) and Google Sheets configuration remain in .env.
+type Settings struct {
+	LogLevel          string          `json:"log_level"`
+	DBPath            string          `json:"db_path"`
+	HTMLPath          string          `json:"html_path"`
+	PostersDir        string          `json:"posters_dir"`
+	MediaFolderPath   string          `json:"media_folder_path"`
+	ScanFolders       []string        `json:"scan_folders"`
+	MediaSources      []string        `json:"media_sources"`
+	ExcludedFolders   []string        `json:"excluded_folders"`
+	AIModels          AIModelSettings `json:"ai_models"`
+	GithubName        string          `json:"github_name"`
+	GithubURL         string          `json:"github_url"`
+	GithubPageURL     string          `json:"github_page_url"`
+	GitHubPagesBranch string          `json:"github_pages_branch"`
+}
+
+// SettingsLoadResult reports the outcome of loading or recovering settings.json.
+type SettingsLoadResult struct {
+	Settings   Settings
+	Existed    bool
+	Recovered  bool
+	BackupPath string
+}
+
+// DefaultSettings returns clean cold-start application settings.
+func DefaultSettings() Settings {
+	return Settings{
+		LogLevel:        DefaultLogLevel,
+		DBPath:          DefaultDBPath,
+		HTMLPath:        DefaultHTMLPath,
+		PostersDir:      DefaultPostersDir,
+		MediaFolderPath: "",
+		ScanFolders:     []string{},
+		MediaSources:    []string{},
+		ExcludedFolders: []string{},
+		AIModels: AIModelSettings{
+			Gemini:  DefaultGeminiModels(),
+			Groq:    DefaultGroqModels(),
+			Mistral: DefaultMistralModels(),
+		},
+		GithubName:        DefaultGithubName,
+		GithubURL:         DefaultGithubURL,
+		GithubPageURL:     DefaultGithubPageURL,
+		GitHubPagesBranch: DefaultGitHubPagesBranch,
+	}
+}
+
+// Clone returns a deep copy of Settings so callers cannot mutate shared slices.
+func (s Settings) Clone() Settings {
+	cp := s
+	if s.ScanFolders != nil {
+		cp.ScanFolders = append([]string{}, s.ScanFolders...)
+	}
+	if s.MediaSources != nil {
+		cp.MediaSources = append([]string{}, s.MediaSources...)
+	}
+	if s.ExcludedFolders != nil {
+		cp.ExcludedFolders = append([]string{}, s.ExcludedFolders...)
+	}
+	if s.AIModels.Gemini != nil {
+		cp.AIModels.Gemini = append([]string{}, s.AIModels.Gemini...)
+	}
+	if s.AIModels.Groq != nil {
+		cp.AIModels.Groq = append([]string{}, s.AIModels.Groq...)
+	}
+	if s.AIModels.Mistral != nil {
+		cp.AIModels.Mistral = append([]string{}, s.AIModels.Mistral...)
+	}
+	return cp
+}
+
+func normalizeSettings(s *Settings) {
+	s.LogLevel = strings.TrimSpace(s.LogLevel)
+	if s.LogLevel == "" {
+		s.LogLevel = DefaultLogLevel
+	}
+	s.DBPath = strings.TrimSpace(s.DBPath)
+	if s.DBPath == "" {
+		s.DBPath = DefaultDBPath
+	}
+	s.HTMLPath = strings.TrimSpace(s.HTMLPath)
+	if s.HTMLPath == "" {
+		s.HTMLPath = DefaultHTMLPath
+	}
+	s.PostersDir = strings.TrimSpace(s.PostersDir)
+	if s.PostersDir == "" {
+		s.PostersDir = DefaultPostersDir
+	}
+	s.MediaFolderPath = strings.TrimSpace(s.MediaFolderPath)
+	if s.MediaSources == nil {
+		s.MediaSources = []string{}
+	}
+	if s.ExcludedFolders == nil {
+		s.ExcludedFolders = []string{}
+	}
+	s.AIModels.Gemini = cleanModelList(s.AIModels.Gemini, DefaultGeminiModels())
+	s.AIModels.Groq = cleanModelList(s.AIModels.Groq, DefaultGroqModels())
+	s.AIModels.Mistral = cleanModelList(s.AIModels.Mistral, DefaultMistralModels())
+	s.GithubName = strings.TrimSpace(s.GithubName)
+	s.GithubURL = strings.TrimSpace(s.GithubURL)
+	s.GithubPageURL = strings.TrimSpace(s.GithubPageURL)
+	s.GitHubPagesBranch = strings.TrimSpace(s.GitHubPagesBranch)
+	if s.GitHubPagesBranch == "" {
+		s.GitHubPagesBranch = DefaultGitHubPagesBranch
+	}
+}
+
+func cleanModelList(models, fallback []string) []string {
+	out := make([]string, 0, len(models))
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		trimmed := strings.TrimSpace(m)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return append([]string{}, fallback...)
+	}
+	return out
+}
+
+// ReadSettingsFile loads settings.json if present. Unknown JSON keys are ignored.
+// If the file does not exist, it returns DefaultSettings(), existed=false, err=nil.
+func ReadSettingsFile(path string) (Settings, bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return DefaultSettings(), false, nil
+		}
+		return Settings{}, true, fmt.Errorf("read settings.json: %w", err)
+	}
+	// Strip optional UTF-8 BOM so externally edited files still decode cleanly.
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return Settings{}, true, errors.New("parse settings.json: expected a JSON object")
+	}
+
+	// Leave ScanFolders nil before decoding so a hand-edited file specifying only
+	// media_folder_path preserves ScanRoots() fallback, while an explicit [] stays empty.
+	s := DefaultSettings()
+	s.ScanFolders = nil
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return Settings{}, true, fmt.Errorf("parse settings.json: %w", err)
+	}
+	normalizeSettings(&s)
+	return s, true, nil
+}
+
+// LoadOrRecoverSettingsFile reads settings.json from path. If the file exists
+// but cannot be read or parsed, it is renamed to settings.json.bak, a fresh
+// settings.json with clean defaults is written atomically, a WARN is logged,
+// and Recovered=true is returned.
+func LoadOrRecoverSettingsFile(path string) (SettingsLoadResult, error) {
+	s, existed, err := ReadSettingsFile(path)
+	if err == nil {
+		return SettingsLoadResult{Settings: s, Existed: existed}, nil
+	}
+	if !existed {
+		return SettingsLoadResult{}, err
+	}
+
+	bakPath := path + ".bak"
+	if backupErr := backupCorruptedSettingsFile(path, bakPath); backupErr != nil {
+		return SettingsLoadResult{}, fmt.Errorf("recover corrupted settings.json (%w): backup failed: %v", err, backupErr)
+	}
+
+	fresh := DefaultSettings()
+	if writeErr := WriteSettingsFile(path, fresh); writeErr != nil {
+		return SettingsLoadResult{}, fmt.Errorf("recover corrupted settings.json (%w): write defaults failed: %v", err, writeErr)
+	}
+
+	slog.Warn("settings_corrupted_recovered",
+		slog.String("path", path),
+		slog.String("backup_path", bakPath),
+		slog.Any("error", err),
+	)
+	return SettingsLoadResult{
+		Settings:   fresh,
+		Existed:    true,
+		Recovered:  true,
+		BackupPath: bakPath,
+	}, nil
+}
+
+func backupCorruptedSettingsFile(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	} else {
+		// Retry once after removing a stale backup (e.g. if an existing .bak
+		// prevented direct rename on Windows).
+		if rmErr := os.Remove(dst); rmErr == nil {
+			if retryErr := os.Rename(src, dst); retryErr == nil {
+				return nil
+			}
+		}
+		return err
+	}
+}
+
+// WriteSettingsFile persists settings atomically as pretty-printed UTF-8 JSON (LF, no BOM).
+func WriteSettingsFile(path string, s Settings) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("settings path is empty")
+	}
+	cp := s.Clone()
+	normalizeSettings(&cp)
+	if cp.ScanFolders == nil && cp.MediaFolderPath == "" {
+		cp.ScanFolders = []string{}
+	}
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(cp); err != nil {
+		return fmt.Errorf("encode settings.json: %w", err)
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create settings directory: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp settings file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	perm := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp settings file: %w", err)
+	}
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp settings file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp settings file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp settings file: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("replace settings.json: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+// SettingsStore provides thread-safe read and atomic write access to settings.json.
+type SettingsStore struct {
+	mu      sync.RWMutex
+	path    string
+	current Settings
+}
+
+// NewSettingsStore wraps an in-memory Settings snapshot bound to path.
+func NewSettingsStore(path string, initial Settings) *SettingsStore {
+	cp := initial.Clone()
+	normalizeSettings(&cp)
+	return &SettingsStore{
+		path:    path,
+		current: cp,
+	}
+}
+
+// LoadSettingsStore reads settings.json from path into a new thread-safe store.
+func LoadSettingsStore(path string) (*SettingsStore, bool, error) {
+	s, existed, err := ReadSettingsFile(path)
+	if err != nil {
+		return nil, existed, err
+	}
+	return NewSettingsStore(path, s), existed, nil
+}
+
+// LoadOrRecoverSettingsStore loads settings.json into a thread-safe store,
+// recovering a corrupted file to settings.json.bak with clean defaults.
+func LoadOrRecoverSettingsStore(path string) (*SettingsStore, SettingsLoadResult, error) {
+	res, err := LoadOrRecoverSettingsFile(path)
+	if err != nil {
+		return nil, SettingsLoadResult{}, err
+	}
+	return NewSettingsStore(path, res.Settings), res, nil
+}
+
+// Path returns the bound settings.json file path.
+func (s *SettingsStore) Path() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.path
+}
+
+// Get returns a thread-safe deep copy of the current settings.
+func (s *SettingsStore) Get() Settings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.current.Clone()
+}
+
+// Save atomically writes next to disk and updates the in-memory snapshot only on success.
+func (s *SettingsStore) Save(next Settings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := next.Clone()
+	normalizeSettings(&cp)
+	if err := WriteSettingsFile(s.path, cp); err != nil {
+		return err
+	}
+	s.current = cp
+	return nil
+}
+
+// Update clones the current settings, applies fn, atomically persists the result,
+// and updates the in-memory snapshot only when both fn and persistence succeed.
+func (s *SettingsStore) Update(fn func(*Settings) error) (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.current.Clone()
+	if err := fn(&next); err != nil {
+		return Settings{}, err
+	}
+	normalizeSettings(&next)
+	if err := WriteSettingsFile(s.path, next); err != nil {
+		return Settings{}, err
+	}
+	s.current = next
+	return next.Clone(), nil
+}
+
+// Reload refreshes the in-memory snapshot from disk.
+func (s *SettingsStore) Reload() (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	loaded, _, err := ReadSettingsFile(s.path)
+	if err != nil {
+		return Settings{}, err
+	}
+	s.current = loaded
+	return loaded.Clone(), nil
+}

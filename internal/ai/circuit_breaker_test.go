@@ -151,7 +151,7 @@ func TestCircuitBreakerTwoDistinctModelsTriggerProviderCooldownAndJump(t *testin
 		GeminiAPIKey: "k-gemini",
 		GeminiModels: []string{"gemini-4-hydrogen", "gemini-2.5-flash", "gemini-flash-lite-latest"},
 		GroqAPIKey:   "k-groq",
-		GroqModel:    "openai/gpt-oss-120b",
+		GroqModels:   []string{"openai/gpt-oss-120b"},
 	}, start)
 
 	var geminiRequested []string
@@ -215,7 +215,7 @@ func TestCircuitBreakerRateLimitSessionDisableAndAuthReset(t *testing.T) {
 				start := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 				c, clock := newFakeClockClient(&config.Config{
 					GroqAPIKey: "k-groq",
-					GroqModel:  "openai/gpt-oss-120b",
+					GroqModels: []string{"openai/gpt-oss-120b"},
 				}, start)
 				c.groqHTTPClient = &http.Client{Transport: groqTransport(func(*http.Request) (*http.Response, error) {
 					var hdr []string
@@ -272,7 +272,7 @@ func TestCircuitBreakerRateLimitSessionDisableAndAuthReset(t *testing.T) {
 					GeminiAPIKey: "bad-key",
 					GeminiModels: []string{"gemini-2.5-flash", "gemini-flash-lite-latest"},
 					GroqAPIKey:   "good-groq",
-					GroqModel:    "openai/gpt-oss-120b",
+					GroqModels:   []string{"openai/gpt-oss-120b"},
 				}, start)
 				geminiCalls := 0
 				c.httpClient = &http.Client{Transport: geminiTestTransport(func(*http.Request) (*http.Response, error) {
@@ -317,7 +317,7 @@ func TestCircuitBreakerHalfOpenProbeAndRecoveryReset(t *testing.T) {
 		GeminiAPIKey: "k-gemini",
 		GeminiModels: []string{"gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.0-dead"},
 		GroqAPIKey:   "k-groq",
-		GroqModel:    "openai/gpt-oss-120b",
+		GroqModels:   []string{"openai/gpt-oss-120b"},
 	}, start)
 
 	// Permanently disable gemini-2.0-dead (404), put gemini-4-hydrogen on 3m cooldown,
@@ -440,7 +440,7 @@ func TestCircuitBreakerMistralRateLimitAuthAndHalfOpenProbe(t *testing.T) {
 	start := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	c, clock := newFakeClockClient(&config.Config{
 		MistralAPIKey: "bad-mistral",
-		MistralModel:  "mistral-large-latest",
+		MistralModels: []string{"mistral-large-latest"},
 	}, start)
 	calls := 0
 	status := http.StatusTooManyRequests

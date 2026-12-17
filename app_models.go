@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"movielist-app/internal/ai"
+	"movielist-app/internal/config"
 	"movielist-app/internal/utils"
 	"movielist-app/internal/version"
 )
@@ -51,18 +52,12 @@ func (a *App) configuredMistralModels() []string {
 	return a.configuredMistralModelsWith(a.lifecycleContext())
 }
 
-func (a *App) configuredMistralModelsWith(ctx context.Context) []string {
-	if a.db != nil {
-		var selected []string
-		if raw := a.db.GetState(ctx, "selected_mistral_models"); raw != "" && json.Unmarshal([]byte(raw), &selected) == nil && len(selected) > 0 {
-			return selected
-		}
-	}
+func (a *App) configuredMistralModelsWith(_ context.Context) []string {
 	cfg := a.configSnapshot()
-	if cfg != nil && cfg.MistralModel != "" {
-		return []string{cfg.MistralModel}
+	if cfg != nil && len(cfg.MistralModels) > 0 {
+		return append([]string(nil), cfg.MistralModels...)
 	}
-	return []string{"mistral-large-latest"}
+	return config.DefaultMistralModels()
 }
 
 // Capture selections once, without mutating the shared AI client.
@@ -116,14 +111,20 @@ func (a *App) SetProviderModels(provider string, names []string) error {
 			seen[name] = true
 		}
 	}
-	if a.db == nil {
-		return fmt.Errorf("database unavailable")
-	}
-	encoded, err := json.Marshal(selected)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := a.db.SetState(ctx, "selected_"+provider+"_models", string(encoded)); err != nil {
+	if err := a.updateSettings(func(s *config.Settings) error {
+		switch provider {
+		case "gemini":
+			s.AIModels.Gemini = selected
+		case "groq":
+			s.AIModels.Groq = selected
+		case "mistral":
+			s.AIModels.Mistral = selected
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	a.modelsMutex.Lock()

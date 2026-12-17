@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"strings"
+
+	"movielist-app/internal/config"
 )
 
 type modelSelectionKey struct{}
@@ -35,21 +37,21 @@ func (c *Client) groqModelsForContext(ctx context.Context) []string {
 	if selection, ok := ctx.Value(modelSelectionKey{}).(modelSelection); ok && len(selection.groq) > 0 {
 		return append([]string(nil), selection.groq...)
 	}
-	if c.cfg != nil && c.cfg.GroqModel != "" {
-		return []string{c.cfg.GroqModel}
+	if c.cfg != nil && len(c.cfg.GroqModels) > 0 {
+		return append([]string(nil), c.cfg.GroqModels...)
 	}
-	return []string{"openai/gpt-oss-120b"}
+	return config.DefaultGroqModels()
 }
 
 func (c *Client) groqModelsForOperation(ctx context.Context, operation string) []string {
 	if selection, ok := ctx.Value(modelSelectionKey{}).(modelSelection); ok && len(selection.groq) > 0 {
 		return orderGroqModelsForOperation(operation, selection.groq)
 	}
-	if c.cfg != nil && c.cfg.GroqModel != "" {
-		return []string{c.cfg.GroqModel}
+	if c.cfg != nil && len(c.cfg.GroqModels) > 0 {
+		return orderGroqModelsForOperation(operation, c.cfg.GroqModels)
 	}
 	// Prioritize stronger models first for both recognition and Ukrainian localization quality.
-	return []string{"openai/gpt-oss-120b", "openai/gpt-oss-20b"}
+	return config.DefaultGroqModels()
 }
 
 func (c *Client) modelsForContext(ctx context.Context) []string {
@@ -80,15 +82,15 @@ func (c *Client) mistralModelsForOperation(ctx context.Context, operation string
 	if len(active) > 0 {
 		return orderMistralModelsForOperation(operation, active)
 	}
-	if c.cfg != nil && c.cfg.MistralModel != "" {
-		return []string{c.cfg.MistralModel}
+	if c.cfg != nil && len(c.cfg.MistralModels) > 0 {
+		return orderMistralModelsForOperation(operation, c.cfg.MistralModels)
 	}
 	return defaultMistralModels(operation)
 }
 
 func defaultMistralModels(_ string) []string {
 	// Prioritize stronger models first for both recognition and Ukrainian localization quality.
-	return []string{"mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"}
+	return config.DefaultMistralModels()
 }
 
 func orderGeminiModelsForOperation(operation string, models []string) []string {

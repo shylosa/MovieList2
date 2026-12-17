@@ -194,6 +194,22 @@ export namespace main {
 	        this.excluded = source["excluded"];
 	    }
 	}
+	export class StartupNotice {
+	    code?: string;
+	    message?: string;
+	    backup_path?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new StartupNotice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.backup_path = source["backup_path"];
+	    }
+	}
 
 }
 

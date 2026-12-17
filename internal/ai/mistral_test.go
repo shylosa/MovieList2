@@ -92,9 +92,9 @@ func TestMistralCascadeRetriesInvalidJSONAndReportsSuccessfulModel(t *testing.T)
 
 func TestModelSelectionSnapshotSurvivesSubsequentChanges(t *testing.T) {
 	client := NewClient(&config.Config{
-		GeminiModels: []string{"gemini-2.5-flash"},
-		GroqModel:    "openai/gpt-oss-120b",
-		MistralModel: "mistral-large-latest",
+		GeminiModels:  []string{"gemini-2.5-flash"},
+		GroqModels:    []string{"openai/gpt-oss-120b"},
+		MistralModels: []string{"mistral-large-latest"},
 	})
 	gemini := []string{"gemini-2.5-pro"}
 	groq := []string{"openai/gpt-oss-120b"}
@@ -253,9 +253,9 @@ func TestThreeProviderCascadeGeminiToGroqToMistral(t *testing.T) {
 		GeminiAPIKey:  "k-gemini",
 		GeminiModels:  []string{"gemini-2.5-flash"},
 		GroqAPIKey:    "k-groq",
-		GroqModel:     "openai/gpt-oss-120b",
+		GroqModels:    []string{"openai/gpt-oss-120b"},
 		MistralAPIKey: "k-mistral",
-		MistralModel:  "mistral-large-latest",
+		MistralModels: []string{"mistral-large-latest"},
 	}, start)
 
 	var order []string

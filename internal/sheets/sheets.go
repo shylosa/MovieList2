@@ -30,7 +30,7 @@ type Client struct {
 func NewClient(ctx context.Context, cfg *config.Config) (*Client, error) {
 	if cfg.GoogleSheetURL == "" {
 		slog.Warn("google_sheet_url_missing")
-		return nil, fmt.Errorf("GOOGLE_SHEET_URL не знайдено")
+		return nil, fmt.Errorf("GOOGLE_SHEET_URL не знайдено у .env")
 	}
 
 	srv, err := sheets.NewService(ctx, option.WithCredentialsFile(filepath.Join(cfg.BaseDir, "credentials.json")))

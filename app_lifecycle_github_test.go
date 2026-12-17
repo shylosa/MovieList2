@@ -36,7 +36,13 @@ func newTestAppDB(t *testing.T, movies []storage.Movie) (*App, string) {
 	a := NewApp()
 	a.ctx = context.Background()
 	a.db = db
-	a.cfg = &config.Config{HTMLPath: filepath.Join(dir, "local.html"), GithubURL: "https://github.com/example/catalog", GitHubPagesBranch: "pages-test"}
+	a.cfg = &config.Config{
+		BaseDir:           dir,
+		SettingsPath:      config.SettingsFilePath(dir),
+		HTMLPath:          filepath.Join(dir, "local.html"),
+		GithubURL:         "https://github.com/example/catalog",
+		GitHubPagesBranch: "pages-test",
+	}
 	a.eventEmitter = func(context.Context, string, ...interface{}) {}
 	return a, dir
 }
@@ -112,7 +118,7 @@ func TestRunScanPersistsNewMovieBeforePosterCleanup(t *testing.T) {
 	if movie.LocalPosterPath == "" {
 		t.Fatal("poster path was not persisted")
 	}
-	if _, err := os.Stat(movie.LocalPosterPath); err != nil {
+	if _, err := os.Stat(a.cfg.ResolvePosterPath(movie.LocalPosterPath)); err != nil {
 		t.Fatalf("poster removed by cleanup: %v", err)
 	}
 }
@@ -166,13 +172,15 @@ func TestSetMediaFolderAppliesAndPersistsSelection(t *testing.T) {
 	if got != filepath.Clean(mediaDir) || a.cfg.MediaFolderPath != got {
 		t.Fatalf("selected folder not applied: got=%q cfg=%q", got, a.cfg.MediaFolderPath)
 	}
-	if saved := a.db.GetState(context.Background(), "media_folder_path"); saved != got {
-		t.Fatalf("selected folder not persisted: got %q want %q", saved, got)
+	if saved := a.db.GetState(context.Background(), "media_folder_path"); saved != "" {
+		t.Fatalf("media_folder_path must not be written to SQLite: got %q", saved)
 	}
-	a.cfg.MediaFolderPath = "from-env"
-	a.restoreMediaFolder(context.Background())
+	a.cfg.MediaFolderPath = "stale"
+	if err := a.reloadSettings(); err != nil {
+		t.Fatal(err)
+	}
 	if a.cfg.MediaFolderPath != got {
-		t.Fatalf("persisted folder not restored: got %q want %q", a.cfg.MediaFolderPath, got)
+		t.Fatalf("persisted folder not restored from settings.json: got %q want %q", a.cfg.MediaFolderPath, got)
 	}
 }
 

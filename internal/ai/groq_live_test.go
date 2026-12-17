@@ -55,7 +55,7 @@ func TestLiveGroqRecognition(t *testing.T) {
 	}
 	for _, model := range models {
 		t.Run(model, func(t *testing.T) {
-			client := NewClient(&config.Config{GroqAPIKey: key, GroqModel: model})
+			client := NewClient(&config.Config{GroqAPIKey: key, GroqModels: []string{model}})
 			client.groqHTTPClient.Transport = groqTransport(func(req *http.Request) (*http.Response, error) {
 				resp, err := http.DefaultTransport.RoundTrip(req)
 				if err == nil && resp.StatusCode == http.StatusTooManyRequests {
@@ -124,7 +124,7 @@ func TestLiveGroqRecognition(t *testing.T) {
 func TestLiveGroqMetadataTranslation(t *testing.T) {
 	key := liveGroqKey(t)
 	model := "openai/gpt-oss-120b"
-	client := NewClient(&config.Config{GroqAPIKey: key, GroqModel: model})
+	client := NewClient(&config.Config{GroqAPIKey: key, GroqModels: []string{model}})
 	client.quotaLocked.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()

@@ -112,10 +112,10 @@ func TestStage261LocalizationAndStop(t *testing.T) {
 				c := budgetGeminiClient(transport)
 				switch provider {
 				case "groq":
-					c.cfg.GroqAPIKey, c.cfg.GroqModel = "fixture", "openai/gpt-oss-20b"
+					c.cfg.GroqAPIKey, c.cfg.GroqModels = "fixture", []string{"openai/gpt-oss-20b"}
 					c.groqHTTPClient = &http.Client{Transport: transport}
 				case "mistral":
-					c.cfg.MistralAPIKey, c.cfg.MistralModel = "fixture", "mistral-large-latest"
+					c.cfg.MistralAPIKey, c.cfg.MistralModels = "fixture", []string{"mistral-large-latest"}
 					c.mistralHTTPClient = &http.Client{Transport: transport}
 				}
 				c.quotaLocked.Store(provider != "gemini")

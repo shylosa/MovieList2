@@ -15,7 +15,7 @@ import (
 func TestGroqCatalogUsesModelsDataAndKeepsSelectionOnFailure(t *testing.T) {
 	a := NewApp()
 	a.ctx = context.Background()
-	a.cfg = &config.Config{GroqAPIKey: "gsk_fake", GroqModel: "openai/gpt-oss-120b"}
+	a.cfg = &config.Config{GroqAPIKey: "gsk_fake", GroqModels: []string{"openai/gpt-oss-120b"}}
 	a.aiModelsHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != "https://api.groq.com/openai/v1/models" || r.Header.Get("Authorization") != "Bearer gsk_fake" || !strings.HasPrefix(r.Header.Get("User-Agent"), "MovieList/") {
 			t.Fatal("incorrect catalog request")
@@ -52,7 +52,7 @@ func TestLiveGroqModelCatalog(t *testing.T) {
 	}
 	a := NewApp()
 	a.ctx = context.Background()
-	a.cfg = &config.Config{GroqAPIKey: key, GroqModel: "openai/gpt-oss-120b"}
+	a.cfg = &config.Config{GroqAPIKey: key, GroqModels: []string{"openai/gpt-oss-120b"}}
 	catalog, err := a.GetGroqModelCatalog()
 	if err != nil {
 		t.Fatal(err)

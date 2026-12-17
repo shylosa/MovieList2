@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -50,6 +49,9 @@ type App struct {
 	closing                    bool
 	cfg                        *config.Config
 	cfgMu                      sync.RWMutex
+	settingsMu                 sync.Mutex
+	settingsStore              *config.SettingsStore
+	startupNotice              *StartupNotice
 	db                         *storage.DB
 	tmdbClient                 *tmdb.Client
 	aiClient                   *ai.Client
@@ -258,6 +260,12 @@ func (a *App) configSnapshot() *config.Config {
 	if a.cfg.GeminiModels != nil {
 		cp.GeminiModels = append([]string{}, a.cfg.GeminiModels...)
 	}
+	if a.cfg.GroqModels != nil {
+		cp.GroqModels = append([]string{}, a.cfg.GroqModels...)
+	}
+	if a.cfg.MistralModels != nil {
+		cp.MistralModels = append([]string{}, a.cfg.MistralModels...)
+	}
 	return &cp
 }
 
@@ -370,9 +378,7 @@ func (a *App) startup(ctx context.Context) {
 		utils.CloseLogger()
 		os.Exit(1)
 	}
-	a.restoreMediaFolder(lCtx)
-	a.restoreExcludedFolders()
-	a.restoreScanFolders()
+	a.initSettings(lCtx)
 	cfg = a.configSnapshot()
 	a.tmdbClient = tmdb.NewClient(cfg)
 	a.aiClient = ai.NewClient(cfg)
@@ -381,24 +387,6 @@ func (a *App) startup(ctx context.Context) {
 	}
 	if err := a.auditDuplicateMovieIdentities(lCtx); err != nil && lCtx.Err() == nil {
 		slog.Warn("duplicate_identity_audit_failed", slog.Any("error", err))
-	}
-}
-
-func (a *App) restoreMediaFolder(ctx context.Context) {
-	selected := strings.TrimSpace(a.db.GetState(ctx, "media_folder_path"))
-	if selected == "" {
-		return
-	}
-	if info, err := os.Stat(selected); err == nil && info.IsDir() {
-		a.scanMutex.Lock()
-		a.cfgMu.Lock()
-		if a.cfg != nil {
-			a.cfg.MediaFolderPath = selected
-		}
-		a.cfgMu.Unlock()
-		a.scanMutex.Unlock()
-	} else {
-		slog.Warn("saved_media_folder_unavailable", slog.String("path", selected), slog.Any("error", err))
 	}
 }
 
@@ -694,23 +682,17 @@ func (a *App) setMediaFolderWithContext(ctx context.Context, path string) (strin
 	}
 	sources = appendUniqueRoot(sources, path)
 
-	if err := a.db.SetState(ctx, "media_folder_path", anchor); err != nil {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := a.updateSettings(func(s *config.Settings) error {
+		s.MediaFolderPath = anchor
+		s.ScanFolders = []string{path}
+		s.MediaSources = sources
+		return nil
+	}); err != nil {
 		return "", fmt.Errorf("save selected media folder: %w", err)
 	}
-	state, err := json.Marshal(savedScanFolders{Root: anchor, Folders: []string{path}, Sources: sources})
-	if err != nil {
-		return "", err
-	}
-	if err := a.db.SetState(ctx, "scan_folders", string(state)); err != nil {
-		return "", err
-	}
-	a.cfgMu.Lock()
-	if a.cfg != nil {
-		a.cfg.MediaFolderPath = anchor
-		a.cfg.MediaFolders = []string{path}
-		a.cfg.MediaSources = sources
-	}
-	a.cfgMu.Unlock()
 	if a.tmdbClient != nil {
 		a.tmdbClient.SetMediaRoots(anchor, append([]string{path}, sources...))
 	}
@@ -1018,18 +1000,12 @@ func (a *App) configuredGeminiModels() []string {
 	return a.configuredGeminiModelsWith(a.lifecycleContext())
 }
 
-func (a *App) configuredGeminiModelsWith(ctx context.Context) []string {
-	if a.db != nil {
-		var selected []string
-		if raw := a.db.GetState(ctx, "selected_gemini_models"); raw != "" && json.Unmarshal([]byte(raw), &selected) == nil && len(selected) > 0 {
-			return selected
-		}
-	}
+func (a *App) configuredGeminiModelsWith(_ context.Context) []string {
 	cfg := a.configSnapshot()
-	if cfg == nil {
-		return nil
+	if cfg != nil && len(cfg.GeminiModels) > 0 {
+		return append([]string(nil), cfg.GeminiModels...)
 	}
-	return append([]string(nil), cfg.GeminiModels...)
+	return config.DefaultGeminiModels()
 }
 
 // fetchAIModels is the internal implementation that accepts a context.

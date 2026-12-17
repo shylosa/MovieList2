@@ -128,12 +128,12 @@ func (c *Client) getModels() []string {
 	// Пріоритет 1: Динамічний список від API
 	if len(c.activeModels) > 0 {
 		candidates = append([]string(nil), c.activeModels...)
-	} else if len(c.cfg.GeminiModels) > 0 {
-		// Пріоритет 2: Конфіг
+	} else if c.cfg != nil && len(c.cfg.GeminiModels) > 0 {
+		// Priority 2: Configured models from settings.json.
 		candidates = append([]string(nil), c.cfg.GeminiModels...)
 	} else {
-		// Пріоритет 3: Хардкод-фолбек
-		candidates = []string{"gemini-2.5-flash", "gemini-flash-lite-latest"}
+		// Priority 3: Clean cold-start defaults.
+		candidates = config.DefaultGeminiModels()
 	}
 
 	return filterGeminiModels(candidates)
