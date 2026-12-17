@@ -35,6 +35,9 @@ var (
 	reParserExt = regexp.MustCompile(`(?i)\.(mkv|mp4|avi|mov|m4v|webm|wmv|ts|m2ts|mpg|mpeg|flv)$`)
 	// reLeadingPTNCountry guards against go-ptn's countryre panic on 2-letter "US"/"UK" titles.
 	reLeadingPTNCountry = regexp.MustCompile(`^(US|UK)(?:$|[^[:alnum:]])`)
+	// rePTNWebDLRip normalizes WEB-DLRip to WEB-DL for go-ptn, which only recognizes WEB-DL/WEBRip
+	// and would otherwise split "-DLRip" as a release group and leave a trailing ".WEB" in Title.
+	rePTNWebDLRip = regexp.MustCompile(`(?i)\bWEB[ ._-]?DLRip\b`)
 )
 
 // reIMDB — детектор IMDb ID (tt1234567)
@@ -222,9 +225,19 @@ func safePTNParse(name string) (info *ptn.TorrentInfo, err error) {
 		parseInput = strings.ToLower(guardedPrefix) + trimmed[len(guardedPrefix):]
 	}
 
+	// ptnHyphenGuard temporarily shields title-internal hyphens from go-ptn's
+	// release-group regex before year or technical markers.
+	const ptnHyphenGuard = '\u2010'
+	parseInput = rePTNWebDLRip.ReplaceAllString(parseInput, "WEB-DL")
+	parseInput = guardPTNTitleHyphens(parseInput, ptnHyphenGuard)
+
 	info, err = ptn.Parse(parseInput)
-	if err != nil || info == nil || guardedPrefix == "" {
+	if err != nil || info == nil {
 		return info, err
+	}
+	info.Title = strings.ReplaceAll(info.Title, string(ptnHyphenGuard), "-")
+	if guardedPrefix == "" {
+		return info, nil
 	}
 
 	lowerPrefix := strings.ToLower(guardedPrefix)
@@ -239,6 +252,52 @@ func safePTNParse(name string) (info *ptn.TorrentInfo, err error) {
 
 func isASCIIAlphaNum(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// guardPTNTitleHyphens replaces title-internal hyphens with a non-ASCII hyphen
+// placeholder so go-ptn's trailing release-group regex does not truncate
+// hyphenated titles such as "The Change-Up" or "Shang-Chi..." before year or
+// technical markers.
+func guardPTNTitleHyphens(s string, placeholder rune) string {
+	if !strings.ContainsRune(s, '-') {
+		return s
+	}
+	boundary := len(s)
+	for _, pos := range metadataTokenIndices(s, reYearLike) {
+		if pos[0] > 0 && pos[0] < boundary {
+			boundary = pos[0]
+			break
+		}
+	}
+	for _, idx := range [][]int{
+		firstTechnicalMarker(s),
+		reAudio.FindStringIndex(s),
+		reRelease.FindStringIndex(s),
+	} {
+		if idx != nil && idx[0] < boundary {
+			boundary = idx[0]
+		}
+	}
+
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == '-' && i < boundary && i > 0 && i+size < len(s) {
+			prev, _ := utf8.DecodeLastRuneInString(s[:i])
+			next, _ := utf8.DecodeRuneInString(s[i+size:])
+			if titleWordRune(prev) && titleWordRune(next) {
+				if boundary < len(s) || strings.ContainsAny(s[i+size:], " .") {
+					out.WriteRune(placeholder)
+					i += size
+					continue
+				}
+			}
+		}
+		out.WriteRune(r)
+		i += size
+	}
+	return out.String()
 }
 
 func firstTitleToken(match []string) string {
@@ -303,15 +362,18 @@ func imdbIDs(path string) []string {
 
 // --- ОПТИМІЗАЦІЯ: Регулярки скомпільовані один раз при запуску ---
 var (
-	reResidual = regexp.MustCompile(`(?i)\b(ELEKTRI4KA|UNIONGANG|NNM-?Club|MegaPeer|stalkerok|new-team|HELLYWOOD|MIXTV|HRIME|HDClub|LineFilm|grab777|vitolinform|ivanes|seleZen|JNS82|Dalemake|R\.G\.Resident|lexx256|Jaskier|Hurtom|Open[ ._-]*Matte)\b`)
-	reLang     = regexp.MustCompile(`(?i)\b(Ukr|Eng|Rus|RUS|DUB|VO|MVO|LF|WEB)\b`)
-	reTrail    = regexp.MustCompile(`[\s\-_\[(\.,•:()\]]+$`)
-	reSpace    = regexp.MustCompile(`\s{2,}`)
+	reResidual      = regexp.MustCompile(`(?i)\b(ELEKTRI4KA|UNIONGANG|NNM-?Club|MegaPeer|stalkerok|new-team|HELLYWOOD|MIXTV|HRIME|HDClub|LineFilm|grab777|vitolinform|ivanes|seleZen|JNS82|Dalemake|R\.G\.Resident|lexx256|Jaskier|Hurtom|Open[ ._-]*Matte)\b`)
+	reDubbingStudio = regexp.MustCompile(`(?i)(?:LostFilm(?:[ ._-]+TV)?|CasStudio|NewStudio|AlexFilm|HDRezka(?:[ ._-]+Studio)?|Jaskier|ColdFilm|BaibaKo(?:[ ._-]+TV)?|Kubik[ ._-]+v[ ._-]+Kube|Кубик[ ._-]+в[ ._-]+Кубе|ViruseProject|IdeaFilm)`)
+	reLang          = regexp.MustCompile(`(?i)\b(Ukr|Eng|Rus|RUS|DUB|VO|MVO|LF|WEB[ ._-]*(?:DL(?:Rip)?|Rip))\b`)
+	reTrail         = regexp.MustCompile(`[\s\-_\[(\.,•:()\]]+$`)
+	reSpace         = regexp.MustCompile(`\s{2,}`)
 )
 
 // cleanResidual — видаляє хвости, які go-ptn не знає
 func cleanResidual(s string) string {
+	s = strings.ReplaceAll(s, "`", "'")
 	s = reResidual.ReplaceAllString(s, "")
+	s = stripMetadataTokens(s, reDubbingStudio)
 	s = reLang.ReplaceAllString(s, "")
 	s = reTrail.ReplaceAllString(s, "")
 	s = reSpace.ReplaceAllString(s, " ")

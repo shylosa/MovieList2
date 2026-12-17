@@ -2,11 +2,15 @@
 
 ## Version / HEAD
 - **Version:** `3.1.2` (`internal/version/VERSION`)
-- **HEAD:** `c42701a` (`main`)
+- **HEAD:** `b939a00` (`main`)
 - **Date:** 2026-12-17
 
 ## Last Completed
-- **Raw JSON-редактор `settings.json` у UI (без коміту):**
+- **Правки парсера назв і слов’янської транслітерації за підсумками 258-файлового скану (без коміту):**
+  - **Парсер (`internal/tmdb/parser.go`, `internal/tmdb/search.go`):** знято агресивне вирізання окремого слова `"Web"` у `reLang` (залишено лише справжні релізні теги `WEB-DL`/`WEBRip`/`WEB-DLRip`/`WEB.DL`) і нормалізовано `WEB-DLRip` перед `go-ptn`; додано `guardPTNTitleHyphens` у `safePTNParse` для захисту дефісних назв (`The Change-Up`, `Shang-Chi...`, `The X-Files`) від group-regex `go-ptn`; додано хірургічне очищення студій озвучення (`LostFilm`, `CasStudio`, `NewStudio`, `AlexFilm`, `HDRezka`, `Jaskier`, `ColdFilm`, `BaibaKo`, `Kubik v Kube` / `Кубик в Кубе`, `ViruseProject`, `IdeaFilm`); нормалізовано backtick `` ` `` → `'`.
+  - **Транслітерація (`internal/tmdb/client.go`, `internal/tmdb/title_similarity.go`):** додано `-tsya`/`-tsja` → `-тся`/`-ться` (`Prorvatsya v NBA`), середину слова `yi` → `ы` (`Ryitsari spravedlivosti`, зі збереженням фінального `-yi` → `-ий`), `ck` → `цк` (`Dyrackaya`) і нормалізацію backtick `` ` `` у `latinToCyrillic`/`manualReverseSpellings`/`normalizeForCompare` без спекулятивної вставки `ь` і зі збереженням захисту англійських назв.
+  - **Офлайн-регресія (`internal/tmdb/testdata/golden_filenames.json`, `parser_test.go`, `translit_test.go`):** додано 9 нових golden-кейсів і unit-тестів; `go vet` та `go test -count=1 ./internal/tmdb/...` зелені.
+- **Raw JSON-редактор `settings.json` у UI (`b939a00`):**
   - Backend (`internal/config/settings.go`, `internal/config/config.go`, `app_settings.go`): додано `GetSettingsRaw()` / `SaveSettingsRaw(content, revision)`, сувору валідацію JSON (синтаксис, кореневий об’єкт, типи полів, `log_level`, межі `BaseDir`), атомарне збереження через `SettingsStore`, миттєвий hot-reload безпечних полів (`log_level` + `utils.SetLogLevel`, `ai_models`, `media_folder_path`, `scan_folders`, `media_sources`, `excluded_folders`, `html_path`, `github_*`) і визначення `restartRequired` / `restartFields` при зміні `db_path`/`posters_dir` без розриву активної БД; регенеровано Wails bindings.
   - Frontend (`frontend/src/settings-json-editor.js`, `main.js`, `startup-notice.js`, `model-tables.js`, `style.css`): додано пункт «Налаштування (settings.json)» у меню налаштувань поруч із `.env`, модальний monospace-редактор з inline-помилками валідації, оновленням таблиць моделей/папок і спокійним інфо-банером про перезапуск; додано Go та frontend unit-тести.
 - **Виправлення AI-шару Groq/Mistral за підсумками 258-файлового скану (`c42701a`):**
@@ -21,7 +25,7 @@
   - Трирівневий каскад `Gemini` → `Groq` → `Mistral`, каталог `GetMistralModelCatalog` і колонка `Mistral AI` у [model-tables.js](frontend/src/model-tables.js).
 
 ## Current Focus (WIP)
-- Raw JSON-редактор `settings.json` у UI (у робочому дереві, без коміту); окремий наступний крок — правки парсера/транслітерації (`internal/tmdb/`).
+- Правки парсера та слов’янської транслітерації (`internal/tmdb/`) у робочому дереві (без коміту).
 
 ## Known Issues / Backlog
 - Відкладені позиції аудиту (`00-action-plan.md`):
@@ -32,4 +36,4 @@
 - Потрібно оновити історичні згадки Grok і `.env`/SQLite-налаштувань у `AGENTS.md` та `docs/` окремим doc-комітом.
 
 ## Next Step
-- Перевірити diff raw JSON-редактора `settings.json` у UI, виконати коміт за потреби та перейти до окремої задачі парсера/транслітерації (`internal/tmdb/`).
+- Перевірити diff правок парсера/транслітерації (`internal/tmdb/`) та виконати коміт за потреби.

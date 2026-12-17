@@ -339,3 +339,46 @@ func TestParseTorrentSlavicFilenameNoTagLeak(t *testing.T) {
 		t.Fatalf("CleanRecoveryTitle leaked release tags: %q", cleaned)
 	}
 }
+
+func TestParseFilenameHyphensWebAndDubbingStudios(t *testing.T) {
+	tests := []struct {
+		name         string
+		input        string
+		wantTitle    string
+		wantYear     int
+		wantType     MediaType
+		wantStrictTV bool
+	}{
+		{"standalone web word preserved", "Spider.in.the.Web.2019.1080p.WEB-DL.mkv", "Spider in the Web", 2019, MediaTypeMovie, false},
+		{"web dot dl tag still stripped", "Spider.in.the.Web.2019.WEB.DL.mkv", "Spider in the Web", 2019, MediaTypeMovie, false},
+		{"web-dl without year still stripped", "Movie.WEB-DL.1080p.mkv", "Movie", 0, MediaTypeMovie, false},
+		{"hyphenated suffix before year", "The.Change-Up.2011.1080p.BluRay.mkv", "The Change-Up", 2011, MediaTypeMovie, false},
+		{"hyphenated prefix before year", "Shang-Chi.and.the.Legend.of.the.Ten.Rings.2021.1080p.mkv", "Shang-Chi and the Legend of the Ten Rings", 2021, MediaTypeMovie, false},
+		{"on the come up intact", "On.the.Come.Up.2022.1080p.WEB-DL.mkv", "On the Come Up", 2022, MediaTypeMovie, false},
+		{"hyphenated tv series", "The.X-Files.S01E01.720p.mkv", "The X-Files", 0, MediaTypeTV, true},
+		{"studio LostFilm stripped", "Lucifer.S01.LostFilm.720p.mkv", "Lucifer", 0, MediaTypeTV, true},
+		{"studio CasStudio stripped", "The.Night.Manager.S01.CasStudio.1080p.mkv", "The Night Manager", 0, MediaTypeTV, true},
+		{"studio NewStudio stripped", "Severance.S01.NewStudio.1080p.mkv", "Severance", 0, MediaTypeTV, true},
+		{"studio AlexFilm stripped", "Fargo.S01.AlexFilm.720p.mkv", "Fargo", 0, MediaTypeTV, true},
+		{"studio HDRezka stripped", "Fallout.S01.HDRezka.1080p.mkv", "Fallout", 0, MediaTypeTV, true},
+		{"studio ColdFilm stripped", "Silo.S01.ColdFilm.720p.mkv", "Silo", 0, MediaTypeTV, true},
+		{"studio BaibaKo stripped", "Dark.S01.BaibaKo.1080p.mkv", "Dark", 0, MediaTypeTV, true},
+		{"studio Kubik v Kube latin stripped", "The.Boys.S01.Kubik.v.Kube.1080p.mkv", "The Boys", 0, MediaTypeTV, true},
+		{"studio Kubik v Kube cyrillic stripped", "Пацаны.S01.Кубик.в.Кубе.1080p.mkv", "Пацаны", 0, MediaTypeTV, true},
+		{"studio ViruseProject stripped", "Shogun.S01.ViruseProject.1080p.mkv", "Shogun", 0, MediaTypeTV, true},
+		{"studio IdeaFilm stripped", "Andor.S01.IdeaFilm.1080p.mkv", "Andor", 0, MediaTypeTV, true},
+		{"normal words untouched", "The.Lost.City.2022.1080p.WEB-DL.mkv", "The Lost City", 2022, MediaTypeMovie, false},
+		{"normal cold word untouched", "Cold.Mountain.2003.1080p.BluRay.mkv", "Cold Mountain", 2003, MediaTypeMovie, false},
+		{"backtick normalized to apostrophe", "Otel`.Grand.Budapesht.2014.BDRip.mkv", "Otel' Grand Budapesht", 2014, MediaTypeMovie, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ParseFilename(tt.input)
+			if got.CleanTitle != tt.wantTitle || got.Year != tt.wantYear || got.MediaType != tt.wantType || got.StrictTV != tt.wantStrictTV {
+				t.Errorf("ParseFilename(%q) = {CleanTitle:%q Year:%d MediaType:%q StrictTV:%v}; want {CleanTitle:%q Year:%d MediaType:%q StrictTV:%v}",
+					tt.input, got.CleanTitle, got.Year, got.MediaType, got.StrictTV,
+					tt.wantTitle, tt.wantYear, tt.wantType, tt.wantStrictTV)
+			}
+		})
+	}
+}

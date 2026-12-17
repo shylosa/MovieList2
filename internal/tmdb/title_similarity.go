@@ -15,7 +15,7 @@ func normalizeForCompare(s string) string {
 	var out strings.Builder
 	var separator, usable bool
 	for i, r := range runes {
-		if strings.ContainsRune("'’‘ʼ＇", r) {
+		if strings.ContainsRune("'’‘ʼ＇`", r) {
 			if i > 0 && i+1 < len(runes) && titleWordRune(runes[i-1]) && titleWordRune(runes[i+1]) {
 				out.WriteByte('\'')
 				continue

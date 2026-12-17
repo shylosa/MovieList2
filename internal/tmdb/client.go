@@ -341,7 +341,12 @@ func latinToCyrillic(s string) string {
 			sequence := string(runes[i : i+width])
 			cyr, ok := transliterationMap[sequence]
 			if ok && transliterationSuffixOnly[sequence] && i+width < len(runes) && isASCIILetter(runes[i+width]) {
-				continue
+				// Mid-word "yi" in Slavic transliteration represents "ы" (e.g. "Ryitsari" -> "Рыцари"),
+				// while word-final "yi" stays the adjective suffix "-ий" (e.g. "Tretyi" -> "Третий").
+				if sequence != "yi" {
+					continue
+				}
+				cyr = "ы"
 			}
 			if ok {
 				// Зберігаємо регістр першого символу оригіналу
@@ -520,10 +525,11 @@ func TransliterationHintFromPath(path string) string {
 	return variants[0]
 }
 
-var manualReverseSource = regexp.MustCompile(`(?i)^[a-z][a-z0-9' -]+$`)
+var manualReverseSource = regexp.MustCompile("(?i)^[a-z][a-z0-9'` -]+$")
 var manualAdjective = regexp.MustCompile(`(?i)n(?:yiy|yi)\b`)
 var manualCEnding = regexp.MustCompile(`(?i)ec\b`)
 var manualInfinitive = regexp.MustCompile(`(?i)([aeiy]t)\b`)
+var manualReflexiveTSYA = regexp.MustCompile(`(?i)ts(?:ya|ja)\b`)
 var manualSoftTM = regexp.MustCompile(`(?i)\b(t)(m[auy])\b`)
 var manualCHJE = regexp.MustCompile(`(?i)chje`)
 var manualTechnicalTitle = regexp.MustCompile(`(?i)^(?:tt\d{7,10}|(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?)(?:[ -]+(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?))*)$`)
@@ -538,6 +544,7 @@ func manualReverseSpellings(title string) []string {
 	if !manualReverseSource.MatchString(source) || manualTechnicalTitle.MatchString(source) {
 		return nil
 	}
+	source = strings.ReplaceAll(source, "`", "'")
 	lower := strings.ToLower(source)
 	score, _ := isLikelySlavicTransliteration(source)
 	source = manualAdjective.ReplaceAllString(source, "nyj")
@@ -554,6 +561,12 @@ func manualReverseSpellings(title string) []string {
 		if withSoftSign := applyManualInfinitive(source); withSoftSign != "" {
 			alternate = latinToCyrillic(withSoftSign)
 		}
+	}
+	if alternate == "" && manualReflexiveTSYA.MatchString(source) {
+		withSoftReflexive := manualReflexiveTSYA.ReplaceAllStringFunc(source, func(match string) string {
+			return match[:1] + "'" + match[1:]
+		})
+		alternate = latinToCyrillic(withSoftReflexive)
 	}
 	switch {
 	case strings.Contains(lower, "chje"):
@@ -726,6 +739,7 @@ func replaceBareCInWord(word string) (string, bool) {
 // digraphMap — двосимвольні комбінації (порядок важливий: обробляються першими)
 var transliterationMap = map[string]string{
 	"shch": "щ", "sch": "щ",
+	"tsya": "тся", "tsja": "тся",
 	"lja": "ля", "lju": "лю", "lje": "ле", "ljo": "лё",
 	"nja": "ня", "nju": "ню", "nje": "не", "njo": "нё",
 	"sh": "ш",
@@ -749,10 +763,10 @@ var transliterationMap = map[string]string{
 	"iy": "ий",
 	"yy": "ый",
 	"ej": "ей", // Makkej → Маккей
-	"ck": "кк", // Makkej → Маккей
+	"ck": "цк", // Dyrackaya → Дырацкая
 }
 
-var transliterationSuffixOnly = map[string]bool{"yi": true, "yj": true, "ij": true, "iy": true, "yy": true}
+var transliterationSuffixOnly = map[string]bool{"yi": true, "yj": true, "ij": true, "iy": true, "yy": true, "tsya": true, "tsja": true}
 
 // monographMap — одиночні символи
 var monographMap = map[string]string{
@@ -784,6 +798,7 @@ var monographMap = map[string]string{
 	// 🟡 ХІРУРГІЧНЕ ВТРУЧАННЯ: 'c' у трансліті це майже завжди 'ц'. Для 'к' у нас і так спрацюють 'k' та 'q'.
 	"c": "ц",
 	"'": "ь",
+	"`": "ь",
 }
 
 // cyrillicCorrections — пост-корекція популярних "піратських" транслітів

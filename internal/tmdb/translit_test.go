@@ -212,3 +212,51 @@ func TestCommonScriptTitleJoJeAndC(t *testing.T) {
 		}
 	}
 }
+
+func TestSlavicTransliterationTargetedScanFixes(t *testing.T) {
+	latinTests := []struct {
+		input, want string
+	}{
+		{"Prorvatsya v NBA", "Прорватся в НБА"},
+		{"Ryitsari spravedlivosti", "Рыцари справедливости"},
+		{"Dyrackaya", "Дырацкая"},
+		{"Durackaya", "Дурацкая"},
+		{"Otel` Grand Budapesht", "Отель Гранд Будапешт"},
+		{"Otel' Grand Budapesht", "Отель Гранд Будапешт"},
+		{"Tretyi lishnyi", "Третий лишний"},
+	}
+	for _, tt := range latinTests {
+		if got := latinToCyrillic(tt.input); got != tt.want {
+			t.Errorf("latinToCyrillic(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+
+	reverseTests := []struct {
+		input string
+		want  []string
+	}{
+		{"Prorvatsya v NBA", []string{"Прорватся в НБА", "Прорваться в НБА"}},
+		{"Ryitsari spravedlivosti", []string{"Рыцари справедливости"}},
+		{"Dyrackaya", []string{"Дырацкая"}},
+		{"Otel` Grand Budapesht", []string{"Отель Гранд Будапешт"}},
+		{"Otel' Grand Budapesht", []string{"Отель Гранд Будапешт"}},
+	}
+	for _, tt := range reverseTests {
+		if got := manualReverseSpellings(tt.input); !slices.Equal(got, tt.want) {
+			t.Errorf("manualReverseSpellings(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+
+	if got := normalizeForCompare("Otel` Grand Budapesht"); got != "otel grand budapesht" {
+		t.Errorf("normalizeForCompare with backtick = %q, want %q", got, "otel grand budapesht")
+	}
+
+	// Ensure English false-positive protection stays strict.
+	for _, english := range []string{"Coda", "US", "Black", "Playing", "Spider in the Web", "The Change-Up"} {
+		for _, form := range recoveryForms(english, false) {
+			if utils.HasCyrillic(form) {
+				t.Errorf("recoveryForms(%q, false) produced Cyrillic form %q", english, form)
+			}
+		}
+	}
+}

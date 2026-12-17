@@ -66,5 +66,84 @@
     "expected_media_type": "movie",
     "expected_strict_tv": false,
     "forbid_recovery_forms": true
+  },
+  {
+    "name": "hyphenated_title_the_change_up",
+    "filename": "The.Change-Up.2011.1080p.BluRay.mkv",
+    "expected_clean_title": "The Change-Up",
+    "expected_year": 2011,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "title_word_web_not_stripped",
+    "filename": "Spider.in.the.Web.2019.1080p.WEB-DL.mkv",
+    "expected_clean_title": "Spider in the Web",
+    "expected_year": 2019,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "hyphenated_title_shang_chi",
+    "filename": "Shang-Chi.and.the.Legend.of.the.Ten.Rings.2021.1080p.mkv",
+    "expected_clean_title": "Shang-Chi and the Legend of the Ten Rings",
+    "expected_year": 2021,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "multi_word_title_on_the_come_up",
+    "filename": "On.the.Come.Up.2022.1080p.WEB-DL.mkv",
+    "expected_clean_title": "On the Come Up",
+    "expected_year": 2022,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "tv_dubbing_studio_lostfilm",
+    "filename": "Lucifer.S01.LostFilm.720p.mkv",
+    "expected_clean_title": "Lucifer",
+    "expected_media_type": "tv",
+    "expected_strict_tv": true,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "tv_dubbing_studio_casstudio",
+    "filename": "The.Night.Manager.S01.CasStudio.1080p.mkv",
+    "expected_clean_title": "The Night Manager",
+    "expected_media_type": "tv",
+    "expected_strict_tv": true,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "slavic_translit_tsya_prorvatsya",
+    "filename": "Prorvatsya.v.NBA.2022.1080p.WEB-DL.mkv",
+    "expected_clean_title": "Prorvatsya v NBA",
+    "expected_year": 2022,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "expected_recovery_forms": ["Прорваться в НБА", "Прорватся в НБА"]
+  },
+  {
+    "name": "slavic_translit_midword_yi_ryitsari",
+    "filename": "Ryitsari.spravedlivosti.2020.BDRip.mkv",
+    "expected_clean_title": "Ryitsari spravedlivosti",
+    "expected_year": 2020,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "expected_recovery_forms": ["Рыцари справедливости"]
+  },
+  {
+    "name": "slavic_translit_backtick_otel",
+    "filename": "Otel`.Grand.Budapesht.2014.BDRip.mkv",
+    "expected_clean_title": "Otel' Grand Budapesht",
+    "expected_year": 2014,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "expected_recovery_forms": ["Отель Гранд Будапешт"]
   }
 ]
