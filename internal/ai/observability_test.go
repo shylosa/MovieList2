@@ -86,13 +86,13 @@ func TestObservabilityAIUsageAndMissingSubset(t *testing.T) {
 	}
 }
 
-func TestObservabilityGrokUsage(t *testing.T) {
-	response := grokResponse{Usage: json.RawMessage(`{"prompt_tokens":9,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":4}}`)}
+func TestObservabilityChatUsage(t *testing.T) {
+	response := chatResponse{Usage: json.RawMessage(`{"prompt_tokens":9,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":4}}`)}
 	var request aiRequest
 	request.chatResponse(response)
 	if total, known := request.usage["total_tokens"]; known || total != 0 ||
 		request.usage["input_tokens"] != 9 || request.usage["cached_input_tokens"] != 4 {
-		t.Fatalf("Grok usage recorded a missing total or missed known fields: %v", request.usage)
+		t.Fatalf("chat usage recorded a missing total or missed known fields: %v", request.usage)
 	}
 }
 

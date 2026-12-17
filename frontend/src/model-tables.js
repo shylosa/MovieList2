@@ -25,7 +25,7 @@ export function createModelTables({api, document: doc = document}) {
         if (className) node.className = className;
         return node;
     }
-    // Alt+↑ / Alt+↓ переміщують вибрану модель активного списку (Gemini або Groq).
+    // Alt+↑ / Alt+↓ переміщують вибрану модель активного списку (Gemini, Groq або Mistral).
     if (typeof doc.addEventListener === 'function') {
         doc.addEventListener('keydown', event => {
             if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
@@ -37,11 +37,34 @@ export function createModelTables({api, document: doc = document}) {
             column.move(event.key === 'ArrowUp' ? -1 : 1);
         });
     }
+    const providerMeta = {
+        gemini: {
+            envKey: 'GEMINI_API_KEY',
+            role: '1 · Основний',
+            caption: 'Основний каскад · порядок зверху вниз',
+            fetchCatalog: () => api.GetAIModelCatalog(),
+        },
+        groq: {
+            envKey: 'GROQ_API_KEY',
+            role: '2 · Резерв після Gemini',
+            caption: 'Резерв після Gemini · порядок зверху вниз',
+            fetchCatalog: () => api.GetGroqModelCatalog(),
+        },
+        mistral: {
+            envKey: 'MISTRAL_API_KEY',
+            role: '3 · Резерв після Groq',
+            caption: 'Резерв після Groq · порядок зверху вниз',
+            fetchCatalog: () => api.GetMistralModelCatalog(),
+        },
+    };
     function buildColumn(provider, title, selections) {
-        let current = [...(selections[provider].current || [])];
+        const meta = providerMeta[provider];
+        const state = selections[provider] || {current: [], configured: false};
+        let current = [...(state.current || [])];
         let available = [], fetched = false, busy = false, fetching = false;
         let selectedModel = null;
         let selectedRow = null;
+        let statusMessage = state.configured ? '' : `Ключ ${meta.envKey} не задано`;
         // Послідовний ланцюжок: швидкі клікі не губляться й не переставляють оновлення.
         let queue = Promise.resolve();
 
@@ -53,18 +76,28 @@ export function createModelTables({api, document: doc = document}) {
         up.addEventListener('click', () => move(-1));
         down.addEventListener('click', () => move(1));
         controls.append(up, down);
-        const request = element('button', 'Запитати доступні моделі'); request.type = 'button';
+        const request = element('button', 'Оновити', 'model-refresh-btn'); request.type = 'button';
+        request.title = 'Запитати доступні моделі з API';
+        request.setAttribute('aria-label', 'Запитати доступні моделі');
         const headingActions = element('div', '', 'folder-heading-actions');
         headingActions.append(controls, request);
-        const status = element('p', selections[provider].configured ? 'Поточний вибір' : `Ключ ${provider === 'gemini' ? 'GEMINI' : 'GROQ'}_API_KEY не задано`, 'model-provider-status');
+        const subheader = element('div', '', 'model-column-meta');
+        const roleLabel = element('span', meta.role, 'model-column-role');
+        const status = element('span', '', 'model-provider-status');
         status.setAttribute('role', 'status');
+        subheader.append(roleLabel, status);
         heading.append(element('h3', title), headingActions);
         const scroll = element('div', '', 'folder-table-scroll');
         const table = element('table', '', 'folder-table model-table');
-        const caption = element('caption', provider === 'gemini' ? 'Основний каскад · порядок зверху вниз' : 'Резерв після Gemini · порядок зверху вниз');
+        const caption = element('caption', meta.caption, 'sr-only');
         const body = element('tbody'); table.append(caption, body); scroll.append(table);
-        column.append(heading, status, scroll);
+        column.append(heading, subheader, scroll);
         column.addEventListener('click', () => { activeProvider = provider; });
+
+        function defaultStatusText() {
+            if (!state.configured) return `Ключ ${meta.envKey} не задано`;
+            return fetched ? `${current.length} / ${available.length}` : `${current.length}`;
+        }
 
         function render() {
             const rows = modelRows(current, available, fetched);
@@ -77,12 +110,28 @@ export function createModelTables({api, document: doc = document}) {
             down.title = selectedModel ? `Нижче: ${selectedModel}` : 'Спочатку виберіть модель у списку';
             up.setAttribute('aria-label', `Вище в списку${selectedModel ? `: ${selectedModel}` : ''}`);
             down.setAttribute('aria-label', `Нижче в списку${selectedModel ? `: ${selectedModel}` : ''}`);
-            request.disabled = fetching || busy || !selections[provider].configured;
+            request.disabled = fetching || busy || !state.configured;
+            status.textContent = statusMessage || defaultStatusText();
             body.replaceChildren();
             selectedRow = null;
+            let activeRank = 0;
+            let sawActive = false;
+            let dividerAdded = false;
             for (const row of rows) {
                 const tr = element('tr');
-                tr.className = row.name === selectedModel ? 'model-row-selected' : '';
+                const classes = [];
+                if (row.name === selectedModel) classes.push('model-row-selected');
+                if (row.selected) {
+                    activeRank++;
+                    sawActive = true;
+                } else {
+                    classes.push('model-row-inactive');
+                    if (sawActive && !dividerAdded) {
+                        classes.push('model-row-divider');
+                        dividerAdded = true;
+                    }
+                }
+                tr.className = classes.join(' ');
                 tr.tabIndex = 0;
                 tr.setAttribute('role', 'button');
                 tr.setAttribute('aria-pressed', String(row.name === selectedModel));
@@ -98,7 +147,8 @@ export function createModelTables({api, document: doc = document}) {
                     enqueue(list => want ? (list.includes(name) ? list : [...list, name]) : list.filter(item => item !== name));
                 });
                 const choice = element('div', '', 'model-choice');
-                choice.append(check, element('span', row.name, 'model-name'));
+                const rank = element('span', row.selected ? String(activeRank) : '', 'model-rank');
+                choice.append(check, rank, element('span', row.name, 'model-name'));
                 cell.append(choice);
                 if (row.unavailable) cell.append(element('small', 'Немає в отриманому каталозі', 'model-unavailable'));
                 tr.append(cell);
@@ -120,14 +170,14 @@ export function createModelTables({api, document: doc = document}) {
             const run = queue.then(async () => {
                 const next = mutate(current);
                 if (!next || next === current) return;
-                busy = true; status.textContent = 'Збереження…'; render();
+                busy = true; statusMessage = 'Збереження…'; render();
                 try {
                     await api.SetProviderModels(provider, next);
                     current = next;
-                    status.textContent = 'Збережено. Застосується до наступної операції.';
+                    statusMessage = 'Збережено';
                 } catch (error) {
                     // current не змінюємо: UI залишається консистентним із фактичним станом.
-                    status.textContent = `Не вдалося зберегти: ${error}`;
+                    statusMessage = `Не вдалося зберегти: ${error}`;
                 } finally { busy = false; render(); }
             });
             queue = run.catch(() => {});
@@ -145,12 +195,12 @@ export function createModelTables({api, document: doc = document}) {
 
         request.addEventListener('click', async () => {
             if (fetching || busy) return;
-            fetching = true; status.textContent = 'Запит до API…'; render();
+            fetching = true; statusMessage = 'Запит…'; render();
             try {
-                const catalog = await (provider === 'gemini' ? api.GetAIModelCatalog() : api.GetGroqModelCatalog());
+                const catalog = await meta.fetchCatalog();
                 available = catalog.available || []; fetched = true;
-                status.textContent = available.length ? `Доступних моделей: ${available.length}` : 'API не повернув сумісних текстових моделей';
-            } catch (error) { status.textContent = `Не вдалося отримати каталог: ${error}`; }
+                statusMessage = available.length ? '' : 'Немає сумісних моделей';
+            } catch (error) { statusMessage = `Помилка каталогу: ${error}`; }
             finally { fetching = false; render(); }
         });
 
@@ -163,7 +213,7 @@ export function createModelTables({api, document: doc = document}) {
         loadPromise = (async () => {
             const selections = await api.GetModelSelections();
             host.replaceChildren(); host.className = 'folder-columns model-columns';
-            for (const [provider, title] of [['gemini', 'Google Gemini'], ['groq', 'Groq']]) {
+            for (const [provider, title] of [['gemini', 'Google Gemini'], ['groq', 'Groq'], ['mistral', 'Mistral AI']]) {
                 columns[provider] = buildColumn(provider, title, selections);
                 host.append(columns[provider].column);
             }

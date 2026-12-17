@@ -277,7 +277,7 @@ type chatUsage struct {
 	} `json:"completion_tokens_details"`
 }
 
-func (r *aiRequest) chatResponse(response grokResponse) {
+func (r *aiRequest) chatResponse(response chatResponse) {
 	r.choices = len(response.Choices)
 	if len(response.Usage) == 0 {
 		return

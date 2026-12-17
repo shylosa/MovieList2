@@ -54,7 +54,7 @@ func run() (exitCode int) {
 		slog.Error("config_load_failed", slog.Any("error", err))
 		return 1
 	}
-	utils.SetLogSecrets(cfg.TMDBAPIKey, cfg.GeminiAPIKey, cfg.GroqAPIKey, cfg.GrokAPIKey)
+	utils.SetLogSecrets(cfg.TMDBAPIKey, cfg.GeminiAPIKey, cfg.GroqAPIKey, cfg.MistralAPIKey)
 	app := NewApp()
 	app.cfg = cfg
 	app.prepareStartup()

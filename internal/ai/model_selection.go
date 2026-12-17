@@ -7,19 +7,27 @@ import (
 )
 
 type modelSelectionKey struct{}
-type modelSelection struct{ gemini, grok, groq []string }
+type modelSelection struct{ gemini, groq, mistral []string }
 
 // WithModelSelection captures an immutable cascade for the whole operation,
 // including its background localization tasks, while sharing clients and limiters.
-func WithModelSelection(ctx context.Context, gemini, grok []string) context.Context {
+func WithModelSelection(ctx context.Context, gemini, groq, mistral []string) context.Context {
 	return context.WithValue(ctx, modelSelectionKey{}, modelSelection{
-		gemini: append([]string(nil), gemini...), grok: append([]string(nil), grok...),
+		gemini:  append([]string(nil), gemini...),
+		groq:    append([]string(nil), groq...),
+		mistral: append([]string(nil), mistral...),
 	})
 }
 
 func WithGroqModelSelection(ctx context.Context, models []string) context.Context {
 	selection, _ := ctx.Value(modelSelectionKey{}).(modelSelection)
 	selection.groq = append([]string(nil), models...)
+	return context.WithValue(ctx, modelSelectionKey{}, selection)
+}
+
+func WithMistralModelSelection(ctx context.Context, models []string) context.Context {
+	selection, _ := ctx.Value(modelSelectionKey{}).(modelSelection)
+	selection.mistral = append([]string(nil), models...)
 	return context.WithValue(ctx, modelSelectionKey{}, selection)
 }
 
@@ -55,11 +63,32 @@ func (c *Client) modelsForOperation(ctx context.Context, operation string) []str
 	return orderGeminiModelsForOperation(operation, c.modelsForContext(ctx))
 }
 
-func (c *Client) grokModelsForContext(ctx context.Context) []string {
-	if selection, ok := ctx.Value(modelSelectionKey{}).(modelSelection); ok && len(selection.grok) > 0 {
-		return append([]string(nil), selection.grok...)
+func (c *Client) mistralModelsForContext(ctx context.Context) []string {
+	if selection, ok := ctx.Value(modelSelectionKey{}).(modelSelection); ok && len(selection.mistral) > 0 {
+		return append([]string(nil), selection.mistral...)
 	}
-	return c.getGrokModels()
+	return c.getMistralModels()
+}
+
+func (c *Client) mistralModelsForOperation(ctx context.Context, operation string) []string {
+	if selection, ok := ctx.Value(modelSelectionKey{}).(modelSelection); ok && len(selection.mistral) > 0 {
+		return orderMistralModelsForOperation(operation, selection.mistral)
+	}
+	c.modelsMu.RLock()
+	active := append([]string(nil), c.activeMistralModels...)
+	c.modelsMu.RUnlock()
+	if len(active) > 0 {
+		return orderMistralModelsForOperation(operation, active)
+	}
+	if c.cfg != nil && c.cfg.MistralModel != "" {
+		return []string{c.cfg.MistralModel}
+	}
+	return defaultMistralModels(operation)
+}
+
+func defaultMistralModels(_ string) []string {
+	// Prioritize stronger models first for both recognition and Ukrainian localization quality.
+	return []string{"mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"}
 }
 
 func orderGeminiModelsForOperation(operation string, models []string) []string {
@@ -128,6 +157,38 @@ func groqModelTier(_ string, model string) int {
 	case isHeavy || strings.Contains(lower, "70b"):
 		return 0
 	case isFast:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func orderMistralModelsForOperation(operation string, models []string) []string {
+	ordered := append([]string(nil), models...)
+	if len(ordered) <= 1 {
+		return ordered
+	}
+	slices.SortStableFunc(ordered, func(a, b string) int {
+		return mistralModelTier(operation, a) - mistralModelTier(operation, b)
+	})
+	return ordered
+}
+
+func mistralModelTier(_ string, model string) int {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	isLarge := strings.Contains(lower, "large")
+	isSmall := !isLarge && (strings.Contains(lower, "small") ||
+		strings.Contains(lower, "ministral") ||
+		strings.Contains(lower, "nemo") ||
+		strings.Contains(lower, "tiny") ||
+		strings.Contains(lower, "mini"))
+	// Both recognition and localization/metadata_repair prioritize stronger
+	// Mistral models ahead of smaller fast models for accuracy and natural
+	// Ukrainian translation quality.
+	switch {
+	case isLarge:
+		return 0
+	case isSmall:
 		return 2
 	default:
 		return 1

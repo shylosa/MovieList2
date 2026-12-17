@@ -5,7 +5,7 @@ import { createFolderTables } from './folder-tables.js';
 import { createConfigEditor } from './config-editor.js';
 import { bindAboutDialog } from './about-dialog.js';
 
-import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, FixIndividual, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig } from '../wailsjs/go/main/App.js';
+import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, FixIndividual, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig } from '../wailsjs/go/main/App.js';
 import { Quit, WindowMinimise, WindowToggleMaximise, EventsOn } from '../wailsjs/runtime/runtime.js';
 import logoUrl from './assets/images/appicon.png';
 import noPosterUrl from './assets/images/no-poster.jpg';
@@ -402,7 +402,7 @@ document.getElementById('btn-folders').onclick = async () => {
     catch (error) { document.getElementById('folders-status').textContent = String(error); }
 };
 
-const modelTables = createModelTables({api: {GetModelSelections, GetAIModelCatalog, GetGroqModelCatalog, SetProviderModels}});
+const modelTables = createModelTables({api: {GetModelSelections, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, SetProviderModels}});
 document.getElementById('btn-models').onclick = async () => {
  switchTab('models', 'Моделі ШІ');
  document.getElementById('models-status').textContent = '';

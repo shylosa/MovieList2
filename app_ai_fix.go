@@ -229,7 +229,7 @@ func (a *App) fixManualRecognition(ctx context.Context, filename, mediaType stri
 	unit := startRecognitionUnit(stage, filename)
 	defer func() {
 		calls := unit.counts.Snapshot()
-		result.usedAI = calls["gemini.generation"]+calls["groq.generation"]+calls["grok.generation"] > 0
+		result.usedAI = calls["gemini.generation"]+calls["groq.generation"]+calls["mistral.generation"] > 0
 		result.persistence = unit.persistence
 	}()
 	unit.parsed = parsed

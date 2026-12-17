@@ -880,18 +880,30 @@ button.nav-btn.active { background: var(--nav-active); }
 .about-close { position: absolute; top: 8px; right: 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 24px; padding: 2px 10px; cursor: pointer; }
 .about-close:hover { background: var(--nav-hover); color: var(--text-primary); }
 
-.model-columns { min-height: 320px; }
-.model-provider-status { padding: 0 18px; font-size: 13px; color: var(--text-dim); }
-.model-table caption { text-align: left; padding: 12px 16px; color: var(--text-dim); }
+#panel-models h1 { margin: 0 0 10px; }
+#models-status { margin: 0 0 8px; font-size: 13px; color: var(--text-muted); }
+#models-status:empty { display: none; }
+.model-columns { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; min-height: 320px; }
+.model-columns .folder-column-heading { flex-wrap: nowrap; gap: 8px; padding: 10px 14px; }
+.model-columns .folder-column-heading h3 { margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-columns .folder-heading-actions { gap: 6px; flex-shrink: 0; }
+.model-column-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 14px; font-size: 12px; color: var(--text-dim); border-bottom: 1px solid var(--sidebar-brd); background: rgba(255, 255, 255, .015); }
+.model-column-role { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-provider-status { flex-shrink: 0; font-size: 12px; color: var(--text-muted); text-align: right; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-table td, .model-table td:last-child { width: auto; padding: 9px 14px; font-size: 13px; }
 .folder-heading-actions { display: flex; align-items: center; gap: 10px; }
-.model-order-controls { display: flex; gap: 6px; }
-.model-order-controls button { padding: 5px 10px !important; margin: 0; }
+.model-order-controls { display: flex; gap: 4px; }
+.model-order-controls button { padding: 4px 8px !important; font-size: 13px; line-height: 1.2; margin: 0; }
+.settings-panel .model-refresh-btn { padding: 4px 10px; font-size: 12px; line-height: 1.3; white-space: nowrap; }
 .model-table tbody tr { cursor: pointer; }
 .model-table tbody tr:hover { background: var(--nav-hover); }
 .model-table tbody tr:focus-visible { outline: 2px solid var(--blue-text); outline-offset: -2px; }
 .model-table tr.model-row-selected, .model-table tr.model-row-selected:hover { background: #1e3a5c; box-shadow: inset 3px 0 0 var(--blue-text); }
-.model-choice { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.model-table tr.model-row-inactive .model-name { color: var(--text-muted); }
+.model-table tr.model-row-divider td { border-top: 2px solid var(--sidebar-brd); }
+.model-choice { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .model-choice input { flex: none; }
+.model-rank { flex: none; width: 18px; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--blue-text); opacity: .85; }
 .model-name { overflow-wrap: anywhere; }
-.model-unavailable { display: block; margin: 5px 0 0 24px; color: var(--warn-yellow); }
+.model-unavailable { display: block; margin: 4px 0 0 42px; font-size: 12px; color: var(--warn-yellow); }
 .model-columns button:disabled { opacity: .45; cursor: default; }

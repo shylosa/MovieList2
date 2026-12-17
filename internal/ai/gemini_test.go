@@ -47,7 +47,7 @@ func TestGeminiConfiguredCompatibility(t *testing.T) {
 	input := append(slices.Clone(selected), "gemini-flash-live", "gemini-fixture-video", "gemini-flash-preview", "gemini-flash-image", "gemini-flash-tts")
 	fallback := []string{"gemini-2.5-flash", "gemini-flash-lite-latest"}
 	client := NewClient(&config.Config{GeminiModels: input})
-	snapshot := WithModelSelection(ctx, input, nil)
+	snapshot := WithModelSelection(ctx, input, nil, nil)
 	if got := client.modelsForContext(ctx); !slices.Equal(got, selected) {
 		t.Errorf("config=%v; want %v", got, selected)
 	}
@@ -75,7 +75,7 @@ func TestGeminiSnapshotCompatibilityOnWire(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(geminiRecognitionFixture)), Header: make(http.Header)}, nil
 	})}
-	ctx := WithModelSelection(context.Background(), []string{"models/gemini-4-hydrogen", "gemini-2.5-flash"}, nil)
+	ctx := WithModelSelection(context.Background(), []string{"models/gemini-4-hydrogen", "gemini-2.5-flash"}, nil, nil)
 	client.SetModels([]string{"gemini-2.5-pro"})
 	rows, err := client.RecognizeBulk(ctx, []FileRecognitionContext{FileRecognitionContextFromPath("Fixture.Movie.mkv")})
 	metrics := client.CallMetrics()
@@ -234,7 +234,7 @@ func TestGeminiCascadeFallback(t *testing.T) {
 	}
 }
 
-func TestTranslateBulk_GeminiQuotaLockedFallsBackToGrok(t *testing.T) {
+func TestTranslateBulk_GeminiQuotaLockedFallsBackToMistral(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -249,14 +249,14 @@ func TestTranslateBulk_GeminiQuotaLockedFallsBackToGrok(t *testing.T) {
 	defer server.Close()
 
 	client := &Client{
-		cfg:            &config.Config{GrokAPIKey: "test-key"},
-		grokHTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: &grokTestTransport{serverURL: server.URL}},
+		cfg:               &config.Config{MistralAPIKey: "test-key"},
+		mistralHTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: &mistralTestTransport{serverURL: server.URL}},
 	}
 	client.quotaLocked.Store(true)
 
 	results, err := client.TranslateBulk(context.Background(), []BulkTranslateItem{{Filename: "test.mkv", Title: "", OriginalTitle: "Original", Plot: "Plot"}})
 	if err != nil {
-		t.Fatalf("expected TranslateBulk to fall back to Grok, got: %v", err)
+		t.Fatalf("expected TranslateBulk to fall back to Mistral, got: %v", err)
 	}
 	if len(results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(results))
@@ -266,9 +266,9 @@ func TestTranslateBulk_GeminiQuotaLockedFallsBackToGrok(t *testing.T) {
 	}
 }
 
-func TestTranslateBulk_Gemini429FallsBackToGrok(t *testing.T) {
+func TestTranslateBulk_Gemini429FallsBackToMistral(t *testing.T) {
 	geminiCalls := 0
-	grokCalls := 0
+	mistralCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, ":generateContent") {
 			geminiCalls++
@@ -276,7 +276,7 @@ func TestTranslateBulk_Gemini429FallsBackToGrok(t *testing.T) {
 			w.Write([]byte(`{"error":{"code":429,"message":"Rate limit reached"}}`))
 			return
 		}
-		grokCalls++
+		mistralCalls++
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{
@@ -291,20 +291,20 @@ func TestTranslateBulk_Gemini429FallsBackToGrok(t *testing.T) {
 
 	client := &Client{
 		cfg: &config.Config{
-			GeminiAPIKey: "fake-key",
-			GrokAPIKey:   "test-key",
+			GeminiAPIKey:  "fake-key",
+			MistralAPIKey: "test-key",
 		},
 		limiter:      rate.NewLimiter(rate.Every(1*time.Millisecond), 1),
 		activeModels: []string{"gemini-2.5-flash", "gemini-flash-lite-latest"},
 		httpClient:   &http.Client{Transport: &mockTransport{serverURL: server.URL}},
-		grokHTTPClient: &http.Client{Timeout: 5 * time.Second,
-			Transport: &grokTestTransport{serverURL: server.URL}},
+		mistralHTTPClient: &http.Client{Timeout: 5 * time.Second,
+			Transport: &mistralTestTransport{serverURL: server.URL}},
 	}
 	client.quotaLocked.Store(false)
 
 	results, err := client.TranslateBulk(context.Background(), []BulkTranslateItem{{Filename: "test.mkv", Title: "", OriginalTitle: "Original", Plot: "Plot"}})
 	if err != nil {
-		t.Fatalf("expected TranslateBulk to fall back to Grok after 429, got: %v", err)
+		t.Fatalf("expected TranslateBulk to fall back to Mistral after 429, got: %v", err)
 	}
 	if len(results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(results))
@@ -312,19 +312,19 @@ func TestTranslateBulk_Gemini429FallsBackToGrok(t *testing.T) {
 	if results[0].Filename != "test.mkv" || results[0].Title != "Офіційна назва" {
 		t.Errorf("unexpected translated result: %#v", results[0])
 	}
-	if geminiCalls != 2 || grokCalls != 1 {
-		t.Errorf("expected per-model 429 cooldown to try both Gemini models then reserve (2 Gemini + 1 Grok), got gemini=%d grok=%d", geminiCalls, grokCalls)
+	if geminiCalls != 2 || mistralCalls != 1 {
+		t.Errorf("expected per-model 429 cooldown to try both Gemini models then reserve (2 Gemini + 1 Mistral), got gemini=%d mistral=%d", geminiCalls, mistralCalls)
 	}
-	// Immediate subsequent call skips both cooled-down Gemini models and goes directly to Grok.
+	// Immediate subsequent call skips both cooled-down Gemini models and goes directly to Mistral.
 	if _, err := client.TranslateBulk(context.Background(), []BulkTranslateItem{{Filename: "test.mkv", Title: "", OriginalTitle: "Original", Plot: "Plot"}}); err != nil {
 		t.Fatalf("second TranslateBulk failed: %v", err)
 	}
-	if geminiCalls != 2 || grokCalls != 2 {
-		t.Errorf("expected cooled-down Gemini models to be skipped on second call, got gemini=%d grok=%d", geminiCalls, grokCalls)
+	if geminiCalls != 2 || mistralCalls != 2 {
+		t.Errorf("expected cooled-down Gemini models to be skipped on second call, got gemini=%d mistral=%d", geminiCalls, mistralCalls)
 	}
 }
 
-func TestRecognizeBulk_GeminiQuotaLockedFallsBackToGrok(t *testing.T) {
+func TestRecognizeBulk_GeminiQuotaLockedFallsBackToMistral(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -339,24 +339,24 @@ func TestRecognizeBulk_GeminiQuotaLockedFallsBackToGrok(t *testing.T) {
 	defer server.Close()
 
 	client := &Client{
-		cfg:            &config.Config{GrokAPIKey: "test-key", GrokModel: "grok-3-mini"},
-		grokHTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: &grokTestTransport{serverURL: server.URL}},
+		cfg:               &config.Config{MistralAPIKey: "test-key", MistralModel: "mistral-large-latest"},
+		mistralHTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: &mistralTestTransport{serverURL: server.URL}},
 	}
 	client.quotaLocked.Store(true)
 
 	contexts := []FileRecognitionContext{FileRecognitionContextFromPath("Enemy.2013.mkv")}
 	results, err := client.RecognizeBulk(context.Background(), contexts)
 	if err != nil {
-		t.Fatalf("expected RecognizeBulk to fall back to Grok when quota locked, got: %v", err)
+		t.Fatalf("expected RecognizeBulk to fall back to Mistral when quota locked, got: %v", err)
 	}
-	if len(results) != 1 || results[0].SearchTitle != "Enemy" || results[0].Provider != "grok" || results[0].Model != "grok-3-mini" {
+	if len(results) != 1 || results[0].SearchTitle != "Enemy" || results[0].Provider != "mistral" || results[0].Model != "mistral-large-latest" {
 		t.Errorf("unexpected result: %+v", results)
 	}
 }
 
-func TestRecognizeBulk_QuotaLockedNoGrok(t *testing.T) {
+func TestRecognizeBulk_QuotaLockedNoReserve(t *testing.T) {
 	client := &Client{
-		cfg: &config.Config{GrokAPIKey: ""},
+		cfg: &config.Config{},
 	}
 	client.quotaLocked.Store(true)
 
@@ -364,7 +364,7 @@ func TestRecognizeBulk_QuotaLockedNoGrok(t *testing.T) {
 		FileRecognitionContextFromPath("test.mkv"),
 	})
 	if err == nil {
-		t.Fatal("expected error when quota locked and no Grok key, got nil")
+		t.Fatal("expected error when quota locked and no reserve key, got nil")
 	}
 	if !strings.Contains(err.Error(), "no recognition model available") {
 		t.Errorf("expected 'no recognition model available' in error message, got: %v", err)
@@ -502,8 +502,8 @@ func TestTranslateBulkContinuesCascadeOnEmptyArrayOrEmptyParts(t *testing.T) {
 func TestRecognizeBulkReserveBudgetExceeds15SecondsWithoutGemini(t *testing.T) {
 	var remaining time.Duration
 	client := &Client{
-		cfg: &config.Config{GrokAPIKey: "test-key", GrokModel: "grok-3-mini"},
-		grokHTTPClient: &http.Client{Transport: geminiTestTransport(func(req *http.Request) (*http.Response, error) {
+		cfg: &config.Config{MistralAPIKey: "test-key", MistralModel: "mistral-large-latest"},
+		mistralHTTPClient: &http.Client{Transport: geminiTestTransport(func(req *http.Request) (*http.Response, error) {
 			if deadline, ok := req.Context().Deadline(); ok {
 				remaining = time.Until(deadline)
 			}

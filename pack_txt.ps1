@@ -8,7 +8,7 @@ $expectedFiles = @(
     ".cursorrules", ".editorconfig", ".gitattributes", "app.go",
     "app_getaimodels_test.go", "app_updatemovie_test.go", "client.go",
     "config.go", "details.go", "gemini.go", "gemini_test.go",
-    "generator.go", "grok.go", "grok_test.go", "logger.go",
+    "generator.go", "mistral.go", "mistral_test.go", "logger.go",
     "main.go", "models.go", "parser.go", "parser_test.go",
     "scanner.go", "search.go", "search_test.go", "sheets.go",
     "storage.go", "storage_test.go", "system.go", "translit_test.go",

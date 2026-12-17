@@ -11,25 +11,22 @@ var configEnvKeys = []string{
 	"APP_VERSION", "GITHUB_NAME", "GITHUB_URL", "GITHUB_PAGE_URL", "MEDIA_FOLDER_PATH",
 	"EXCLUDE_FOLDERS", "GEMINI_API_KEY", "GEMINI_MODELS", "TMDB_API_KEY", "DB_PATH",
 	"HTML_PATH", "POSTERS_DIR", "GOOGLE_SHEET_URL", "GOOGLE_SHEET_WORKSHEET_NAME",
-	"GROK_API_KEY", "GROK_MODEL", "GITHUB_PAGES_BRANCH",
+	"MISTRAL_API_KEY", "MISTRAL_MODEL", "GITHUB_PAGES_BRANCH",
 	"GROQ_API_KEY", "GROQ_MODEL", "LOG_LEVEL",
 }
 
-func TestLoadGroqSettingsAndLegacyKeyCompatibility(t *testing.T) {
+func TestLoadGroqAndMistralSettings(t *testing.T) {
 	clearConfigEnv(t)
-	t.Setenv("GROK_API_KEY", "gsk_legacy")
-	if cfg := mustLoad(t); cfg.GroqAPIKey != "gsk_legacy" || cfg.GrokAPIKey != "" || cfg.GroqModel != "openai/gpt-oss-120b" {
-		t.Fatalf("Groq legacy key compatibility failed: groq=%q grok=%q model=%q", cfg.GroqAPIKey, cfg.GrokAPIKey, cfg.GroqModel)
-	}
 	t.Setenv("GROQ_API_KEY", "gsk_current")
 	t.Setenv("GROQ_MODEL", "openai/gpt-oss-20b")
-	if cfg := mustLoad(t); cfg.GroqAPIKey != "gsk_current" || cfg.GrokAPIKey != "" || cfg.GroqModel != "openai/gpt-oss-20b" {
-		t.Fatalf("Groq settings not applied or gsk_ leaked to GrokAPIKey: groq=%q grok=%q model=%q", cfg.GroqAPIKey, cfg.GrokAPIKey, cfg.GroqModel)
+	t.Setenv("MISTRAL_API_KEY", "mistral-secret")
+	t.Setenv("MISTRAL_MODEL", "mistral-small-latest")
+	cfg := mustLoad(t)
+	if cfg.GroqAPIKey != "gsk_current" || cfg.GroqModel != "openai/gpt-oss-20b" {
+		t.Fatalf("Groq settings mismatch: key=%q model=%q", cfg.GroqAPIKey, cfg.GroqModel)
 	}
-	t.Setenv("GROQ_API_KEY", "")
-	t.Setenv("GROK_API_KEY", "xai-real")
-	if cfg := mustLoad(t); cfg.GroqAPIKey != "" || cfg.GrokAPIKey != "xai-real" {
-		t.Fatalf("xAI credential mismatch: groq=%q grok=%q", cfg.GroqAPIKey, cfg.GrokAPIKey)
+	if cfg.MistralAPIKey != "mistral-secret" || cfg.MistralModel != "mistral-small-latest" {
+		t.Fatalf("Mistral settings mismatch: key=%q model=%q", cfg.MistralAPIKey, cfg.MistralModel)
 	}
 }
 
@@ -38,7 +35,7 @@ func TestLoadUsesExecutableEnvAsEditorPath(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	path := filepath.Join(dir, ".env")
-	if err := os.WriteFile(path, []byte("# config for editor\nGROK_MODEL=test-model\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("# config for editor\nMISTRAL_MODEL=test-model\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	baseDir, err := BaseDir()
@@ -83,7 +80,7 @@ func TestLoadDefaults(t *testing.T) {
 		cfg.PostersDir != filepath.Join(cfg.BaseDir, "posters") {
 		t.Fatalf("unexpected path defaults: %+v", cfg)
 	}
-	if cfg.SheetWorksheetName != "base" || cfg.GrokModel != "grok-3-mini" || cfg.GitHubPagesBranch != "gh-pages" {
+	if cfg.SheetWorksheetName != "base" || cfg.MistralModel != "mistral-large-latest" || cfg.GroqModel != "openai/gpt-oss-120b" || cfg.GitHubPagesBranch != "gh-pages" {
 		t.Fatalf("unexpected service defaults: %+v", cfg)
 	}
 	wantModels := []string{"gemini-2.5-flash", "gemini-flash-lite-latest"}
@@ -98,14 +95,14 @@ func TestLoadEnvironmentOverrides(t *testing.T) {
 	t.Setenv("EXCLUDE_FOLDERS", " cache, trailers ,, samples ")
 	t.Setenv("GEMINI_MODELS", " model-a, model-b ")
 	t.Setenv("GEMINI_API_KEY", "test-gemini")
-	t.Setenv("GROK_API_KEY", "test-grok")
+	t.Setenv("MISTRAL_API_KEY", "test-mistral")
 	t.Setenv("GITHUB_PAGES_BRANCH", "pages")
 	t.Setenv("LOG_LEVEL", "debug")
 	cfg := mustLoad(t)
 	if cfg.LogLevel != "debug" {
 		t.Fatalf("LogLevel override = %q; want debug", cfg.LogLevel)
 	}
-	if cfg.GeminiAPIKey != "test-gemini" || cfg.GrokAPIKey != "test-grok" || cfg.GitHubPagesBranch != "pages" {
+	if cfg.GeminiAPIKey != "test-gemini" || cfg.MistralAPIKey != "test-mistral" || cfg.GitHubPagesBranch != "pages" {
 		t.Fatalf("environment overrides not applied: %+v", cfg)
 	}
 	if !reflect.DeepEqual(cfg.ExcludeFolders, []string{"cache", "trailers", "samples"}) {

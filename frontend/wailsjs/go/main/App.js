@@ -38,12 +38,12 @@ export function GetEnvConfig() {
   return window['go']['main']['App']['GetEnvConfig']();
 }
 
-export function GetGrokModelCatalog() {
-  return window['go']['main']['App']['GetGrokModelCatalog']();
-}
-
 export function GetGroqModelCatalog() {
   return window['go']['main']['App']['GetGroqModelCatalog']();
+}
+
+export function GetMistralModelCatalog() {
+  return window['go']['main']['App']['GetMistralModelCatalog']();
 }
 
 export function GetModelSelections() {

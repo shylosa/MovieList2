@@ -12,13 +12,13 @@ import (
 func TestEnvEditorAtomicSaveValidationAndConflict(t *testing.T) {
 	a := NewApp()
 	a.ctx = context.Background()
-	a.cfg = &config.Config{EnvPath: filepath.Join(t.TempDir(), ".env"), GrokModel: "active-model"}
-	t.Setenv("GROK_MODEL", "active-model")
+	a.cfg = &config.Config{EnvPath: filepath.Join(t.TempDir(), ".env"), MistralModel: "active-model"}
+	t.Setenv("MISTRAL_MODEL", "active-model")
 	doc, err := a.GetEnvConfig()
 	if err != nil || doc.Content != "" {
 		t.Fatalf("missing file: %v", err)
 	}
-	content := "# Keep comment\r\nGROK_MODEL=new-model\r\nAPI_KEY=private-value\r\n"
+	content := "# Keep comment\r\nMISTRAL_MODEL=new-model\r\nAPI_KEY=private-value\r\n"
 	revision, err := a.SaveEnvConfig(content, doc.Revision)
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +27,7 @@ func TestEnvEditorAtomicSaveValidationAndConflict(t *testing.T) {
 	if string(data) != strings.ReplaceAll(content, "\r\n", "\n") {
 		t.Fatal("text or comments changed")
 	}
-	if a.cfg.GrokModel != "active-model" || os.Getenv("GROK_MODEL") != "active-model" {
+	if a.cfg.MistralModel != "active-model" || os.Getenv("MISTRAL_MODEL") != "active-model" {
 		t.Fatal("save changed live configuration")
 	}
 	if _, err := a.SaveEnvConfig("API_KEY=\"private-invalid", revision); err == nil || strings.Contains(err.Error(), "private-invalid") {
@@ -38,7 +38,7 @@ func TestEnvEditorAtomicSaveValidationAndConflict(t *testing.T) {
 		t.Fatal("invalid input replaced file")
 	}
 	// A second save must replace the existing file atomically on Windows too.
-	revision, err = a.SaveEnvConfig("# replacement\nGROK_MODEL=third\n", revision)
+	revision, err = a.SaveEnvConfig("# replacement\nMISTRAL_MODEL=third\n", revision)
 	if err != nil {
 		t.Fatal(err)
 	}

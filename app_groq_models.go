@@ -90,12 +90,15 @@ func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {
 			return nil, fmt.Errorf("некоректний каталог Groq")
 		}
 		names := make(map[string]bool)
+		filteredNames := make(map[string]bool)
 		for _, model := range catalog.Data {
 			if err := reqCtx.Err(); err != nil {
 				return nil, err
 			}
 			if (model.Active == nil || *model.Active) && ai.IsGroqTextModel(model.ID) {
 				names[model.ID] = true
+			} else {
+				filteredNames[model.ID] = true
 			}
 		}
 		available := make([]string, 0, len(names))
@@ -103,6 +106,13 @@ func (a *App) GetGroqModelCatalog() (AIModelCatalog, error) {
 			available = append(available, name)
 		}
 		sort.Strings(available)
+		filteredOut := make([]string, 0, len(filteredNames))
+		for name := range filteredNames {
+			if !names[name] {
+				filteredOut = append(filteredOut, name)
+			}
+		}
+		logModelCatalogFetched(reqCtx, "groq", len(catalog.Data), available, filteredOut)
 		a.modelsMutex.Lock()
 		a.discoveredGroqModels = append([]string(nil), available...)
 		a.modelsMutex.Unlock()

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,22 +25,22 @@ type rewriteTransport struct {
 	host   string
 }
 
-func TestGrokCatalogExplainsInvalidKeyWithoutExposingResponse(t *testing.T) {
+func TestMistralCatalogExplainsInvalidKeyWithoutExposingResponse(t *testing.T) {
 	app := NewApp()
 	app.ctx = context.Background()
-	app.cfg = &config.Config{GrokAPIKey: "private-key", GrokModel: "grok-3-mini"}
-	app.discoveredGrokModels = []string{"grok-3-mini"}
+	app.cfg = &config.Config{MistralAPIKey: "private-key", MistralModel: "mistral-large-latest"}
+	app.discoveredMistralModels = []string{"mistral-large-latest"}
 	app.aiModelsHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{"error":"Incorrect API key provided: private-key"}`))}, nil
+		return &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(`{"message":"Unauthorized: private-key"}`))}, nil
 	})}
-	catalog, err := app.GetGrokModelCatalog()
-	if err == nil || !strings.Contains(err.Error(), "GROK_API_KEY") || !strings.Contains(err.Error(), "перезапустіть") {
+	catalog, err := app.GetMistralModelCatalog()
+	if err == nil || !strings.Contains(err.Error(), "MISTRAL_API_KEY") || !strings.Contains(err.Error(), "перезапустіть") {
 		t.Fatalf("missing actionable error: %v", err)
 	}
-	if strings.Contains(err.Error(), "private-key") || strings.Contains(err.Error(), "Incorrect API key") {
+	if strings.Contains(err.Error(), "private-key") || strings.Contains(err.Error(), "Unauthorized") {
 		t.Fatalf("remote response exposed: %v", err)
 	}
-	if len(catalog.Current) != 1 || catalog.Current[0] != "grok-3-mini" || len(app.discoveredGrokModels) != 1 {
+	if len(catalog.Current) != 1 || catalog.Current[0] != "mistral-large-latest" || len(app.discoveredMistralModels) != 1 {
 		t.Fatal("failed catalog changed model selections")
 	}
 }
@@ -54,14 +57,25 @@ func TestModelSelectionsLocalAndCatalogFailurePreservesSelection(t *testing.T) {
 	}
 	app := NewApp()
 	app.ctx, app.db = ctx, db
-	app.cfg = &config.Config{GeminiAPIKey: "fake", GrokAPIKey: "secret", GrokModel: "grok-3-mini", GeminiModels: []string{"gemini-2.5-flash", "gemini-2.5-pro"}}
+	app.cfg = &config.Config{GeminiAPIKey: "fake", MistralAPIKey: "secret", MistralModel: "mistral-large-latest", GeminiModels: []string{"gemini-2.5-flash", "gemini-2.5-pro"}}
 	var calls atomic.Int32
 	app.aiModelsHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		if req.URL.Path != "/v1/language-models" {
-			t.Errorf("path=%s", req.URL.Path)
+		if req.URL.String() != "https://api.mistral.ai/v1/models" || req.Header.Get("Authorization") != "Bearer secret" {
+			t.Errorf("unexpected catalog request: %s auth=%s", req.URL.String(), req.Header.Get("Authorization"))
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":[{"id":"grok-3-mini","input_modalities":["text"],"output_modalities":["text"],"capabilities":{"reasoning_effort":["low","high"]}},{"id":"grok-text","aliases":["grok-text-latest"],"input_modalities":["text","image"],"output_modalities":["text"]},{"id":"grok-image","input_modalities":["text"],"output_modalities":["image"]},{"id":"grok-reasoning-only","input_modalities":["text"],"output_modalities":["text"],"capabilities":{"reasoning_effort":["high"]}}]}`)), Header: make(http.Header)}, nil
+		return &http.Response{
+			StatusCode: 200,
+			Body: io.NopCloser(strings.NewReader(`{"data":[
+				{"id":"mistral-large-latest","capabilities":{"completion_chat":true}},
+				{"id":"mistral-medium-latest","capabilities":{"completion_chat":true}},
+				{"id":"mistral-small-latest","capabilities":{"completion_chat":true}},
+				{"id":"mistral-embed","capabilities":{"completion_chat":false}},
+				{"id":"mistral-ocr-latest","capabilities":{"completion_chat":true}},
+				{"id":"codestral-latest","capabilities":{"completion_chat":true}}
+			]}`)),
+			Header: make(http.Header),
+		}, nil
 	})}
 	if len(app.GetModelSelections()["gemini"].Current) != 2 || calls.Load() != 0 {
 		t.Fatal("opening settings called API")
@@ -72,37 +86,37 @@ func TestModelSelectionsLocalAndCatalogFailurePreservesSelection(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("save called API")
 	}
-	catalog, err := app.GetGrokModelCatalog()
-	if err != nil || len(catalog.Available) != 3 || !slices.Contains(catalog.Available, "grok-3-mini") {
+	catalog, err := app.GetMistralModelCatalog()
+	if err != nil || len(catalog.Available) != 3 || !slices.Contains(catalog.Available, "mistral-large-latest") {
 		t.Fatalf("catalog=%+v err=%v", catalog, err)
 	}
-	if err := app.SetProviderModels("grok", []string{"grok-text-latest", "grok-3-mini"}); err != nil {
+	if err := app.SetProviderModels("mistral", []string{"mistral-medium-latest", "mistral-large-latest"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.SetProviderModels("grok", []string{"grok-image"}); err == nil {
-		t.Fatal("accepted image generator")
+	if err := app.SetProviderModels("mistral", []string{"mistral-embed"}); err == nil {
+		t.Fatal("accepted embedding model")
 	}
-	if err := app.SetProviderModels("grok", nil); err == nil {
+	if err := app.SetProviderModels("mistral", nil); err == nil {
 		t.Fatal("accepted empty cascade")
 	}
 	app.aiModelsHTTPClient.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("secret")), Header: make(http.Header)}, nil
 	})
-	_, err = app.GetGrokModelCatalog()
+	_, err = app.GetMistralModelCatalog()
 	if err == nil || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("unsafe error=%v", err)
 	}
-	if got := app.configuredGrokModels(); len(got) != 2 || got[0] != "grok-text-latest" {
+	if got := app.configuredMistralModels(); len(got) != 2 || got[0] != "mistral-medium-latest" {
 		t.Fatalf("selection lost: %v", got)
 	}
 	// An unavailable configured model can still be retained or reordered.
-	app.discoveredGrokModels = nil
-	if err := app.SetProviderModels("grok", []string{"grok-3-mini", "grok-text-latest"}); err != nil {
+	app.discoveredMistralModels = nil
+	if err := app.SetProviderModels("mistral", []string{"mistral-large-latest", "mistral-medium-latest"}); err != nil {
 		t.Fatal(err)
 	}
 	app2 := NewApp()
 	app2.ctx, app2.db, app2.cfg = ctx, db, app.cfg
-	if got := app2.GetModelSelections()["grok"].Current; len(got) != 2 || got[0] != "grok-3-mini" {
+	if got := app2.GetModelSelections()["mistral"].Current; len(got) != 2 || got[0] != "mistral-large-latest" {
 		t.Fatalf("restart selection=%v", got)
 	}
 }
@@ -234,6 +248,7 @@ func TestGeminiModelDiscoveryFilteringAndConfiguredOrder(t *testing.T) {
 		{"gemini-2.5-pro", []string{"generateContent"}, true},
 		{"gemini-3.1-pro-preview", []string{"generateContent"}, false},
 		{"gemini-2.5-flash-preview-tts", []string{"generateContent"}, false},
+		{"gemini-3.5-transcribe", []string{"generateContent"}, false},
 		{"gemini-embedding-001", []string{"embedContent"}, false},
 		{"gemini-2.5-flash", []string{"countTokens"}, false},
 	} {
@@ -251,27 +266,28 @@ func TestGeminiDiscoveryMatchesPrefixedConfiguredID(t *testing.T) {
 	}
 }
 
-func TestGetAIModels_GrokOnlyMode(t *testing.T) {
+func TestGetAIModels_MistralOnlyMode(t *testing.T) {
 	app := NewApp()
 	app.cfg = &config.Config{
-		GeminiAPIKey: "", // Gemini відсутній
-		GrokAPIKey:   "test-grok-key",
+		GeminiAPIKey:  "",
+		MistralAPIKey: "test-mistral-key",
 	}
 
 	names, err := app.GetAIModels()
 	if err != nil {
-		t.Fatalf("expected no error in Grok-only mode, got: %v", err)
+		t.Fatalf("expected no error in Mistral-only mode, got: %v", err)
 	}
-	if len(names) != 1 || names[0] != "grok-3-mini" {
-		t.Errorf("expected [grok-3-mini], got: %v", names)
+	if len(names) != 1 || names[0] != "mistral-large-latest" {
+		t.Errorf("expected [mistral-large-latest], got: %v", names)
 	}
 }
 
 func TestGetAIModels_NoKeysConfigured(t *testing.T) {
 	app := NewApp()
 	app.cfg = &config.Config{
-		GeminiAPIKey: "",
-		GrokAPIKey:   "",
+		GeminiAPIKey:  "",
+		GroqAPIKey:    "",
+		MistralAPIKey: "",
 	}
 
 	_, err := app.GetAIModels()
@@ -375,3 +391,132 @@ func TestGeminiDiscoveryCompatibility(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestModelCatalogDebugLogging(t *testing.T) {
+	newTestApp := func() *App {
+		a := NewApp()
+		a.ctx = context.Background()
+		a.cfg = &config.Config{
+			GeminiAPIKey:  "k-gemini",
+			GroqAPIKey:    "k-groq",
+			MistralAPIKey: "k-mistral",
+		}
+		a.aiModelsHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch {
+			case strings.Contains(r.URL.Path, "/v1beta/models"):
+				return &http.Response{
+					StatusCode: 200,
+					Header:     make(http.Header),
+					Body: io.NopCloser(strings.NewReader(`{"models":[
+						{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+						{"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent"]}
+					]}`)),
+				}, nil
+			case strings.Contains(r.URL.Host, "groq.com"):
+				return &http.Response{
+					StatusCode: 200,
+					Header:     make(http.Header),
+					Body: io.NopCloser(strings.NewReader(`{"data":[
+						{"id":"openai/gpt-oss-120b","active":true},
+						{"id":"whisper-large-v3","active":true}
+					]}`)),
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: 200,
+					Header:     make(http.Header),
+					Body: io.NopCloser(strings.NewReader(`{"data":[
+						{"id":"mistral-large-latest","capabilities":{"completion_chat":true}},
+						{"id":"mistral-small-latest","capabilities":{"completion_chat":true}},
+						{"id":"mistral-embed","capabilities":{"completion_chat":false}},
+						{"id":"codestral-latest","capabilities":{"completion_chat":true}}
+					]}`)),
+				}, nil
+			}
+		})}
+		return a
+	}
+
+	parseCatalogEvents := func(raw string) map[string]map[string]any {
+		events := make(map[string]map[string]any)
+		for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry["msg"] == "ai_model_catalog_fetched" {
+				provider, _ := entry["provider"].(string)
+				events[provider] = entry
+			}
+		}
+		return events
+	}
+
+	toStrings := func(v any) []string {
+		raw, _ := v.([]any)
+		out := make([]string, 0, len(raw))
+		for _, item := range raw {
+			s, _ := item.(string)
+			out = append(out, s)
+		}
+		return out
+	}
+
+	// 1. DEBUG level logs structured catalog details for all 3 providers.
+	var debugBuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&debugBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	app := newTestApp()
+	if _, err := app.GetAIModelCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.GetGroqModelCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.GetMistralModelCatalog(); err != nil {
+		t.Fatal(err)
+	}
+
+	events := parseCatalogEvents(debugBuf.String())
+	if len(events) != 3 {
+		t.Fatalf("expected 3 ai_model_catalog_fetched events, got %d: %v", len(events), events)
+	}
+	for _, tc := range []struct {
+		provider    string
+		total       float64
+		available   []string
+		filteredOut []string
+	}{
+		{"gemini", 2, []string{"gemini-2.5-flash"}, []string{"gemini-embedding-001"}},
+		{"groq", 2, []string{"openai/gpt-oss-120b"}, []string{"whisper-large-v3"}},
+		{"mistral", 4, []string{"mistral-large-latest", "mistral-small-latest"}, []string{"codestral-latest", "mistral-embed"}},
+	} {
+		ev, ok := events[tc.provider]
+		if !ok {
+			t.Fatalf("missing debug event for %s", tc.provider)
+		}
+		if ev["total_count"] != tc.total ||
+			ev["available_count"] != float64(len(tc.available)) ||
+			ev["filtered_out_count"] != float64(len(tc.filteredOut)) ||
+			!slices.Equal(toStrings(ev["available"]), tc.available) ||
+			!slices.Equal(toStrings(ev["filtered_out"]), tc.filteredOut) {
+			t.Errorf("%s catalog debug event mismatch: %+v", tc.provider, ev)
+		}
+	}
+
+	// 2. INFO level omits ai_model_catalog_fetched.
+	var infoBuf bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&infoBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	appInfo := newTestApp()
+	if _, err := appInfo.GetMistralModelCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseCatalogEvents(infoBuf.String()); len(got) != 0 {
+		t.Fatalf("expected no ai_model_catalog_fetched at INFO level, got %+v", got)
+	}
+}

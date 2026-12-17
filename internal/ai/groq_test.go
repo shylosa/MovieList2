@@ -44,18 +44,18 @@ func TestGroqFallbackUsesSnapshotAndSupportedRequest(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
 	})}
 	models := []string{"openai/gpt-oss-120b", "openai/gpt-oss-20b"}
-	ctx := WithGroqModelSelection(WithModelSelection(context.Background(), nil, nil), models)
+	ctx := WithGroqModelSelection(WithModelSelection(context.Background(), nil, nil, nil), models)
 	models[0] = "changed"
 	result, err := client.RecognizeBulk(ctx, []FileRecognitionContext{{}})
 	if err != nil || len(result) != 1 || result[0].Provider != "groq" || result[0].Model != "openai/gpt-oss-20b" || requests[0] != "openai/gpt-oss-120b" {
 		t.Fatalf("result=%v requests=%v err=%v", result, requests, err)
 	}
-	if client.CallMetrics().Groq != 2 || client.CallMetrics().Grok != 0 {
+	if client.CallMetrics().Groq != 2 || client.CallMetrics().Mistral != 0 {
 		t.Fatal("incorrect provider metrics")
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := client.grokTranslateFallback(cancelled, "prompt"); err != context.Canceled || len(requests) != 2 {
+	if _, err := client.reserveTranslateFallback(cancelled, "prompt"); err != context.Canceled || len(requests) != 2 {
 		t.Fatal("cancelled request reached provider")
 	}
 }
@@ -85,7 +85,7 @@ func TestGroqTranslationFallsBackAndKeepsRemoteErrorsPrivate(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
 	})}
 	ctx := WithGroqModelSelection(context.Background(), []string{"openai/gpt-oss-120b", "openai/gpt-oss-20b"})
-	items, err := client.grokTranslateFallback(ctx, "prompt")
+	items, err := client.reserveTranslateFallback(ctx, "prompt")
 	if err != nil || calls != 2 || len(items) != 1 || items[0].Plot != "Опис українською" {
 		t.Fatalf("items=%v calls=%d err=%v", items, calls, err)
 	}

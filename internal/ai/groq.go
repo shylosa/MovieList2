@@ -16,8 +16,11 @@ const GroqModelsURL = "https://api.groq.com/openai/v1/models"
 const groqChatURL = "https://api.groq.com/openai/v1/chat/completions"
 
 type groqChatRequest struct {
-	grokRequest
-	MaxCompletionTokens int `json:"max_completion_tokens"`
+	Model               string        `json:"model"`
+	Messages            []chatMessage `json:"messages"`
+	Temperature         float32       `json:"temperature"`
+	ReasoningEffort     string        `json:"reasoning_effort,omitempty"`
+	MaxCompletionTokens int           `json:"max_completion_tokens"`
 }
 
 // The models endpoint also returns audio, moderation and tool-using systems.
@@ -47,9 +50,9 @@ func (c *Client) callGroq(ctx context.Context, prompt, model string) (resultText
 	if c.cfg.GroqAPIKey == "" {
 		return "", fmt.Errorf("groq: API key not configured")
 	}
-	// Reserve traffic retains the conservative shared 30 RPM, burst=1 limiter.
-	if c.grokLimiter != nil {
-		if err := c.grokLimiter.Wait(ctx); err != nil {
+	// Reserve traffic retains the conservative 30 RPM, burst=1 limiter.
+	if c.groqLimiter != nil {
+		if err := c.groqLimiter.Wait(ctx); err != nil {
 			return "", err
 		}
 	}
@@ -58,7 +61,12 @@ func (c *Client) callGroq(ctx context.Context, prompt, model string) (resultText
 	}
 	// Bound generated text for catalog batches instead of using the model's
 	// full default output allowance.
-	payload := groqChatRequest{grokRequest: grokRequest{Model: model, Messages: []grokMessage{{Role: "user", Content: prompt}}, Temperature: 0.1}, MaxCompletionTokens: 4096}
+	payload := groqChatRequest{
+		Model:               model,
+		Messages:            []chatMessage{{Role: "user", Content: prompt}},
+		Temperature:         0.1,
+		MaxCompletionTokens: 4096,
+	}
 	// Groq's GPT-OSS models reject reasoning_effort=none. Use their lowest
 	// supported effort; reasoning is separate from message.content.
 	if strings.HasPrefix(model, "openai/gpt-oss-") {
@@ -111,7 +119,7 @@ func (c *Client) callGroq(ctx context.Context, prompt, model string) (resultText
 			message:    fmt.Sprintf("groq: HTTP %d", resp.StatusCode),
 		}
 	}
-	var result grokResponse
+	var result chatResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
 		return "", fmt.Errorf("groq: invalid response")
 	}

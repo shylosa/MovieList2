@@ -31,8 +31,8 @@ type Config struct {
 	PostersDir         string
 	GoogleSheetURL     string
 	SheetWorksheetName string
-	GrokAPIKey         string
-	GrokModel          string
+	MistralAPIKey      string
+	MistralModel       string
 	GroqAPIKey         string
 	GroqModel          string
 	GitHubPagesBranch  string
@@ -131,16 +131,6 @@ func Load(baseDir string) (*Config, error) {
 	}
 
 	// Environment settings; build version is stored separately.
-	groqKey := os.Getenv("GROQ_API_KEY")
-	grokKey := os.Getenv("GROK_API_KEY")
-	// Compatibility for the Groq credential previously stored under GROK_API_KEY.
-	// Clear grokKey so a Groq key is never sent to xAI.
-	if strings.HasPrefix(grokKey, "gsk_") {
-		if groqKey == "" {
-			groqKey = grokKey
-		}
-		grokKey = ""
-	}
 	return &Config{
 		BaseDir:            baseDir,
 		EnvPath:            envPath,
@@ -158,9 +148,9 @@ func Load(baseDir string) (*Config, error) {
 		PostersDir:         postersDir,
 		GoogleSheetURL:     getEnvOrDefault("GOOGLE_SHEET_URL", ""),
 		SheetWorksheetName: getEnvOrDefault("GOOGLE_SHEET_WORKSHEET_NAME", "base"),
-		GrokAPIKey:         grokKey,
-		GrokModel:          getEnvOrDefault("GROK_MODEL", "grok-3-mini"),
-		GroqAPIKey:         groqKey,
+		MistralAPIKey:      os.Getenv("MISTRAL_API_KEY"),
+		MistralModel:       getEnvOrDefault("MISTRAL_MODEL", "mistral-large-latest"),
+		GroqAPIKey:         os.Getenv("GROQ_API_KEY"),
 		GroqModel:          getEnvOrDefault("GROQ_MODEL", "openai/gpt-oss-120b"),
 		GitHubPagesBranch:  getEnvOrDefault("GITHUB_PAGES_BRANCH", "gh-pages"),
 	}, nil

@@ -506,8 +506,8 @@ func (c *Client) providerAPIKey(provider string) string {
 		return c.cfg.GeminiAPIKey
 	case "groq":
 		return c.cfg.GroqAPIKey
-	case "grok":
-		return c.cfg.GrokAPIKey
+	case "mistral":
+		return c.cfg.MistralAPIKey
 	default:
 		return ""
 	}

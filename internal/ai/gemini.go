@@ -38,47 +38,47 @@ type Client struct {
 	modelTimeout          time.Duration
 	now                   func() time.Time
 	limiter               *rate.Limiter
-	grokLimiter           *rate.Limiter
+	groqLimiter           *rate.Limiter
+	mistralLimiter        *rate.Limiter
 	quotaLocked           atomic.Bool
 	breaker               circuitBreaker
 	recognitionBatchCalls atomic.Int64
 	geminiGenerateCalls   atomic.Int64
-	grokCalls             atomic.Int64
 	groqCalls             atomic.Int64
-	// 🟢 ДОДАНО: Динамічний каскад та м'ютекс для його захисту
-	activeGrokModels     []string
-	grokReasoningEfforts map[string]string
-	activeModels         []string
-	modelsMu             sync.RWMutex
-	unavailableModels    sync.Map
-	genaiClient          *genai.Client
-	genaiAPIKey          string
-	initMu               sync.Mutex
-	httpClient           *http.Client // 🔴 ДОДАНО ДЛЯ ТЕСТІВ: Дозволяє мокувати відповіді API
-	grokHTTPClient       *http.Client
-	groqHTTPClient       *http.Client
+	mistralCalls          atomic.Int64
+	// Dynamic model cascades guarded by modelsMu.
+	activeMistralModels []string
+	activeModels        []string
+	modelsMu            sync.RWMutex
+	unavailableModels   sync.Map
+	genaiClient         *genai.Client
+	genaiAPIKey         string
+	initMu              sync.Mutex
+	httpClient          *http.Client // Injectable transport for offline tests.
+	groqHTTPClient      *http.Client
+	mistralHTTPClient   *http.Client
 }
 
 type CallMetrics struct {
 	RecognitionBatch int64
 	GeminiGenerate   int64
-	Grok             int64
 	Groq             int64
+	Mistral          int64
 }
 
 func (c *Client) ResetCallMetrics() {
 	c.recognitionBatchCalls.Store(0)
 	c.geminiGenerateCalls.Store(0)
-	c.grokCalls.Store(0)
 	c.groqCalls.Store(0)
+	c.mistralCalls.Store(0)
 }
 
 func (c *Client) CallMetrics() CallMetrics {
 	return CallMetrics{
 		RecognitionBatch: c.recognitionBatchCalls.Load(),
 		GeminiGenerate:   c.geminiGenerateCalls.Load(),
-		Grok:             c.grokCalls.Load(),
 		Groq:             c.groqCalls.Load(),
+		Mistral:          c.mistralCalls.Load(),
 	}
 }
 
@@ -86,12 +86,13 @@ func NewClient(cfg *config.Config) *Client {
 	return &Client{
 		cfg: cfg,
 		now: time.Now,
-		// rate.Every(4 * time.Second) = 15 RPM. Burst = 1.
+		// Gemini: rate.Every(4 * time.Second) = 15 RPM, burst=1.
 		limiter: rate.NewLimiter(rate.Every(4*time.Second), 1),
-		// Grok: rate.Every(2 * time.Second) = 30s per minute, burst=1 (conservative)
-		grokLimiter:    rate.NewLimiter(rate.Every(2*time.Second), 1),
-		grokHTTPClient: &http.Client{},
-		groqHTTPClient: &http.Client{},
+		// Reserve providers: rate.Every(2 * time.Second) = 30 RPM, burst=1.
+		groqLimiter:       rate.NewLimiter(rate.Every(2*time.Second), 1),
+		mistralLimiter:    rate.NewLimiter(rate.Every(2*time.Second), 1),
+		groqHTTPClient:    &http.Client{},
+		mistralHTTPClient: &http.Client{},
 	}
 }
 
@@ -155,7 +156,7 @@ func IsGeminiTextModelCandidate(name string) bool {
 	if !strings.HasPrefix(name, "gemini-") {
 		return false
 	}
-	for _, excluded := range []string{"preview", "embedding", "audio", "tts", "image", "robotics", "computer-use"} {
+	for _, excluded := range []string{"preview", "embedding", "audio", "tts", "transcribe", "image", "robotics", "computer-use"} {
 		if strings.Contains(name, excluded) {
 			return false
 		}
@@ -210,11 +211,11 @@ func (c *Client) Close() {
 	if c.httpClient != nil {
 		c.httpClient.CloseIdleConnections()
 	}
-	if c.grokHTTPClient != nil {
-		c.grokHTTPClient.CloseIdleConnections()
-	}
 	if c.groqHTTPClient != nil {
 		c.groqHTTPClient.CloseIdleConnections()
+	}
+	if c.mistralHTTPClient != nil {
+		c.mistralHTTPClient.CloseIdleConnections()
 	}
 }
 
@@ -480,14 +481,14 @@ func (c *Client) translationCandidates(ctx context.Context, operation string) []
 			candidates = append(candidates, cascadeCandidate{provider: "gemini", model: model})
 		}
 	}
-	switch c.reserveProvider() {
-	case "groq":
+	if c.cfg != nil && c.cfg.GroqAPIKey != "" {
 		for _, model := range c.groqModelsForOperation(ctx, operation) {
 			candidates = append(candidates, cascadeCandidate{provider: "groq", model: model})
 		}
-	case "grok":
-		for _, model := range c.grokModelsForContext(ctx) {
-			candidates = append(candidates, cascadeCandidate{provider: "grok", model: model})
+	}
+	if c.cfg != nil && c.cfg.MistralAPIKey != "" {
+		for _, model := range c.mistralModelsForOperation(ctx, operation) {
+			candidates = append(candidates, cascadeCandidate{provider: "mistral", model: model})
 		}
 	}
 	return candidates
@@ -513,22 +514,18 @@ func (c *Client) translateCandidate(ctx context.Context, cand cascadeCandidate, 
 			utils.LoggerWithTrace(ctx).Info("groq_translate_success", slog.String("model", cand.model), slog.Int("results_count", len(result)))
 		}
 		return result, nil, err
-	case "grok":
-		c.grokCalls.Add(1)
-		raw, err := c.callGrokModel(ctx, prompt, cand.model)
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
+	case "mistral":
+		raw, err := c.callMistral(ctx, prompt, cand.model)
 		var result []BulkTranslateItem
 		if err == nil {
 			err = json.Unmarshal([]byte(cleanJSON(raw)), &result)
 		}
 		if err == nil && len(result) == 0 {
-			err = fmt.Errorf("grok: empty translation results")
+			err = fmt.Errorf("mistral: empty translation results")
 		}
 		if err == nil {
 			noteChatResults(ctx, len(result))
-			utils.LoggerWithTrace(ctx).Info("grok_translate_success", slog.String("model", cand.model), slog.Int("results_count", len(result)))
+			utils.LoggerWithTrace(ctx).Info("mistral_translate_success", slog.String("model", cand.model), slog.Int("results_count", len(result)))
 		}
 		return result, nil, err
 	default:
@@ -541,15 +538,22 @@ func (c *Client) translateBulkPrompt(ctx context.Context, operation, prompt stri
 		return nil, err
 	}
 
+	var prevProvider string
 	if c.quotaLocked.Load() {
-		utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_skip_to_grok", "reason_code", "quota_lock")
-		logAIFallback(ctx, "gemini", c.reserveProvider(), "quota_lock")
+		target := c.firstReserveProvider()
+		utils.LoggerWithTrace(ctx).Warn("gemini_quota_lock_skip", "reason_code", "quota_lock")
+		logAIFallback(ctx, "gemini", target, "quota_lock")
+		if target != "none" {
+			prevProvider = target
+		}
 	}
 
 	candidates := c.translationCandidates(ctx, operation)
-	var geminiErr, reserveErr, lastErr error
+	if prevProvider == "" && len(candidates) > 0 {
+		prevProvider = candidates[0].provider
+	}
+	var geminiErr, groqErr, mistralErr, lastErr error
 	attempted := 0
-	switchedToReserve := c.quotaLocked.Load() || c.cfg == nil || c.cfg.GeminiAPIKey == ""
 
 	for _, cand := range candidates {
 		if ctx.Err() != nil {
@@ -561,13 +565,13 @@ func (c *Client) translateBulkPrompt(ctx context.Context, operation, prompt stri
 			logCooldownSkipped(ctx, cand.provider, cand.model, decision, now)
 			continue
 		}
-		if cand.provider != "gemini" && !switchedToReserve {
-			switchedToReserve = true
-			reason := aiFailureReason(geminiErr, 0)
-			if geminiErr == nil {
+		if prevProvider != "" && cand.provider != prevProvider {
+			reason := aiFailureReason(lastErr, 0)
+			if lastErr == nil {
 				reason = "cooldown"
 			}
-			logAIFallback(ctx, "gemini", cand.provider, reason)
+			logAIFallback(ctx, prevProvider, cand.provider, reason)
+			prevProvider = cand.provider
 		}
 		logModelFallback(ctx, cand.provider, cand.model, lastErr)
 		attempted++
@@ -581,14 +585,17 @@ func (c *Client) translateBulkPrompt(ctx context.Context, operation, prompt stri
 		}
 		c.recordAttemptOutcome(ctx, cand.provider, cand.model, err, meta)
 		lastErr = err
-		if cand.provider == "gemini" {
+		switch cand.provider {
+		case "gemini":
 			geminiErr = err
 			if isModelUnavailableError(err) {
 				c.unavailableModels.Store(cand.model, true)
 			}
 			utils.LoggerWithTrace(ctx).Warn("bulk_translate_failed", "model", cand.model, "reason_code", aiFailureReason(err, 0))
-		} else {
-			reserveErr = err
+		case "groq":
+			groqErr = err
+		case "mistral":
+			mistralErr = err
 		}
 	}
 
@@ -609,10 +616,13 @@ func (c *Client) translateBulkPrompt(ctx context.Context, operation, prompt stri
 				return result, nil
 			}
 			c.recordAttemptOutcome(ctx, probe.provider, probe.model, err, meta)
-			if probe.provider == "gemini" {
+			switch probe.provider {
+			case "gemini":
 				geminiErr = err
-			} else {
-				reserveErr = err
+			case "groq":
+				groqErr = err
+			case "mistral":
+				mistralErr = err
 			}
 		}
 	}
@@ -620,9 +630,13 @@ func (c *Client) translateBulkPrompt(ctx context.Context, operation, prompt stri
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if reserveErr != nil {
-		utils.LoggerWithTrace(ctx).Warn("grok_translate_fallback_failed", slog.Any("error", reserveErr))
-		return nil, fmt.Errorf("all AI models unavailable for translation (incl. Grok): gemini=%w; grok=%w", geminiErr, reserveErr)
+	if groqErr != nil || mistralErr != nil {
+		reserveErr := mistralErr
+		if reserveErr == nil {
+			reserveErr = groqErr
+		}
+		utils.LoggerWithTrace(ctx).Warn("reserve_translate_fallback_failed", slog.Any("error", reserveErr))
+		return nil, fmt.Errorf("all AI models unavailable for translation: gemini=%w; groq=%w; mistral=%w", geminiErr, groqErr, mistralErr)
 	}
 	if geminiErr != nil {
 		return nil, fmt.Errorf("all AI models unavailable for translation: gemini=%w", geminiErr)
@@ -674,34 +688,38 @@ func (c *Client) translateWithModel(ctx context.Context, prompt, model string) (
 	return result, nil
 }
 
-// grokRecognizeFallback calls Grok as a fallback for bulk file recognition.
-func (c *Client) reserveProvider() string {
+func (c *Client) firstReserveProvider() string {
+	if c.cfg == nil {
+		return "none"
+	}
 	if c.cfg.GroqAPIKey != "" {
 		return "groq"
 	}
-	if c.cfg.GrokAPIKey != "" {
-		return "grok"
+	if c.cfg.MistralAPIKey != "" {
+		return "mistral"
 	}
 	return "none"
 }
 
-func (c *Client) grokTranslateFallback(ctx context.Context, prompt string) ([]BulkTranslateItem, error) {
+func (c *Client) reserveTranslateFallback(ctx context.Context, prompt string) ([]BulkTranslateItem, error) {
 	if _, ok := ctx.Value(attemptBudgetKey{}).(attemptBudgetSpec); !ok {
 		ctx = withAttemptBudgetSpec(ctx, "localization", 1)
 	}
-	if c.cfg.GroqAPIKey != "" {
-		return c.groqTranslateFallback(ctx, prompt)
+	var candidates []cascadeCandidate
+	if c.cfg != nil && c.cfg.GroqAPIKey != "" {
+		for _, m := range c.groqModelsForOperation(ctx, "localization") {
+			candidates = append(candidates, cascadeCandidate{provider: "groq", model: m})
+		}
 	}
-	if c.cfg.GrokAPIKey == "" {
-		return nil, fmt.Errorf("grok: not configured")
+	if c.cfg != nil && c.cfg.MistralAPIKey != "" {
+		for _, m := range c.mistralModelsForOperation(ctx, "localization") {
+			candidates = append(candidates, cascadeCandidate{provider: "mistral", model: m})
+		}
 	}
-	utils.LoggerWithTrace(ctx).Info("grok_translate_fallback")
-	models := c.grokModelsForContext(ctx)
-	candidates := make([]cascadeCandidate, len(models))
-	for i, m := range models {
-		candidates[i] = cascadeCandidate{provider: "grok", model: m}
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("reserve providers not configured")
 	}
-	return c.runReserveTranslateCascade(ctx, "grok", candidates, prompt)
+	return c.runReserveTranslateCascade(ctx, "reserve", candidates, prompt)
 }
 
 func (c *Client) runReserveTranslateCascade(ctx context.Context, provider string, candidates []cascadeCandidate, prompt string) ([]BulkTranslateItem, error) {
@@ -746,8 +764,5 @@ func (c *Client) runReserveTranslateCascade(ctx context.Context, provider string
 			lastErr = err
 		}
 	}
-	if provider == "groq" {
-		return nil, fmt.Errorf("groq translate failed: %w", lastErr)
-	}
-	return nil, fmt.Errorf("grok translate: %w", lastErr)
+	return nil, fmt.Errorf("%s translate failed: %w", provider, lastErr)
 }

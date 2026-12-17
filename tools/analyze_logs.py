@@ -17,7 +17,7 @@ LEGACY_RECOGNITION = (
 )
 LEGACY_HTTP = (
     "tmdb_search_calls", "tmdb_details_calls", "gemini_generate_calls", "groq_calls",
-    "grok_calls", "gemini_batch_calls", "gemini_retry_calls", "gemini_disambiguation_calls",
+    "mistral_calls", "gemini_batch_calls", "gemini_retry_calls", "gemini_disambiguation_calls",
 )
 BUILD = ("version", "git_commit", "build_dirty", "build_mode", "log_schema_version")
 MANUAL = {"manual_correction_completed", "movie_review_confirmed", "candidate_confirmed",
@@ -493,7 +493,7 @@ class Scan:
         if unit:
             if not batch:
                 self.unit_http[unit][name] += 1
-        if provider in ("gemini", "groq", "grok") and category == "generation":
+        if provider in ("gemini", "groq", "mistral") and category == "generation":
             reason = key(event, "reason_code")
             if reason:
                 self.ai_request_reasons[reason] += 1
@@ -980,7 +980,7 @@ def scoped_http_complete(scan):
     if (not scan.start or scan.end.get("outcome") != "completed" or not isinstance(counters, dict)
             or scan.anomalies["missing_or_duplicate_api_request_id"] or scan.anomalies["missing_api_category"]):
         return False
-    providers = ("tmdb.", "gemini.", "groq.", "grok.")
+    providers = ("tmdb.", "gemini.", "groq.", "mistral.")
     reported = {name: value for name, value in counters.items()
                 if name.startswith(providers) and name != "tmdb.logical_search"}
     return all(number(value) for value in reported.values()) and all(

@@ -267,7 +267,7 @@ func TestR4AppScanOutcomes(t *testing.T) {
 			if !slices.Equal(queued, wantQueue) || len(inputs) != wantAI || wantAI == 1 && !slices.Equal(inputs[0], wantInput) {
 				t.Errorf("wrong AI eligibility or requests: queued=%q submitted=%v", queued, inputs)
 			}
-			if aiMetrics.RecognitionBatch != int64(wantAI) || aiMetrics.Groq != 0 || aiMetrics.Grok != 0 {
+			if aiMetrics.RecognitionBatch != int64(wantAI) || aiMetrics.Groq != 0 || aiMetrics.Mistral != 0 {
 				t.Errorf("wrong AI cascade metrics: %+v", aiMetrics)
 			}
 			if len(stored) != len(wantRows) {

@@ -95,21 +95,23 @@ func (c *Client) RecognizeBulk(ctx context.Context, inputs []FileRecognitionCont
 	utils.LoggerWithTrace(batch.ctx).Info("ai_recognition_contract", "contract", recognitionContract,
 		"prompt_version", recognitionPromptVersion, "schema_version", recognitionPromptVersion, "prompt_bytes", len(prompt))
 	engine := &recognitionAttempts{client: c}
-	if c.cfg.GeminiAPIKey != "" && !c.quotaLocked.Load() {
+	if c.cfg != nil && c.cfg.GeminiAPIKey != "" && !c.quotaLocked.Load() {
 		engine.gemini = c.modelsForOperation(ctx, "recognition")
 	}
-	switch c.reserveProvider() {
-	case "groq":
-		engine.provider, engine.reserve = "groq", c.groqModelsForOperation(ctx, "recognition")
-	case "grok":
-		engine.provider, engine.reserve = "grok", c.grokModelsForContext(ctx)
+	if c.cfg != nil && c.cfg.GroqAPIKey != "" {
+		for _, m := range c.groqModelsForOperation(ctx, "recognition") {
+			engine.reserve = append(engine.reserve, cascadeCandidate{provider: "groq", model: m})
+		}
+	}
+	if c.cfg != nil && c.cfg.MistralAPIKey != "" {
+		for _, m := range c.mistralModelsForOperation(ctx, "recognition") {
+			engine.reserve = append(engine.reserve, cascadeCandidate{provider: "mistral", model: m})
+		}
 	}
 	for _, m := range engine.gemini {
 		engine.allCandidates = append(engine.allCandidates, cascadeCandidate{provider: "gemini", model: m})
 	}
-	for _, m := range engine.reserve {
-		engine.allCandidates = append(engine.allCandidates, cascadeCandidate{provider: engine.provider, model: m})
-	}
+	engine.allCandidates = append(engine.allCandidates, engine.reserve...)
 	result := make([]*RecognizedTitle, len(prepared))
 	states := make([]string, len(prepared))
 	rows, err := engine.run(batch.ctx, prepared, prompt, false)
@@ -176,14 +178,15 @@ func (c *Client) RecognizeBulk(ctx context.Context, inputs []FileRecognitionCont
 }
 
 type recognitionAttempts struct {
-	client          *Client
-	gemini, reserve []string
-	allCandidates   []cascadeCandidate
-	provider        string
-	geminiFailures  int
-	reserveStarted  bool
-	lastErr         error
-	attempt         recognitionAttempt
+	client         *Client
+	gemini         []string
+	reserve        []cascadeCandidate
+	allCandidates  []cascadeCandidate
+	geminiFailures int
+	reserveStarted bool
+	lastProvider   string
+	lastErr        error
+	attempt        recognitionAttempt
 }
 
 func (a *recognitionAttempts) hasNext() bool {
@@ -198,8 +201,8 @@ func (a *recognitionAttempts) hasNext() bool {
 			}
 		}
 	}
-	for _, model := range a.reserve {
-		if a.client.breaker.check(a.provider, model, a.client.providerAPIKey(a.provider), now).allowed {
+	for _, cand := range a.reserve {
+		if a.client.breaker.check(cand.provider, cand.model, a.client.providerAPIKey(cand.provider), now).allowed {
 			return true
 		}
 	}
@@ -228,11 +231,13 @@ func (a *recognitionAttempts) executeCandidate(batchCtx, attemptCtx context.Cont
 
 	var raw string
 	var err error
-	if provider == "groq" {
+	switch provider {
+	case "groq":
 		raw, err = a.client.callGroq(attempt, prompt, model)
-	} else {
-		a.client.grokCalls.Add(1)
-		raw, err = a.client.callGrokModel(attempt, prompt, model)
+	case "mistral":
+		raw, err = a.client.callMistral(attempt, prompt, model)
+	default:
+		return nil, fmt.Errorf("unknown recognition provider: %s", provider)
 	}
 	if err == nil {
 		rows, decodeErr := decodeRecognition(attempt, raw)
@@ -290,33 +295,44 @@ func (a *recognitionAttempts) run(ctx context.Context, inputs []FileRecognitionC
 			return nil, err
 		}
 	}
-	if !a.reserveStarted && len(a.reserve) > 0 && ctx.Err() == nil {
-		reason := aiFailureReason(a.lastErr, 0)
-		switch {
-		case single:
-			reason = "technical_slots"
-		case a.client.quotaLocked.Load():
-			reason = "quota_lock"
-		case a.lastErr == nil && geminiSkippedCooldown:
-			reason = "cooldown"
-		case a.lastErr == nil:
-			reason = "primary_unavailable_or_budget"
-		}
-		logAIFallback(ctx, "gemini", a.provider, reason)
-		a.reserveStarted = true
-	}
 	for ctx.Err() == nil && len(a.reserve) > 0 {
-		model := a.reserve[0]
+		cand := a.reserve[0]
 		a.reserve = a.reserve[1:]
 		now := a.client.currentTime()
-		decision := a.client.breaker.check(a.provider, model, a.client.providerAPIKey(a.provider), now)
+		decision := a.client.breaker.check(cand.provider, cand.model, a.client.providerAPIKey(cand.provider), now)
 		if !decision.allowed {
-			logCooldownSkipped(ctx, a.provider, model, decision, now)
+			logCooldownSkipped(ctx, cand.provider, cand.model, decision, now)
 			continue
 		}
-		logModelFallback(ctx, a.provider, model, a.lastErr)
+		if !a.reserveStarted {
+			reason := aiFailureReason(a.lastErr, 0)
+			switch {
+			case single:
+				reason = "technical_slots"
+			case a.client.quotaLocked.Load():
+				reason = "quota_lock"
+			case a.lastErr == nil && geminiSkippedCooldown:
+				reason = "cooldown"
+			case a.lastErr == nil:
+				reason = "primary_unavailable_or_budget"
+			}
+			logAIFallback(ctx, "gemini", cand.provider, reason)
+			a.reserveStarted = true
+			a.lastProvider = cand.provider
+		} else if a.lastProvider != "" && a.lastProvider != cand.provider {
+			reason := aiFailureReason(a.lastErr, 0)
+			switch {
+			case single:
+				reason = "technical_slots"
+			case a.lastErr == nil:
+				reason = "cooldown"
+			}
+			logAIFallback(ctx, a.lastProvider, cand.provider, reason)
+			a.lastProvider = cand.provider
+		}
+		logModelFallback(ctx, cand.provider, cand.model, a.lastErr)
 		attempted++
-		rows, err := a.executeCandidate(ctx, ctx, inputs, prompt, a.provider, model, single)
+		rows, err := a.executeCandidate(ctx, ctx, inputs, prompt, cand.provider, cand.model, single)
 		var payloadErr *recognitionPayloadError
 		if err == nil || errors.As(err, &payloadErr) {
 			return rows, err

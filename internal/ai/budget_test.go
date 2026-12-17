@@ -19,7 +19,8 @@ import (
 func budgetGeminiClient(transport groqTransport) *Client {
 	c := NewClient(&config.Config{GeminiAPIKey: "fixture", GeminiModels: []string{"gemini-3.5-flash", "gemini-2.5-flash"}})
 	c.limiter = rate.NewLimiter(rate.Inf, 1)
-	c.grokLimiter = rate.NewLimiter(rate.Inf, 1)
+	c.groqLimiter = rate.NewLimiter(rate.Inf, 1)
+	c.mistralLimiter = rate.NewLimiter(rate.Inf, 1)
 	c.httpClient = &http.Client{Transport: transport}
 	return c
 }
@@ -90,7 +91,7 @@ func TestStage261BatchDeadlineRetainsDeliveredSlots(t *testing.T) {
 }
 
 func TestStage261LocalizationAndStop(t *testing.T) {
-	for _, provider := range []string{"gemini", "groq", "grok"} {
+	for _, provider := range []string{"gemini", "groq", "mistral"} {
 		for _, stop := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stop=%t", provider, stop), func(t *testing.T) {
 				parent, stopNow := context.WithCancel(t.Context())
@@ -113,9 +114,9 @@ func TestStage261LocalizationAndStop(t *testing.T) {
 				case "groq":
 					c.cfg.GroqAPIKey, c.cfg.GroqModel = "fixture", "openai/gpt-oss-20b"
 					c.groqHTTPClient = &http.Client{Transport: transport}
-				case "grok":
-					c.cfg.GrokAPIKey, c.cfg.GrokModel = "fixture", "grok-3-mini"
-					c.grokHTTPClient = &http.Client{Transport: transport}
+				case "mistral":
+					c.cfg.MistralAPIKey, c.cfg.MistralModel = "fixture", "mistral-large-latest"
+					c.mistralHTTPClient = &http.Client{Transport: transport}
 				}
 				c.quotaLocked.Store(provider != "gemini")
 				rows, err := c.TranslateBulk(ctx, []BulkTranslateItem{{Filename: "fixture", Title: "Example"}})

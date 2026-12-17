@@ -31,7 +31,8 @@ func newFakeClockClient(cfg *config.Config, start time.Time) (*Client, *time.Tim
 	c := NewClient(cfg)
 	c.now = func() time.Time { return now }
 	c.limiter = rate.NewLimiter(rate.Inf, 1)
-	c.grokLimiter = rate.NewLimiter(rate.Inf, 1)
+	c.groqLimiter = rate.NewLimiter(rate.Inf, 1)
+	c.mistralLimiter = rate.NewLimiter(rate.Inf, 1)
 	return c, &now
 }
 
@@ -418,6 +419,74 @@ func TestOperationSpecificCascadeOrdering(t *testing.T) {
 		if got := c.groqModelsForOperation(context.Background(), op); !slices.Equal(got, wantDefaultGroq) {
 			t.Fatalf("%s default groq fallback = %v, want %v", op, got, wantDefaultGroq)
 		}
+	}
+
+	mistralCtx := WithMistralModelSelection(context.Background(), []string{"mistral-small-latest", "mistral-large-latest", "mistral-medium-latest"})
+	wantMistral := []string{"mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"}
+	for _, op := range []string{"recognition", "localization", "metadata_repair"} {
+		if got := c.mistralModelsForOperation(mistralCtx, op); !slices.Equal(got, wantMistral) {
+			t.Fatalf("%s mistral order = %v, want %v", op, got, wantMistral)
+		}
+	}
+	wantDefaultMistral := []string{"mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"}
+	for _, op := range []string{"recognition", "localization", "metadata_repair"} {
+		if got := c.mistralModelsForOperation(context.Background(), op); !slices.Equal(got, wantDefaultMistral) {
+			t.Fatalf("%s default mistral fallback = %v, want %v", op, got, wantDefaultMistral)
+		}
+	}
+}
+
+func TestCircuitBreakerMistralRateLimitAuthAndHalfOpenProbe(t *testing.T) {
+	start := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	c, clock := newFakeClockClient(&config.Config{
+		MistralAPIKey: "bad-mistral",
+		MistralModel:  "mistral-large-latest",
+	}, start)
+	calls := 0
+	status := http.StatusTooManyRequests
+	c.mistralHTTPClient = &http.Client{Transport: groqTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		switch status {
+		case http.StatusTooManyRequests:
+			return httpResp(http.StatusTooManyRequests, `{"error":"rate_limit"}`, "Retry-After", "45"), nil
+		case http.StatusUnauthorized:
+			return httpResp(http.StatusUnauthorized, `{"error":"unauthorized"}`), nil
+		default:
+			return httpResp(http.StatusOK, `{"choices":[{"message":{"content":"[{\"request_id\":\"recognition-0\",\"action\":\"propose\",\"search_title\":\"Signal\"}]"}}]}`), nil
+		}
+	})}
+
+	// 429 with Retry-After: 45s applies a 45s model cooldown.
+	if _, err := c.RecognizeBulk(context.Background(), []FileRecognitionContext{{RequestID: "recognition-0"}}); err == nil {
+		t.Fatal("expected 429 error")
+	}
+	dec := c.breaker.check("mistral", "mistral-large-latest", "bad-mistral", *clock)
+	if dec.allowed || dec.cooldownUntil != start.Add(45*time.Second) {
+		t.Fatalf("after 429: dec=%+v want until %v", dec, start.Add(45*time.Second))
+	}
+
+	// Half-open probe recovers when Mistral succeeds.
+	*clock = start.Add(10 * time.Second)
+	status = http.StatusOK
+	rows, err := c.RecognizeBulk(context.Background(), []FileRecognitionContext{{RequestID: "recognition-0"}})
+	if err != nil || len(rows) != 1 || rows[0].Provider != "mistral" {
+		t.Fatalf("half-open probe recovery failed: rows=%+v err=%v", rows, err)
+	}
+
+	// 401 disables Mistral provider until API key rotates.
+	status = http.StatusUnauthorized
+	if _, err := c.RecognizeBulk(context.Background(), []FileRecognitionContext{{RequestID: "recognition-0"}}); err == nil {
+		t.Fatal("expected 401 error")
+	}
+	callsBefore := calls
+	if _, err := c.RecognizeBulk(context.Background(), []FileRecognitionContext{{RequestID: "recognition-0"}}); err == nil || calls != callsBefore {
+		t.Fatalf("expected disabled mistral provider to skip requests, calls=%d->%d err=%v", callsBefore, calls, err)
+	}
+	c.cfg.MistralAPIKey = "good-mistral"
+	status = http.StatusOK
+	rows, err = c.RecognizeBulk(context.Background(), []FileRecognitionContext{{RequestID: "recognition-0"}})
+	if err != nil || len(rows) != 1 || rows[0].Provider != "mistral" {
+		t.Fatalf("expected mistral recovery after key change: rows=%+v err=%v", rows, err)
 	}
 }
 

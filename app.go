@@ -54,7 +54,7 @@ type App struct {
 	tmdbClient                 *tmdb.Client
 	aiClient                   *ai.Client
 	aiModelsCache              []string
-	discoveredGrokModels       []string
+	discoveredMistralModels    []string
 	discoveredGroqModels       []string
 	discoveredAIModels         []string
 	aiModelsHTTPClient         *http.Client
@@ -972,6 +972,8 @@ func (a *App) getAIModelCatalog(ctx context.Context) (AIModelCatalog, error) {
 			return nil, fmt.Errorf("Gemini catalog initialization failed")
 		}
 		available := []string{}
+		filteredOut := []string{}
+		total := 0
 		for model, listErr := range genClient.Models.All(reqCtx) {
 			if err := reqCtx.Err(); err != nil {
 				return nil, err
@@ -979,12 +981,16 @@ func (a *App) getAIModelCatalog(ctx context.Context) (AIModelCatalog, error) {
 			if listErr != nil {
 				return nil, fmt.Errorf("Gemini catalog request failed")
 			}
+			total++
 			name := strings.TrimPrefix(model.Name, "models/")
 			if isUsableGeminiModel(name, model.SupportedActions) {
 				available = append(available, name)
+			} else {
+				filteredOut = append(filteredOut, name)
 			}
 		}
 		sort.Strings(available)
+		logModelCatalogFetched(reqCtx, "gemini", total, available, filteredOut)
 		a.modelsMutex.Lock()
 		a.discoveredAIModels = append([]string(nil), available...)
 		a.modelsMutex.Unlock()
@@ -1043,8 +1049,8 @@ func (a *App) fetchAIModels(ctx context.Context) ([]string, error) {
 		if cfg.GroqAPIKey != "" {
 			return a.configuredGroqModelsWith(ctx), nil
 		}
-		if cfg.GrokAPIKey != "" {
-			return a.configuredGrokModelsWith(ctx), nil
+		if cfg.MistralAPIKey != "" {
+			return a.configuredMistralModelsWith(ctx), nil
 		}
 		return nil, fmt.Errorf("no AI API key configured")
 	}

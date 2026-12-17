@@ -22,9 +22,9 @@ export function GetAppVersion():Promise<string>;
 
 export function GetEnvConfig():Promise<main.EnvDocument>;
 
-export function GetGrokModelCatalog():Promise<main.AIModelCatalog>;
-
 export function GetGroqModelCatalog():Promise<main.AIModelCatalog>;
+
+export function GetMistralModelCatalog():Promise<main.AIModelCatalog>;
 
 export function GetModelSelections():Promise<Record<string, main.ProviderModels>>;
 
