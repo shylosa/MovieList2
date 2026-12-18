@@ -252,11 +252,36 @@ func TestSlavicTransliterationTargetedScanFixes(t *testing.T) {
 	}
 
 	// Ensure English false-positive protection stays strict.
-	for _, english := range []string{"Coda", "US", "Black", "Playing", "Spider in the Web", "The Change-Up"} {
+	for _, english := range []string{
+		"Coda", "US", "Black", "Playing", "Spider in the Web", "The Change-Up",
+		"On the Line", "Warehouse 13", "Dexter", "Cloud Atlas", "Dallas Buyers Club",
+		"Goodfellas", "Pirates of the Caribbean", "Bates Motel", "Nicholas Nickleby", "Young Nicholas",
+	} {
 		for _, form := range recoveryForms(english, false) {
 			if utils.HasCyrillic(form) {
 				t.Errorf("recoveryForms(%q, false) produced Cyrillic form %q", english, form)
 			}
 		}
+		if variants := transliterationVariants(english); len(variants) > 0 {
+			t.Errorf("transliterationVariants(%q) = %q, want empty", english, variants)
+		}
+	}
+
+	// Reflexive verb endings (-las -> -лась, -tes -> -тесь) without speculative noun soft signs.
+	verbCases := []struct {
+		input string
+		want  string
+	}{
+		{"Den kogda Zemlya ostanovilas", "День когда Земля остановилась"},
+		{"Soznavajtes Fletch", "Сознавайтесь Флетч"},
+	}
+	for _, tc := range verbCases {
+		forms := manualReverseSpellings(tc.input)
+		if !slices.Contains(forms, tc.want) {
+			t.Errorf("manualReverseSpellings(%q) = %q, missing %q", tc.input, forms, tc.want)
+		}
+	}
+	if batalon := manualReverseSpellings("Batalon"); slices.Contains(batalon, "Батальон") {
+		t.Errorf("manualReverseSpellings(\"Batalon\") = %q, must not insert speculative soft sign", batalon)
 	}
 }

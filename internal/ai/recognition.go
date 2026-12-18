@@ -119,7 +119,7 @@ func (c *Client) RecognizeBulk(ctx context.Context, inputs []FileRecognitionCont
 	var payloadErr *recognitionPayloadError
 	var retry []int
 	if err == nil || errors.As(err, &payloadErr) {
-		retry = correlateRecognition(batch.ctx, engine.attempt, prepared, rows, result, states, payloadErr)
+		retry = correlateRecognition(batch.ctx, engine.currentAttempt(), prepared, rows, result, states, payloadErr)
 	}
 	if len(retry) > 0 && ctx.Err() == nil && engine.hasNext() {
 		subset := make([]FileRecognitionContext, len(retry))
@@ -137,7 +137,7 @@ func (c *Client) RecognizeBulk(ctx context.Context, inputs []FileRecognitionCont
 		if fallbackErr == nil || errors.As(fallbackErr, &fallbackPayloadErr) {
 			recovered := make([]*RecognizedTitle, len(subset))
 			recoveredStates := make([]string, len(subset))
-			correlateRecognition(batch.ctx, engine.attempt, subset, more, recovered, recoveredStates, fallbackPayloadErr)
+			correlateRecognition(batch.ctx, engine.currentAttempt(), subset, more, recovered, recoveredStates, fallbackPayloadErr)
 			for j, i := range retry {
 				if recovered[j] != nil {
 					result[i], states[i] = recovered[j], "valid"
@@ -187,7 +187,14 @@ type recognitionAttempts struct {
 	reserveStarted bool
 	lastProvider   string
 	lastErr        error
-	attempt        recognitionAttempt
+	attempt        *recognitionAttempt
+}
+
+func (a *recognitionAttempts) currentAttempt() recognitionAttempt {
+	if a.attempt == nil {
+		return recognitionAttempt{}
+	}
+	return *a.attempt
 }
 
 func (a *recognitionAttempts) hasNext() bool {

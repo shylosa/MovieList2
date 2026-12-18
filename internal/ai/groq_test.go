@@ -1,9 +1,11 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -197,5 +199,97 @@ func TestGroqUnsupportedModelSkipsJSONSchema(t *testing.T) {
 	}
 	if seenFormat != nil {
 		t.Fatalf("expected llama-3.3-70b-versatile to skip json_schema, got %+v", seenFormat)
+	}
+}
+
+func TestGroqStructuredOutputsHTTP400FreshRequestIDAndSessionCache(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	type recordedCall struct {
+		model     string
+		hasSchema bool
+	}
+	var calls []recordedCall
+	client := &Client{cfg: &config.Config{GroqAPIKey: "gsk_test"}}
+	client.groqHTTPClient = &http.Client{Transport: groqTransport(func(r *http.Request) (*http.Response, error) {
+		var payload groqChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, recordedCall{model: payload.Model, hasSchema: payload.ResponseFormat != nil})
+		if payload.Model == "openai/gpt-oss-120b" && payload.ResponseFormat != nil {
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"json_schema unsupported"}}`)),
+			}, nil
+		}
+		content := `[{"request_id":"r0","action":"propose","search_title":"The Women","year":2008}]`
+		if payload.ResponseFormat != nil {
+			content = `{"results":[{"request_id":"r0","action":"propose","candidate":null,"search_title":"The Women","year":2008}]}`
+		}
+		data, _ := json.Marshal(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"content": content}}},
+		})
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+	})}
+
+	// First batch: openai/gpt-oss-120b rejects json_schema with HTTP 400 and retries without response_format.
+	ctx1 := WithGroqModelSelection(WithModelSelection(context.Background(), nil, nil, nil), []string{"openai/gpt-oss-120b"})
+	res1, err := client.RecognizeBulk(ctx1, []FileRecognitionContext{{RequestID: "r0"}})
+	if err != nil || len(res1) != 1 || res1[0] == nil || res1[0].SearchTitle != "The Women" {
+		t.Fatalf("first RecognizeBulk failed: res=%+v err=%v", res1, err)
+	}
+	if len(calls) != 2 || !calls[0].hasSchema || calls[1].hasSchema {
+		t.Fatalf("first batch calls = %+v, want [schema=true, schema=false]", calls)
+	}
+
+	// Verify logs: two api_request_completed events with distinct api_request_ids.
+	var requestIDs []string
+	var fallbackRetryID string
+	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("invalid json log line: %v", err)
+		}
+		switch event["msg"] {
+		case "api_request_completed":
+			if event["provider"] == "groq" {
+				id, _ := event["api_request_id"].(string)
+				requestIDs = append(requestIDs, id)
+			}
+		case "groq_structured_output_fallback":
+			fallbackRetryID, _ = event["retry_api_request_id"].(string)
+		}
+	}
+	if len(requestIDs) != 2 || requestIDs[0] == "" || requestIDs[1] == "" || requestIDs[0] == requestIDs[1] {
+		t.Fatalf("expected 2 distinct non-empty api_request_ids, got %v", requestIDs)
+	}
+	if fallbackRetryID != requestIDs[1] {
+		t.Fatalf("groq_structured_output_fallback retry_api_request_id=%q, want %q", fallbackRetryID, requestIDs[1])
+	}
+
+	// Second batch on the same model must skip json_schema immediately (1 HTTP call, no HTTP 400).
+	res2, err := client.RecognizeBulk(ctx1, []FileRecognitionContext{{RequestID: "r0"}})
+	if err != nil || len(res2) != 1 || res2[0] == nil || res2[0].SearchTitle != "The Women" {
+		t.Fatalf("second RecognizeBulk failed: res=%+v err=%v", res2, err)
+	}
+	if len(calls) != 3 || calls[2].model != "openai/gpt-oss-120b" || calls[2].hasSchema {
+		t.Fatalf("second batch calls = %+v, want single call without json_schema", calls)
+	}
+
+	// Another supported model on the same client should still use json_schema (cache is per-model).
+	ctxOther := WithGroqModelSelection(WithModelSelection(context.Background(), nil, nil, nil), []string{"openai/gpt-oss-20b"})
+	res3, err := client.RecognizeBulk(ctxOther, []FileRecognitionContext{{RequestID: "r0"}})
+	if err != nil || len(res3) != 1 || res3[0] == nil || res3[0].SearchTitle != "The Women" {
+		t.Fatalf("other model RecognizeBulk failed: res=%+v err=%v", res3, err)
+	}
+	if len(calls) != 4 || calls[3].model != "openai/gpt-oss-20b" || !calls[3].hasSchema {
+		t.Fatalf("other model calls = %+v, want json_schema enabled", calls)
 	}
 }

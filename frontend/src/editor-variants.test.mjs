@@ -14,7 +14,7 @@ const node = (tag, className, textContent) => ({
 });
 const context = vm.createContext({
     editorActiveFilename: '', editorVariants: null, updateEditorVariants: null, repairingFilename: '',
-    hintsCache: {}, mediaTypesCache: {}, individualFixCandidates: new Map(),
+    hintsCache: {}, mediaTypesCache: {},
     editorElement: node, candidateSearchPayload, candidateStatus,
     renderEditorCandidate: (filename, candidate) => ({filename, id: candidate.tmdb_id}),
     SearchTMDBVariants: payload => new Promise((resolve, reject) => pending.push({payload, resolve, reject})),
@@ -28,6 +28,11 @@ for (const caller of ['async function loadMovies(', 'function refreshRepairViews
     assert.match(source.slice(source.indexOf(caller), source.indexOf('\n}', source.indexOf(caller))), /renderEditorInspector\(\)/);
 }
 assert.match(source.slice(source.indexOf('function renderEditorInspector('), source.indexOf('function clearEditorVariants(')), /mountEditorVariants\(movie\.filename, candidatesButton, candidatesPanel\)/);
+const inspectorBody = source.slice(source.indexOf('function renderEditorInspector('), source.indexOf('function clearEditorVariants('));
+assert.match(inspectorBody, /Назва, рік або підказка \(наприклад: Жінки, 2008 або 2008\)/);
+assert.match(inspectorBody, /event\.key === 'Enter'/);
+assert.doesNotMatch(inspectorBody, /Виправити запис|runIndividualFix|FixIndividual/);
+assert.doesNotMatch(source, /movie-ai-fix|FixIndividual|runIndividualFix/);
 
 const mount = filename => {
     const button = node('button');
@@ -68,6 +73,15 @@ await newer;
 reply(oldReply, 43);
 await older;
 assert.deepEqual(view.ids(), [['A.mkv', 92]]);
+
+context.hintsCache['A.mkv'] = '2008';
+context.clearEditorVariants('A.mkv');
+const yearOnly = view.button.onclick();
+const yearReply = pending.shift();
+assert.equal(yearReply.payload.title, '2008');
+reply(yearReply, 12154);
+await yearOnly;
+assert.deepEqual(view.ids(), [['A.mkv', 12154]]);
 
 const beforeSwitch = view.button.onclick();
 const aReply = pending.shift();

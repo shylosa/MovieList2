@@ -97,6 +97,7 @@ type fileRecognition struct {
 	dualTitle           bool
 	yearRole            string
 	preRecoveryObserved bool
+	ruFallbackDone      bool
 }
 
 type recognitionDecision struct {
@@ -305,12 +306,12 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 				}
 				decision = r.choose()
 			}
-			if decision.unresolved != "" || decision.winner != nil && decision.review == "" {
+			if r.terminalUnresolved(decision) || decision.winner != nil && decision.review == "" {
 				return decision, nil
 			}
 			var err error
 			decision, err = r.recoverTitle(decision)
-			if err != nil || decision.unresolved != "" || decision.winner != nil && decision.review == "" {
+			if err != nil || r.terminalUnresolved(decision) || decision.winner != nil && decision.review == "" {
 				return decision, err
 			}
 		}
@@ -331,7 +332,7 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 			return decision, err
 		}
 		decision = r.choose()
-		if decision.winner != nil || decision.unresolved != "" {
+		if decision.winner != nil || r.terminalUnresolved(decision) {
 			return decision, nil
 		}
 	}
@@ -346,7 +347,7 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 		return decision, err
 	}
 	decision = r.choose()
-	if decision.unresolved != "" || (decision.winner != nil && decision.winner.proof.class >= titleExact) {
+	if r.terminalUnresolved(decision) || (decision.winner != nil && decision.winner.proof.class >= titleExact) {
 		return decision, nil
 	}
 
@@ -368,11 +369,12 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 			return decision, err
 		}
 		decision = r.choose()
-		if decision.unresolved != "" || (decision.winner != nil && decision.winner.proof.class >= titleExact) {
+		if r.terminalUnresolved(decision) || (decision.winner != nil && decision.winner.proof.class >= titleExact) {
 			return decision, nil
 		}
 	}
 
+	r.ruFallbackDone = true
 	if key, ok := r.localeFallback(); ok && (decision.winner == nil || decision.winner.proof.class < titleExact) {
 		key.locale = "ru-RU"
 		key.year = 0
@@ -394,6 +396,19 @@ func (r *fileRecognition) addQuery(query titleQuery) {
 	if !slices.Contains(r.queries, query) {
 		r.queries = append(r.queries, query)
 	}
+}
+
+// terminalUnresolved prevents premature AutomaticCountryRejection when
+// targetYear == 0 and a Cyrillic search still has pending fallback steps
+// (other media type or ru-RU search) that may surface valid non-RU candidates.
+func (r *fileRecognition) terminalUnresolved(d recognitionDecision) bool {
+	if d.unresolved == "" {
+		return false
+	}
+	if d.unresolved == AutomaticCountryRejection && r.targetYear == 0 && !r.ruFallbackDone && len(r.ukSearches) > 0 {
+		return false
+	}
+	return true
 }
 
 func (r *fileRecognition) search(kind MediaType, query titleQuery, year int) error {

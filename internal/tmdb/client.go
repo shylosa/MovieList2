@@ -435,7 +435,7 @@ func isLikelySlavicTransliteration(title string) (int, []string) {
 				add(marker, 2)
 			}
 		}
-		for _, suffix := range []string{"nyi", "aya", "ogo", "enie", "yi", "yj", "iy", "ij", "yy", "oe", "oj"} {
+		for _, suffix := range []string{"nyi", "aya", "ogo", "enie", "yi", "yj", "iy", "ij", "yy", "oe", "oj", "jtes"} {
 			if strings.HasSuffix(word, suffix) {
 				add("-"+suffix, 2)
 			}
@@ -530,6 +530,7 @@ var manualAdjective = regexp.MustCompile(`(?i)n(?:yiy|yi)\b`)
 var manualCEnding = regexp.MustCompile(`(?i)ec\b`)
 var manualInfinitive = regexp.MustCompile(`(?i)([aeiy]t)\b`)
 var manualReflexiveTSYA = regexp.MustCompile(`(?i)ts(?:ya|ja)\b`)
+var manualReflexiveVerb = regexp.MustCompile(`(?i)([a-z][aeiouy]las|[a-z]*(?:[aeiouy]j|[a-z][aeiouy])tes)\b`)
 var manualSoftTM = regexp.MustCompile(`(?i)\b(t)(m[auy])\b`)
 var manualCHJE = regexp.MustCompile(`(?i)chje`)
 var manualTechnicalTitle = regexp.MustCompile(`(?i)^(?:tt\d{7,10}|(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?)(?:[ -]+(?:mkv|mp4|avi|mov|1080p|720p|2160p|4k|x26[45]|h26[45]|hevc|av1|web[ -]?dl|webrip|bdrip|hdtv|hdrip|sample|trailer|extras?))*)$`)
@@ -553,9 +554,16 @@ func manualReverseSpellings(title string) []string {
 	primary := latinToCyrillic(manualCHJE.ReplaceAllStringFunc(source, func(match string) string {
 		return match[:1] + "he"
 	}))
+	activeSource := source
 	alternate := softSignTransliteration(source)
 	if withSoftSign := manualSoftTM.ReplaceAllString(source, "${1}'${2}"); withSoftSign != source {
 		alternate, primary = primary, latinToCyrillic(withSoftSign)
+		activeSource = withSoftSign
+	} else if withSoftVerb := manualReflexiveVerb.ReplaceAllString(source, "${1}'"); withSoftVerb != source {
+		alternate, primary = primary, latinToCyrillic(manualCHJE.ReplaceAllStringFunc(withSoftVerb, func(match string) string {
+			return match[:1] + "he"
+		}))
+		activeSource = withSoftVerb
 	}
 	if alternate == "" {
 		if withSoftSign := applyManualInfinitive(source); withSoftSign != "" {
@@ -583,8 +591,8 @@ func manualReverseSpellings(title string) []string {
 			alternate = folded
 		}
 	}
-	if alternate == "" && score > 0 {
-		if altSource := reverseCSpelling(source); altSource != "" {
+	if (alternate == "" || activeSource != source) && score > 0 {
+		if altSource := reverseCSpelling(activeSource); altSource != "" {
 			alternate = latinToCyrillic(manualCHJE.ReplaceAllStringFunc(altSource, func(match string) string {
 				return match[:1] + "he"
 			}))

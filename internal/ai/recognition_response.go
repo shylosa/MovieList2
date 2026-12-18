@@ -38,7 +38,7 @@ type recognitionAttempt struct {
 }
 
 func (a *recognitionAttempts) attemptContext(ctx context.Context, inputs []FileRecognitionContext, provider, model string, technical bool) context.Context {
-	attempt := recognitionAttempt{id: utils.NewLogID(), provider: provider, model: model, technical: technical}
+	attempt := &recognitionAttempt{id: utils.NewLogID(), provider: provider, model: model, technical: technical}
 	a.attempt = attempt
 	ctx = context.WithValue(utils.WithAPIRequestID(ctx, attempt.id), recognitionAttemptKey{}, attempt)
 	if !utils.LoggerWithTrace(ctx).Enabled(ctx, slog.LevelDebug) {
@@ -49,7 +49,7 @@ func (a *recognitionAttempts) attemptContext(ctx context.Context, inputs []FileR
 		for _, option := range input.Candidates {
 			options = append(options, option.Identity)
 		}
-		logger := utils.LoggerWithTrace(recognitionSlotContext(ctx, attempt, input.RequestID))
+		logger := utils.LoggerWithTrace(recognitionSlotContext(ctx, *attempt, input.RequestID))
 		logger.Debug("ai_recognition_input", "request_id", utils.DiagnosticText(input.RequestID),
 			"clean_title", utils.DiagnosticText(input.CleanTitle), "transliterated_hint", utils.DiagnosticText(input.TransliteratedHint),
 			"folder_title", utils.DiagnosticText(input.ParentDir), "year", input.Year, "year_role", input.YearRole,
@@ -82,7 +82,10 @@ func recognitionSlotContext(ctx context.Context, attempt recognitionAttempt, id 
 }
 
 func decodeRecognition(ctx context.Context, raw string) ([]RecognizedTitle, error) {
-	attempt, _ := ctx.Value(recognitionAttemptKey{}).(recognitionAttempt)
+	var attempt recognitionAttempt
+	if ptr, ok := ctx.Value(recognitionAttemptKey{}).(*recognitionAttempt); ok && ptr != nil {
+		attempt = *ptr
+	}
 	logger := utils.LoggerWithTrace(recognitionSlotContext(ctx, attempt, ""))
 	logger.Info("ai_recognition_payload", "response_bytes", len(raw))
 	rows, err := parseRecognizeResponse(raw)

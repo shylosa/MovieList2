@@ -145,5 +145,55 @@
     "expected_media_type": "movie",
     "expected_strict_tv": false,
     "expected_recovery_forms": ["Отель Гранд Будапешт"]
+  },
+  {
+    "name": "title_word_line_not_truncated",
+    "filename": "On.the.Line.2022.1080p.WEB-DL.mkv",
+    "expected_clean_title": "On the Line",
+    "expected_year": 2022,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "leading_collection_index_stripped",
+    "filename": "01 - Агент Джонни Инглиш.mkv",
+    "expected_clean_title": "Агент Джонни Инглиш",
+    "expected_media_type": "movie",
+    "expected_strict_tv": false
+  },
+  {
+    "name": "tv_trailing_part_suffix_stripped",
+    "filename": "Warehouse 13 -02.mkv",
+    "expected_clean_title": "Warehouse 13",
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "duplicated_folder_file_title_collapsed",
+    "filename": "Dexter.Dexter.S01.mkv",
+    "expected_clean_title": "Dexter",
+    "expected_media_type": "tv",
+    "expected_strict_tv": true,
+    "forbid_recovery_forms": true
+  },
+  {
+    "name": "slavic_translit_reflexive_verb_las",
+    "filename": "Den.kogda.Zemlya.ostanovilas.2008.BDRip.mkv",
+    "expected_clean_title": "Den kogda Zemlya ostanovilas",
+    "expected_year": 2008,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "expected_recovery_forms": ["День когда Земля остановилась"]
+  },
+  {
+    "name": "slavic_translit_reflexive_verb_tes",
+    "filename": "Soznavajtes.Fletch.2022.WEB-DL.mkv",
+    "expected_clean_title": "Soznavajtes Fletch",
+    "expected_year": 2022,
+    "expected_media_type": "movie",
+    "expected_strict_tv": false,
+    "expected_recovery_forms": ["Сознавайтесь Флетч"]
   }
 ]

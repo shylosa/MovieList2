@@ -19,6 +19,7 @@ import (
 
 // ManualSearch holds the best unconsumed second page for one Variants operation.
 type ManualSearch struct {
+	QueryYear      int
 	next           searchKey
 	strength       int
 	reliable       bool
@@ -117,6 +118,10 @@ func (c *Client) SearchManualCandidates(ctx context.Context, title string, year 
 			}
 		}
 	}
+	queryYear := 0
+	if manual != nil && manual.QueryYear > 0 {
+		queryYear = manual.QueryYear
+	}
 	stopReason := "locales_exhausted"
 	var searchErr error
 searchQueries:
@@ -126,7 +131,7 @@ searchQueries:
 			reliable := false
 			for _, kind := range types {
 				if manual != nil {
-					key := (searchKey{kind: kind, query: query, locale: language}).index()
+					key := (searchKey{kind: kind, query: query, locale: language, year: queryYear}).index()
 					if manual.seen == nil {
 						manual.seen = make(map[searchKey]bool)
 					}
@@ -140,8 +145,8 @@ searchQueries:
 				if err := ctx.Err(); err != nil {
 					return out, err
 				}
-				searchCtx := newTypedSearch(ctx, kind, query, language, 0, year)
-				page, err := c.readTypedPage(searchCtx, kind, query, language, 0, false, 1)
+				searchCtx := newTypedSearch(ctx, kind, query, language, queryYear, year)
+				page, err := c.readTypedPage(searchCtx, kind, query, language, queryYear, false, 1)
 				if manual != nil {
 					manual.executed++
 					manual.rows += len(page.Results)
@@ -167,7 +172,7 @@ searchQueries:
 					out = append(out, candidate)
 				}
 				if manual != nil && page.TotalPages > 1 && (manual.next.query == "" || strength > manual.strength) {
-					manual.next, manual.strength = searchKey{kind: kind, query: query, locale: language}, strength
+					manual.next, manual.strength = searchKey{kind: kind, query: query, locale: language, year: queryYear}, strength
 				}
 			}
 			if reliable {
@@ -236,9 +241,9 @@ func (c *Client) SearchManualNextPage(ctx context.Context, manual *ManualSearch,
 		utils.LoggerWithTrace(ctx).Debug("candidate_search_pagination_skipped", "reason_code", reason)
 		return nil, ctx.Err()
 	}
-	ctx = newTypedSearch(ctx, key.kind, key.query, key.locale, 0, year)
+	ctx = newTypedSearch(ctx, key.kind, key.query, key.locale, key.year, year)
 	utils.LoggerWithTrace(ctx).Info("candidate_search_pagination", "page", 2, "media_type", key.kind)
-	page, err := c.readTypedPage(ctx, key.kind, key.query, key.locale, 0, false, 2)
+	page, err := c.readTypedPage(ctx, key.kind, key.query, key.locale, key.year, false, 2)
 	manual.executed++
 	manual.rows += len(page.Results)
 	if err != nil {
@@ -798,6 +803,20 @@ func deterministicVerificationScore(score int) float64 {
 
 // TitleSimilarity повертає Jaro-Winkler схожість нормалізованих назв (0.0–1.0).
 func TitleSimilarity(a, b string) float64 {
+	best := normalizedTitleSimilarity(a, b)
+	if best == 1 {
+		return 1
+	}
+	if first, second := bilingualTitleParts(a); first != "" {
+		best = max(best, normalizedTitleSimilarity(first, b), normalizedTitleSimilarity(second, b))
+	}
+	if first, second := bilingualTitleParts(b); first != "" {
+		best = max(best, normalizedTitleSimilarity(a, first), normalizedTitleSimilarity(a, second))
+	}
+	return best
+}
+
+func normalizedTitleSimilarity(a, b string) float64 {
 	a = normalizeForCompare(a)
 	b = normalizeForCompare(b)
 	if a == "" || b == "" {
@@ -813,7 +832,7 @@ func TitleSimilarity(a, b string) float64 {
 }
 
 var (
-	reQuality             = regexp.MustCompile(`(?i)\b(1080p|720p|2160p|4k|8k|HDRip|BDRip|WEB[ ._-]DL(?:Rip)?|WEBRip|HDTV|HDTVRip|CAMRip|TS|DVDScr|DVDRip|BluRay|HDRezka|Line|\d{3,4}Mb)\b`)
+	reQuality             = regexp.MustCompile(`(?i)\b(1080p|720p|2160p|4k|8k|HDRip|BDRip|WEB[ ._-]DL(?:Rip)?|WEBRip|HDTV|HDTVRip|CAMRip|TS|DVDScr|DVDRip|BluRay|HDRezka|LINE[ ._-]+Audio|\d{3,4}Mb)\b`)
 	reCodec               = regexp.MustCompile(`(?i)\b(x264|x265|h264|h265|HEVC|AV1|AVC|XviD)\b`)
 	reAudio               = regexp.MustCompile(`(?i)\b(AAC|DTS|AC3|DDP5\.1|Atmos|Dub|UkrDub|RusDub|MVO|DUB|AVO|L1|L2)\b`)
 	reRelease             = regexp.MustCompile(`(?i)(-?seleZen|-?ivanes|-?RG[[:alnum:]]*|-?NNMClub|\bUkr\b|\bRus\b|\bEng\b|\[TC\])`)

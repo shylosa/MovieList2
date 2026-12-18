@@ -670,11 +670,13 @@ func (r *fileRecognition) plausibleAISelection(p *recognitionCandidate) bool {
 		}
 		reason := ""
 		if other.verified() && other.proof.class >= titleTransliterated && r.movieYear(other) != yearIncompatible {
+			blockedVeto := other.country == countryBlocked && r.targetYear > 0 && r.authoritativeCountryBlock(other) &&
+				!(r.movieYear(p) == yearExact && other.year != r.targetYear) && r.compare(other, p, false) >= 0
 			switch {
-			case r.featureOutranksShort(other, p) || r.compare(other, p, true) > 0 ||
-				other.country == countryBlocked && r.compare(other, p, false) >= 0:
+			case r.featureOutranksShort(other, p) || r.compare(other, p, true) > 0 || blockedVeto:
 				contradicted, reason = true, "stronger_verified_competitor"
-			case r.compare(other, p, true) == 0:
+			case r.compare(other, p, true) == 0 ||
+				(other.country == countryBlocked && r.targetYear == 0 && !r.featureOutranksShort(p, other) && r.compare(other, p, false) >= 0):
 				equivalent, reason = true, "equivalent_verified_competitor"
 			}
 		} else if !other.verified() && other.eligible && other.direct.class >= p.proof.class &&

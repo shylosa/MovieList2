@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -234,7 +236,7 @@ func TestSearchTMDBCandidatesRestoresSoftSignInFilenameFallback(t *testing.T) {
 	app := NewApp()
 	app.ctx, app.db, app.tmdbClient = ctx, db, client
 	got, err := app.SearchTMDBCandidates(CandidateSearchRequest{
-		Filename: "Genialnyj.plan.2026.mkv", Title: "Геніальний план", MediaType: "movie",
+		Filename: "Genialnyj.plan.2026.mkv", Title: "", MediaType: "movie",
 	})
 	if err != nil || len(got) != 1 || got[0].TMDBID != 1561726 || got[0].MediaType != tmdb.MediaTypeMovie {
 		t.Fatalf("candidates = %+v, %v; want movie:1561726", got, err)
@@ -535,15 +537,15 @@ func TestCandidateSearchQueriesAreCleanAndDeterministic(t *testing.T) {
 
 func TestCandidateSearchQueriesPreferManualThenStoredTitle(t *testing.T) {
 	current := &storage.Movie{TmdbID: 62476, TitleEN: "The Bureau", TitleUA: "Бюро легенд", Year: "2015", MediaType: "tv"}
-	queries := candidateSearchQueries("Le Bureau des légendes", "Bjuro legend.08.avi", current)
-	want := []candidateQuery{{"manual", "Le Bureau des légendes"}, {"stored_title", "The Bureau"}, {"stored_title", "Бюро легенд"}, {"filename", "Bjuro legend"}}
-	if len(queries) != len(want) {
-		t.Fatalf("queries=%+v", queries)
+	manualOnly := candidateSearchQueries("Le Bureau des légendes", "Bjuro legend.08.avi", current)
+	wantManual := []candidateQuery{{"manual", "Le Bureau des légendes"}}
+	if !slices.Equal(manualOnly, wantManual) {
+		t.Fatalf("explicit queries=%+v want %+v", manualOnly, wantManual)
 	}
-	for i := range want {
-		if queries[i] != want[i] {
-			t.Fatalf("queries[%d]=%+v want %+v", i, queries[i], want[i])
-		}
+	autoQueries := candidateSearchQueries("", "Bjuro legend.08.avi", current)
+	wantAuto := []candidateQuery{{"stored_title", "The Bureau"}, {"stored_title", "Бюро легенд"}, {"filename", "Bjuro legend"}}
+	if !slices.Equal(autoQueries, wantAuto) {
+		t.Fatalf("auto queries=%+v want %+v", autoQueries, wantAuto)
 	}
 	if year := candidateSearchYear(0, current); year != 2015 {
 		t.Fatalf("candidate year=%d", year)
@@ -743,6 +745,351 @@ func TestSearchTMDBVariantsCyrillicYoFallback(t *testing.T) {
 				return c.TMDBID == tc.wantID && c.MediaType == tmdb.MediaTypeMovie
 			}) {
 				t.Fatalf("expected candidate %d (%s), got %+v", tc.wantID, tc.matchTitle, result.Candidates)
+			}
+		})
+	}
+}
+
+func TestParseManualCandidateInput(t *testing.T) {
+	cases := []struct {
+		name           string
+		filename       string
+		rawTitle       string
+		wantTitle      string
+		wantYear       int
+		wantExplicit   bool
+		wantRefinement bool
+		wantBareSplit  bool
+	}{
+		{
+			name:           "standalone_year_refines_cyrillic_filename",
+			filename:       "Женщины.avi",
+			rawTitle:       "2008",
+			wantTitle:      "Женщины",
+			wantYear:       2008,
+			wantExplicit:   true,
+			wantRefinement: true,
+		},
+		{
+			name:           "standalone_year_refines_tv_filename",
+			filename:       "Ghosts.S01.mkv",
+			rawTitle:       "2021",
+			wantTitle:      "Ghosts",
+			wantYear:       2021,
+			wantExplicit:   true,
+			wantRefinement: true,
+		},
+		{
+			name:         "standalone_year_equals_filename_literal_title",
+			filename:     "1917.mkv",
+			rawTitle:     "1917",
+			wantTitle:    "1917",
+			wantYear:     0,
+			wantExplicit: true,
+		},
+		{
+			name:         "standalone_year_empty_filename_literal_title",
+			filename:     ".mkv",
+			rawTitle:     "1917",
+			wantTitle:    "1917",
+			wantYear:     0,
+			wantExplicit: true,
+		},
+		{
+			name:         "comma_separated_title_year",
+			filename:     "Женщины.avi",
+			rawTitle:     "Женщины, 2008",
+			wantTitle:    "Женщины",
+			wantYear:     2008,
+			wantExplicit: true,
+		},
+		{
+			name:         "parenthesized_title_year",
+			filename:     "Женщины.avi",
+			rawTitle:     "The Women (2008)",
+			wantTitle:    "The Women",
+			wantYear:     2008,
+			wantExplicit: true,
+		},
+		{
+			name:          "bare_trailing_year",
+			filename:      "Женщины.avi",
+			rawTitle:      "Женщины 2008",
+			wantTitle:     "Женщины",
+			wantYear:      2008,
+			wantExplicit:  true,
+			wantBareSplit: true,
+		},
+		{
+			name:         "numeric_title_with_comma_year",
+			filename:     "1917.mkv",
+			rawTitle:     "1917, 2019",
+			wantTitle:    "1917",
+			wantYear:     2019,
+			wantExplicit: true,
+		},
+		{
+			name:         "future_year_stays_in_title",
+			filename:     "Blade.Runner.mkv",
+			rawTitle:     "Blade Runner 2049",
+			wantTitle:    "Blade Runner 2049",
+			wantYear:     0,
+			wantExplicit: true,
+		},
+		{
+			name:          "bare_plausible_year_in_title_marks_bare_split",
+			filename:      "Wonder.Woman.mkv",
+			rawTitle:      "Wonder Woman 1984",
+			wantTitle:     "Wonder Woman",
+			wantYear:      1984,
+			wantExplicit:  true,
+			wantBareSplit: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed := tmdb.ParseFilename(tc.filename)
+			got := parseManualCandidateInput(tc.rawTitle, tc.filename, parsed)
+			if got.title != tc.wantTitle || got.year != tc.wantYear ||
+				got.explicit != tc.wantExplicit || got.yearRefinement != tc.wantRefinement ||
+				got.bareYearSplit != tc.wantBareSplit {
+				t.Fatalf("parseManualCandidateInput(%q, %q) = %+v, want title=%q year=%d explicit=%t refinement=%t bareSplit=%t",
+					tc.rawTitle, tc.filename, got, tc.wantTitle, tc.wantYear, tc.wantExplicit, tc.wantRefinement, tc.wantBareSplit)
+			}
+		})
+	}
+}
+
+func TestSearchTMDBVariantsManualYearAndStandaloneRefinement(t *testing.T) {
+	t.Run("comma_year_and_standalone_year_send_year_filter_without_bare_noise", func(t *testing.T) {
+		for _, input := range []string{"Женщины, 2008", "2008"} {
+			t.Run(input, func(t *testing.T) {
+				a, _ := newTestAppDB(t, nil)
+				a.ctx = t.Context()
+				a.tmdbClient = tmdb.NewClient(a.cfg)
+				t.Cleanup(a.tmdbClient.Close)
+
+				var seenQueries []string
+				a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					q := req.URL.Query()
+					query := q.Get("query")
+					yearParam := q.Get("year")
+					if req.URL.Path == "/3/search/tv" {
+						yearParam = q.Get("first_air_date_year")
+					}
+					seenQueries = append(seenQueries, req.URL.Path+"|"+query+"|"+yearParam)
+					if query == "2008" {
+						t.Errorf("must not search literal title %q", query)
+					}
+					if yearParam != "2008" {
+						t.Errorf("expected year filter 2008 on manual search, got query=%q year=%q path=%s", query, yearParam, req.URL.Path)
+					}
+					if req.URL.Path == "/3/search/movie" && query == "Женщины" && yearParam == "2008" {
+						return fixtureResponse(`{"results":[{"id":12154,"title":"Женщины","original_title":"The Women","release_date":"2008-09-12","vote_count":420}]}`)
+					}
+					return fixtureResponse(`{"results":[]}`)
+				}))
+
+				res, err := a.SearchTMDBVariants(CandidateSearchRequest{
+					Filename:  "Женщины.avi",
+					Title:     input,
+					MediaType: "auto",
+				})
+				if err != nil {
+					t.Fatalf("SearchTMDBVariants error: %v", err)
+				}
+				if len(res.Candidates) != 1 || res.Candidates[0].TMDBID != 12154 || res.Candidates[0].Year != 2008 {
+					t.Fatalf("candidates=%+v queries=%v, want movie:12154 (2008)", res.Candidates, seenQueries)
+				}
+			})
+		}
+	})
+
+	t.Run("standalone_year_matching_filename_searches_literal_title", func(t *testing.T) {
+		a, _ := newTestAppDB(t, nil)
+		a.ctx = t.Context()
+		a.tmdbClient = tmdb.NewClient(a.cfg)
+		t.Cleanup(a.tmdbClient.Close)
+
+		a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			q := req.URL.Query()
+			if q.Get("query") != "1917" {
+				t.Errorf("expected literal query 1917, got %q", q.Get("query"))
+			}
+			if q.Has("year") || q.Has("first_air_date_year") {
+				t.Errorf("unexpected year filter for literal title 1917: %s", req.URL.RawQuery)
+			}
+			if req.URL.Path == "/3/search/movie" {
+				return fixtureResponse(`{"results":[{"id":530915,"title":"1917","original_title":"1917","release_date":"2019-12-25","vote_count":12000}]}`)
+			}
+			return fixtureResponse(`{"results":[]}`)
+		}))
+
+		res, err := a.SearchTMDBVariants(CandidateSearchRequest{
+			Filename:  "1917.mkv",
+			Title:     "1917",
+			MediaType: "movie",
+		})
+		if err != nil || len(res.Candidates) != 1 || res.Candidates[0].TMDBID != 530915 {
+			t.Fatalf("res=%+v err=%v, want movie:530915", res, err)
+		}
+	})
+
+	t.Run("bare_trailing_year_retries_unsplit_query_on_zero_hits", func(t *testing.T) {
+		a, _ := newTestAppDB(t, nil)
+		a.ctx = t.Context()
+		a.tmdbClient = tmdb.NewClient(a.cfg)
+		t.Cleanup(a.tmdbClient.Close)
+
+		var seen []string
+		a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			q := req.URL.Query()
+			seen = append(seen, q.Get("query")+"|"+q.Get("year"))
+			if q.Get("query") == "Wonder Woman 1984" && q.Get("year") == "" {
+				return fixtureResponse(`{"results":[{"id":464052,"title":"Wonder Woman 1984","original_title":"Wonder Woman 1984","release_date":"2020-12-16","vote_count":8500}]}`)
+			}
+			return fixtureResponse(`{"results":[]}`)
+		}))
+
+		res, err := a.SearchTMDBVariants(CandidateSearchRequest{
+			Filename:  "WW84.mkv",
+			Title:     "Wonder Woman 1984",
+			MediaType: "movie",
+		})
+		if err != nil || len(res.Candidates) != 1 || res.Candidates[0].TMDBID != 464052 {
+			t.Fatalf("res=%+v seen=%v err=%v, want movie:464052", res, seen, err)
+		}
+		if !slices.Contains(seen, "Wonder Woman|1984") || !slices.Contains(seen, "Wonder Woman 1984|") {
+			t.Fatalf("expected split attempt then unsplit retry, got %v", seen)
+		}
+	})
+
+	t.Run("future_year_blade_runner_2049_not_split", func(t *testing.T) {
+		a, _ := newTestAppDB(t, nil)
+		a.ctx = t.Context()
+		a.tmdbClient = tmdb.NewClient(a.cfg)
+		t.Cleanup(a.tmdbClient.Close)
+
+		a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			q := req.URL.Query()
+			if q.Get("query") != "Blade Runner 2049" || q.Has("year") {
+				t.Errorf("unexpected query=%q raw=%s", q.Get("query"), req.URL.RawQuery)
+			}
+			return fixtureResponse(`{"results":[{"id":335984,"title":"Blade Runner 2049","original_title":"Blade Runner 2049","release_date":"2017-10-04","vote_count":13000}]}`)
+		}))
+
+		res, err := a.SearchTMDBVariants(CandidateSearchRequest{
+			Filename:  "BR.mkv",
+			Title:     "Blade Runner 2049",
+			MediaType: "movie",
+		})
+		if err != nil || len(res.Candidates) != 1 || res.Candidates[0].TMDBID != 335984 {
+			t.Fatalf("res=%+v err=%v, want movie:335984", res, err)
+		}
+	})
+}
+
+func TestSearchTMDBVariantsManualAIFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		filename       string
+		input          string
+		wantAIQuery    string
+		wantAIYear     int
+		proposedTitle  string
+		proposedYear   int
+		wantTMDBID     int
+		forbiddenQuery string
+	}{
+		{
+			name:           "manual_hint_zero_tmdb_hits_escalates_to_ai_without_bare_filename",
+			filename:       "Женщины.avi",
+			input:          "Жинки ремейк, 2008",
+			wantAIQuery:    "Жинки ремейк",
+			wantAIYear:     2008,
+			proposedTitle:  "The Women",
+			proposedYear:   2008,
+			wantTMDBID:     12154,
+			forbiddenQuery: "Женщины|",
+		},
+		{
+			name:           "standalone_year_zero_tmdb_hits_escalates_to_ai_without_bare_filename",
+			filename:       "Женщины.avi",
+			input:          "2008",
+			wantAIQuery:    "Женщины",
+			wantAIYear:     2008,
+			proposedTitle:  "The Women",
+			proposedYear:   2008,
+			wantTMDBID:     12154,
+			forbiddenQuery: "Женщины|",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestAppDB(t, nil)
+			a.ctx = t.Context()
+			a.cfg.TMDBAPIKey = "fixture"
+			a.cfg.GeminiAPIKey = "fixture"
+			a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
+			a.tmdbClient = tmdb.NewClient(a.cfg)
+			t.Cleanup(a.tmdbClient.Close)
+
+			var aiCalls int
+			var aiPrompt string
+			aiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				aiCalls++
+				body, _ := io.ReadAll(r.Body)
+				aiPrompt = string(body)
+				year := tc.proposedYear
+				payload, _ := json.Marshal([]ai.RecognizedTitle{{
+					RequestID:   "manual-candidate-0",
+					Action:      "propose",
+					SearchTitle: tc.proposedTitle,
+					Year:        &year,
+				}})
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, payload)
+			}))
+			defer aiServer.Close()
+			t.Setenv("GOOGLE_GEMINI_BASE_URL", aiServer.URL)
+			a.aiClient = ai.NewClient(a.cfg)
+			t.Cleanup(a.aiClient.Close)
+
+			var tmdbCalls []string
+			a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				q := req.URL.Query()
+				query := q.Get("query")
+				yearParam := q.Get("year")
+				if req.URL.Path == "/3/search/tv" {
+					yearParam = q.Get("first_air_date_year")
+				}
+				entry := query + "|" + yearParam
+				tmdbCalls = append(tmdbCalls, entry)
+				if entry == tc.forbiddenQuery {
+					t.Errorf("fell back to bare unfiltered filename query %q", entry)
+				}
+				if req.URL.Path == "/3/search/movie" && query == tc.proposedTitle && yearParam == strconv.Itoa(tc.proposedYear) {
+					return fixtureResponse(fmt.Sprintf(`{"results":[{"id":%d,"title":%q,"original_title":%q,"release_date":"%d-09-12","vote_count":420}]}`,
+						tc.wantTMDBID, tc.proposedTitle, tc.proposedTitle, tc.proposedYear))
+				}
+				return fixtureResponse(`{"results":[]}`)
+			}))
+
+			res, err := a.SearchTMDBVariants(CandidateSearchRequest{
+				Filename:  tc.filename,
+				Title:     tc.input,
+				MediaType: "movie",
+			})
+			if err != nil {
+				t.Fatalf("SearchTMDBVariants error: %v", err)
+			}
+			if aiCalls != 1 {
+				t.Fatalf("aiCalls=%d, want 1", aiCalls)
+			}
+			if !strings.Contains(aiPrompt, tc.wantAIQuery) || !strings.Contains(aiPrompt, strconv.Itoa(tc.wantAIYear)) {
+				t.Fatalf("AI prompt missing expected query/year (%q, %d): %s", tc.wantAIQuery, tc.wantAIYear, aiPrompt)
+			}
+			if len(res.Candidates) != 1 || res.Candidates[0].TMDBID != tc.wantTMDBID {
+				t.Fatalf("candidates=%+v tmdbCalls=%v, want movie:%d", res.Candidates, tmdbCalls, tc.wantTMDBID)
 			}
 		})
 	}

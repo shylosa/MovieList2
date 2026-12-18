@@ -95,12 +95,15 @@ type AIModelCatalog struct {
 }
 
 var (
-	reTMDBURL              = regexp.MustCompile(`themoviedb\.org/(movie|tv)/(\d+)`)
-	reTMDBOpenPath         = regexp.MustCompile(`^/(movie|tv)/([0-9]+)$`)
-	reTMDBID               = regexp.MustCompile(`^\d{5,}$`) // TMDB IDs: мін. 5 цифр, щоб не сплутати з роком
-	reIMDBHint             = regexp.MustCompile(`(?i)(?:imdb\.com/title/)?(tt\d{7,10})`)
-	candidateWeakEpisodeRE = regexp.MustCompile(`(?:^|\s)\d{1,3}(?:$|\s)`)
-	candidateSpaceRE       = regexp.MustCompile(`\s{2,}`)
+	reTMDBURL                = regexp.MustCompile(`themoviedb\.org/(movie|tv)/(\d+)`)
+	reTMDBOpenPath           = regexp.MustCompile(`^/(movie|tv)/([0-9]+)$`)
+	reTMDBID                 = regexp.MustCompile(`^\d{5,}$`) // TMDB IDs: мін. 5 цифр, щоб не сплутати з роком
+	reIMDBHint               = regexp.MustCompile(`(?i)(?:imdb\.com/title/)?(tt\d{7,10})`)
+	candidateWeakEpisodeRE   = regexp.MustCompile(`(?:^|\s)\d{1,3}(?:$|\s)`)
+	candidateSpaceRE         = regexp.MustCompile(`\s{2,}`)
+	manualStandaloneYearRE   = regexp.MustCompile(`^\s*[\(\[]?\s*(\d{4})\s*[\)\]]?\s*$`)
+	manualDelimitedYearRE    = regexp.MustCompile(`^(.*?)(?:\s*(?:[,;/]\s*|\s+[-–—]\s*)[\(\[]?(\d{4})[\)\]]?|\s*[\(\[](\d{4})[\)\]])\s*[,;/\-–—]*\s*$`)
+	manualBareTrailingYearRE = regexp.MustCompile(`^(.*?)\s+(\d{4})\s*$`)
 )
 
 func NewApp() *App {
@@ -1438,7 +1441,7 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result Candida
 		return result, err
 	}
 	defer release()
-	ctx := utils.WithOperation(opCtx, "candidate_search", "file_key", utils.FileKey(request.Filename))
+	ctx := a.modelContext(utils.WithOperation(opCtx, "candidate_search", "file_key", utils.FileKey(request.Filename)))
 	logger := utils.LoggerWithTrace(ctx)
 	manual := &tmdb.ManualSearch{}
 	reason := ""
@@ -1495,19 +1498,39 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result Candida
 			return result, err
 		}
 	}
-	queries := candidateSearchQueries(request.Title, request.Filename, current)
-	year := candidateSearchYear(parsed.Year, current)
+	parsedInput := parseManualCandidateInput(request.Title, request.Filename, parsed)
+	baseYear := candidateSearchYear(parsed.Year, current)
 	if parsed.StrictTV || parsed.YearUncertain {
-		year = 0
+		baseYear = 0
 	}
-	initial := currentReviewCandidate(current)
+	year := baseYear
+	if parsedInput.year > 0 {
+		year = parsedInput.year
+		manual.QueryYear = parsedInput.year
+	}
+	var queries []candidateQuery
+	if parsedInput.explicit {
+		source := "manual"
+		if parsedInput.yearRefinement {
+			source = "year_refinement"
+		}
+		if parsedInput.title != "" {
+			queries = []candidateQuery{{source: source, title: parsedInput.title}}
+		}
+	} else {
+		queries = candidateSearchQueries("", request.Filename, current)
+	}
+	var initial []tmdb.TMDBCandidate
+	if !parsedInput.explicit {
+		initial = currentReviewCandidate(current)
+	}
 	var searched []tmdb.TMDBCandidate
 	var searchErr error
 	for _, query := range queries {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		logger.Info("candidate_search_query", "source", query.source, "query", utils.DiagnosticText(query.title))
+		logger.Info("candidate_search_query", "source", query.source, "query", utils.DiagnosticText(query.title), "query_year", manual.QueryYear)
 		searched, searchErr = a.tmdbClient.SearchManualCandidates(ctx, query.title, year, filter, manual, false)
 		before := len(searched)
 		searched = excludeCurrentCandidate(searched, current)
@@ -1520,22 +1543,27 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result Candida
 		}
 	}
 
-	appendHint := !explicit && hint.Valid() && (filter == "" || filter == "auto" || filter == hint.MediaType)
+	appendHint := !parsedInput.explicit && hint.Valid() && (filter == "" || filter == "auto" || filter == hint.MediaType)
 	fallbackReason := ""
 	switch {
 	case searchErr != nil:
 		fallbackReason = "search_error"
-	case current != nil && current.TmdbID > 0:
+	case !parsedInput.explicit && current != nil && current.TmdbID > 0:
 		fallbackReason = "current_identity_available"
 	case tmdb.HasReliableManualCandidate(searched, year):
 		fallbackReason = "reliable_candidate"
+	case parsedInput.explicit && utils.HasCyrillic(parsedInput.title):
+		fallbackReason = "explicit_cyrillic_query"
 	}
 	logger.Debug("candidate_search_b1", "b1_available", hint.Valid(), "b1_eligible", appendHint)
 	if fallbackReason == "" {
 		cleaned := cleanCandidateFilenameTitle(path)
 		source := "cleaned_filename"
-		if explicitTitle := candidateSearchTitle(request.Title, request.Filename); explicitTitle != "" && !utils.HasCyrillic(explicitTitle) {
-			cleaned, source = explicitTitle, "manual"
+		if parsedInput.explicit {
+			cleaned, source = parsedInput.title, "manual"
+			if parsedInput.yearRefinement {
+				source = "year_refinement"
+			}
 		}
 		reason := "weak_primary"
 		if len(searched) == 0 {
@@ -1549,10 +1577,43 @@ func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result Candida
 	} else {
 		logger.Debug("candidate_search_fallback_skipped", "reason_code", fallbackReason)
 	}
+	if parsedInput.explicit && parsedInput.bareYearSplit && searchErr == nil &&
+		len(excludeCurrentCandidate(searched, current)) == 0 &&
+		parsedInput.rawTitle != "" && parsedInput.rawTitle != parsedInput.title {
+		savedQueryYear := manual.QueryYear
+		manual.QueryYear = 0
+		logger.Info("candidate_search_query", "source", "manual_unsplit_retry",
+			"query", utils.DiagnosticText(parsedInput.rawTitle), "query_year", 0)
+		unsplit, err := a.tmdbClient.SearchManualCandidates(ctx, parsedInput.rawTitle, baseYear, filter, manual, false)
+		if err != nil {
+			searchErr = err
+		} else if len(excludeCurrentCandidate(unsplit, current)) > 0 {
+			searched = append(searched, unsplit...)
+			year = baseYear
+		} else {
+			manual.QueryYear = savedQueryYear
+		}
+	}
 	if searchErr == nil {
 		var next []tmdb.TMDBCandidate
 		next, searchErr = a.tmdbClient.SearchManualNextPage(ctx, manual, year)
 		searched = append(searched, next...)
+	}
+	if parsedInput.explicit && searchErr == nil &&
+		len(excludeCurrentCandidate(searched, current)) == 0 &&
+		a.aiClient != nil && ctx.Err() == nil {
+		aiCandidates, aiRankYear, aiSearchErr := a.searchManualCandidatesWithAI(
+			ctx, request.Filename, path, parsed, parsedInput, year, filter, manual, current,
+		)
+		if aiSearchErr != nil {
+			searchErr = aiSearchErr
+		}
+		if len(aiCandidates) > 0 {
+			searched = append(searched, aiCandidates...)
+			if aiRankYear > 0 {
+				year = aiRankYear
+			}
+		}
 	}
 	if appendHint {
 		searched = append(searched, tmdb.TMDBCandidate{
@@ -1690,27 +1751,246 @@ func candidateSearchTitle(title, filename string) string {
 
 type candidateQuery struct{ source, title string }
 
+type manualCandidateInput struct {
+	title          string
+	rawTitle       string
+	year           int
+	explicit       bool
+	yearRefinement bool
+	bareYearSplit  bool
+}
+
+func isPlausibleManualYear(year int) bool {
+	return year >= 1888 && year <= time.Now().Year()+2
+}
+
+func cleanManualTitleSeparators(value string) string {
+	value = strings.TrimSpace(value)
+	value = strings.TrimRight(value, " \t,;/-–—")
+	return strings.TrimSpace(value)
+}
+
+func parseManualCandidateInput(rawTitle, filename string, parsed tmdb.ParsedFile) manualCandidateInput {
+	raw := strings.TrimSpace(rawTitle)
+	if raw == "" || strings.HasPrefix(strings.ToLower(raw), "unresolved:") {
+		return manualCandidateInput{}
+	}
+	resolveStandaloneYear := func(yearStr string) (manualCandidateInput, bool) {
+		y, err := strconv.Atoi(yearStr)
+		if err != nil || !isPlausibleManualYear(y) {
+			return manualCandidateInput{}, false
+		}
+		fileTitle := cleanCandidateFilenameTitle(filename)
+		if fileTitle == "" {
+			fileTitle = strings.TrimSpace(parsed.CleanTitle)
+		}
+		if fileTitle != "" && !strings.EqualFold(strings.TrimSpace(fileTitle), yearStr) {
+			return manualCandidateInput{
+				title:          fileTitle,
+				rawTitle:       fileTitle,
+				year:           y,
+				explicit:       true,
+				yearRefinement: true,
+			}, true
+		}
+		return manualCandidateInput{
+			title:    yearStr,
+			rawTitle: yearStr,
+			year:     0,
+			explicit: true,
+		}, true
+	}
+
+	if m := manualStandaloneYearRE.FindStringSubmatch(raw); len(m) == 2 {
+		if out, ok := resolveStandaloneYear(m[1]); ok {
+			return out
+		}
+	}
+	if sameCandidatePlaceholder(raw, filename) {
+		return manualCandidateInput{}
+	}
+	if m := manualDelimitedYearRE.FindStringSubmatch(raw); len(m) == 4 {
+		yearStr := m[2]
+		if yearStr == "" {
+			yearStr = m[3]
+		}
+		if y, err := strconv.Atoi(yearStr); err == nil && isPlausibleManualYear(y) {
+			cleaned := cleanManualTitleSeparators(m[1])
+			if cleaned != "" {
+				return manualCandidateInput{
+					title:    cleaned,
+					rawTitle: raw,
+					year:     y,
+					explicit: true,
+				}
+			}
+			if out, ok := resolveStandaloneYear(yearStr); ok {
+				return out
+			}
+		}
+	}
+	if m := manualBareTrailingYearRE.FindStringSubmatch(raw); len(m) == 3 {
+		if y, err := strconv.Atoi(m[2]); err == nil && isPlausibleManualYear(y) {
+			cleaned := cleanManualTitleSeparators(m[1])
+			if cleaned != "" {
+				return manualCandidateInput{
+					title:         cleaned,
+					rawTitle:      raw,
+					year:          y,
+					explicit:      true,
+					bareYearSplit: true,
+				}
+			}
+		}
+	}
+	return manualCandidateInput{
+		title:    cleanManualTitleSeparators(raw),
+		rawTitle: raw,
+		explicit: true,
+	}
+}
+
+func (a *App) searchManualCandidatesWithAI(
+	ctx context.Context,
+	filename, path string,
+	parsed tmdb.ParsedFile,
+	input manualCandidateInput,
+	effectiveYear int,
+	filter string,
+	manual *tmdb.ManualSearch,
+	current *storage.Movie,
+) ([]tmdb.TMDBCandidate, int, error) {
+	logger := utils.LoggerWithTrace(ctx)
+	a.aiClient.ResetQuotaLock()
+
+	queryTitle := input.title
+	if queryTitle == "" {
+		queryTitle = input.rawTitle
+	}
+	mediaHint := string(parsed.MediaType)
+	if filter == "movie" || filter == "tv" {
+		mediaHint = filter
+	}
+	if mediaHint == "" {
+		mediaHint = string(tmdb.MediaTypeMovie)
+	}
+	yearRole := "unknown"
+	if input.year > 0 {
+		yearRole = "release_year"
+	} else if effectiveYear > 0 {
+		yearRole = "filename_year"
+	}
+	parentDir := ""
+	if parsed.ParentDir != "" && parsed.ParentDir != "." {
+		parentDir = parsed.ParentDir
+	}
+	translitHint := ""
+	if input.yearRefinement {
+		translitHint = tmdb.TransliterationHintFromPath(path)
+	}
+	const requestID = "manual-candidate-0"
+	evidence := tmdb.RecognitionEvidence{
+		Reason:             "tmdb_no_match",
+		OriginalFile:       filepath.Base(path),
+		CleanTitle:         queryTitle,
+		ParentDir:          parentDir,
+		TransliteratedHint: translitHint,
+		Year:               effectiveYear,
+		YearRole:           yearRole,
+		MediaType:          mediaHint,
+		StrictTV:           filter == "tv" || (filter != "movie" && parsed.StrictTV),
+		IMDBID:             parsed.IMDBID,
+		Candidates:         []tmdb.RecognitionOption{},
+	}
+	logger.Info("candidate_search_ai_fallback_started",
+		"query", utils.DiagnosticText(queryTitle), "year", effectiveYear, "media_type", mediaHint)
+
+	aiCtx := ai.WithRecognitionMembers(ctx, map[string]ai.RecognitionLogMember{
+		requestID: {Filename: filename},
+	})
+	responses, err := a.aiClient.RecognizeBulk(aiCtx, []ai.FileRecognitionContext{
+		{RequestID: requestID, RecognitionEvidence: evidence},
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
+		logger.Warn("candidate_search_ai_fallback_failed", "error", err)
+		return nil, 0, nil
+	}
+	var out []tmdb.TMDBCandidate
+	rankYear := effectiveYear
+	seenProposal := make(map[string]bool)
+	for _, resp := range responses {
+		if resp == nil || resp.Action != "propose" {
+			continue
+		}
+		proposedTitle := strings.TrimSpace(resp.SearchTitle)
+		if proposedTitle == "" {
+			continue
+		}
+		proposalYear := effectiveYear
+		if input.year == 0 && resp.Year != nil && isPlausibleManualYear(*resp.Year) {
+			proposalYear = *resp.Year
+		}
+		key := fmt.Sprintf("%s|%d", strings.ToLower(proposedTitle), proposalYear)
+		if seenProposal[key] {
+			continue
+		}
+		seenProposal[key] = true
+
+		var hits []tmdb.TMDBCandidate
+		var searchErr error
+		if proposalYear > 0 {
+			manual.QueryYear = proposalYear
+			hits, searchErr = a.tmdbClient.SearchManualCandidates(ctx, proposedTitle, proposalYear, filter, manual, false)
+			if searchErr == nil && len(excludeCurrentCandidate(hits, current)) == 0 {
+				manual.QueryYear = 0
+				hits, searchErr = a.tmdbClient.SearchManualCandidates(ctx, proposedTitle, proposalYear, filter, manual, false)
+			}
+		} else {
+			manual.QueryYear = 0
+			hits, searchErr = a.tmdbClient.SearchManualCandidates(ctx, proposedTitle, 0, filter, manual, false)
+		}
+		logger.Info("candidate_search_ai_fallback_completed",
+			"provider", resp.Provider, "model", resp.Model,
+			"proposed_title", utils.DiagnosticText(proposedTitle),
+			"proposed_year", proposalYear, "count", len(hits))
+		if searchErr != nil {
+			return out, rankYear, searchErr
+		}
+		if len(hits) > 0 && proposalYear > 0 {
+			rankYear = proposalYear
+		}
+		out = append(out, hits...)
+	}
+	return out, rankYear, nil
+}
+
 func candidateSearchQueries(title, filename string, current *storage.Movie) []candidateQuery {
 	queries := make([]candidateQuery, 0, 4)
 	seen := make(map[string]bool)
-	add := func(source, value string) {
+	add := func(source, value string, minLen int) {
 		value = strings.TrimSpace(value)
 		key := normalizeCandidatePlaceholder(value)
-		if value == "" || len([]rune(value)) < 3 || seen[key] {
+		if value == "" || len([]rune(value)) < minLen || seen[key] {
 			return
 		}
 		seen[key] = true
 		queries = append(queries, candidateQuery{source, value})
 	}
-	add("manual", candidateSearchTitle(title, filename))
-	if current != nil && current.TmdbID > 0 {
-		add("stored_title", current.TitleEN)
-		add("stored_title", current.TitleUA)
+	if manual := candidateSearchTitle(title, filename); manual != "" {
+		add("manual", manual, 1)
+		return queries
 	}
-	add("filename", cleanCandidateFilenameTitle(filename))
+	if current != nil && current.TmdbID > 0 {
+		add("stored_title", current.TitleEN, 3)
+		add("stored_title", current.TitleUA, 3)
+	}
+	add("filename", cleanCandidateFilenameTitle(filename), 3)
 	parent := filepath.Base(filepath.Dir(filename))
 	if parent != "." {
-		add("parent", cleanCandidateFilenameTitle(parent))
+		add("parent", cleanCandidateFilenameTitle(parent), 3)
 	}
 	return queries
 }

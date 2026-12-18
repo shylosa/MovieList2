@@ -14,6 +14,32 @@ import (
 )
 
 func matchTitle(query, title string) titleEvidence {
+	best := matchSingleTitle(query, title)
+	if best.class == titleExact {
+		return best
+	}
+	if first, second := bilingualTitleParts(query); first != "" {
+		for _, part := range []string{first, second} {
+			if cand := matchSingleTitle(part, title); cand.class > best.class || (cand.class == best.class && cand.score > best.score) {
+				best = cand
+			}
+		}
+	}
+	if best.class < titleExact {
+		if first, second := bilingualTitleParts(title); first != "" {
+			for _, part := range []string{first, second} {
+				cand := matchSingleTitle(query, part)
+				cand.title = title
+				if cand.class > best.class || (cand.class == best.class && cand.score > best.score) {
+					best = cand
+				}
+			}
+		}
+	}
+	return best
+}
+
+func matchSingleTitle(query, title string) titleEvidence {
 	a, b := normalizeForCompare(query), normalizeForCompare(title)
 	proof := titleEvidence{title: title}
 	if a == "" || b == "" {
@@ -544,7 +570,8 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 		}
 	}
 	if len(finalists) == 0 {
-		if len(blocked) > 0 {
+		if slices.ContainsFunc(blocked, r.authoritativeCountryBlock) &&
+			!(r.targetYear == 0 && r.hasUnverifiedEligibleCandidate()) {
 			return recognitionDecision{unresolved: AutomaticCountryRejection}
 		}
 		return recognitionDecision{}
@@ -569,8 +596,26 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 		}
 	}
 	for _, denied := range blocked {
-		if !r.featureOutranksShort(best, denied) && r.compare(best, denied, false) <= 0 {
+		if r.featureOutranksShort(best, denied) {
+			continue
+		}
+		if !r.authoritativeCountryBlock(denied) {
+			// A blocked RU namesake from a different release year never kills a
+			// valid non-RU target-year match and never blocks AI escalation.
+			if r.targetYear > 0 && r.movieYear(best) == yearExact {
+				continue
+			}
+			if r.compare(best, denied, false) <= 0 {
+				r.logCompetitor(best, denied, "blocked_country_competitor")
+				return recognitionDecision{}
+			}
+			continue
+		}
+		if r.compare(best, denied, false) <= 0 {
 			r.logCompetitor(best, denied, "blocked_country_competitor")
+			if r.targetYear == 0 {
+				return recognitionDecision{}
+			}
 			return recognitionDecision{unresolved: AutomaticCountryRejection}
 		}
 	}
@@ -677,6 +722,23 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 func (r *fileRecognition) logCompetitor(candidate, competitor *recognitionCandidate, reason string) {
 	utils.LoggerWithTrace(r.ctx).Debug("recognition_competitor", "candidate", candidate.key.String(),
 		"competitor", competitor.key.String(), "reason_code", reason)
+}
+
+// authoritativeCountryBlock reports whether a country-blocked candidate can
+// trigger a terminal AutomaticCountryRejection. When targetYear > 0, a blocked
+// movie from a different known release year is not an authoritative match for
+// the file's year and must not suppress valid matches or AI escalation.
+func (r *fileRecognition) authoritativeCountryBlock(denied *recognitionCandidate) bool {
+	if r.targetYear > 0 && denied.key.kind == MediaTypeMovie && denied.year > 0 && denied.year != r.targetYear {
+		return false
+	}
+	return true
+}
+
+func (r *fileRecognition) hasUnverifiedEligibleCandidate() bool {
+	return slices.ContainsFunc(r.order, func(p *recognitionCandidate) bool {
+		return !p.verified() && !p.rootUnavailable && p.eligible && p.country != countryBlocked
+	})
 }
 
 // Search dates only discount a distant competitor when typed Details

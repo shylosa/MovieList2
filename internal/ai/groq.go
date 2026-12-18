@@ -53,6 +53,21 @@ func supportsGroqJSONSchema(model string) bool {
 	return false
 }
 
+// groqJSONSchemaAllowed reports whether json_schema should be attempted for
+// the given Groq model in the current session, skipping models that already
+// returned HTTP 400 for json_schema.
+func (c *Client) groqJSONSchemaAllowed(model string) bool {
+	if !supportsGroqJSONSchema(model) {
+		return false
+	}
+	_, rejected := c.groqJSONSchemaUnsupported.Load(strings.ToLower(strings.TrimSpace(model)))
+	return !rejected
+}
+
+func (c *Client) markGroqJSONSchemaUnsupported(model string) {
+	c.groqJSONSchemaUnsupported.Store(strings.ToLower(strings.TrimSpace(model)), true)
+}
+
 // groqRecognitionResponseFormat returns a strict Groq JSON Schema wrapping the
 // recognition result array inside a root object (Groq strict mode requires root
 // type "object", additionalProperties=false, and all properties listed in required).
@@ -162,7 +177,7 @@ func (c *Client) callGroqWithFormat(ctx context.Context, prompt, model string, r
 	if strings.HasPrefix(model, "qwen/qwen3") {
 		payload.ReasoningEffort = "none"
 	}
-	if responseFormat != nil && supportsGroqJSONSchema(model) {
+	if responseFormat != nil && c.groqJSONSchemaAllowed(model) {
 		payload.ResponseFormat = responseFormat
 	}
 
@@ -170,10 +185,17 @@ func (c *Client) callGroqWithFormat(ctx context.Context, prompt, model string, r
 	if err != nil && payload.ResponseFormat != nil && ctx.Err() == nil {
 		var httpErr *providerHTTPError
 		if errors.As(err, &httpErr) && httpErr.status == http.StatusBadRequest {
+			c.markGroqJSONSchemaUnsupported(model)
+			retryID := utils.NewLogID()
+			if attempt, ok := ctx.Value(recognitionAttemptKey{}).(*recognitionAttempt); ok && attempt != nil {
+				attempt.id = retryID
+			}
 			utils.LoggerWithTrace(ctx).Warn("groq_structured_output_fallback",
-				"model", model, "http_status", httpErr.status, "reason_code", "json_schema_rejected")
+				"model", model, "http_status", httpErr.status, "reason_code", "json_schema_rejected",
+				"retry_api_request_id", retryID)
 			payload.ResponseFormat = nil
-			raw, err = c.executeGroqChat(ctx, payload)
+			retryCtx := utils.WithAPIRequestID(ctx, retryID)
+			raw, err = c.executeGroqChat(retryCtx, payload)
 		}
 	}
 	if err != nil {

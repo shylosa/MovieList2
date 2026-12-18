@@ -47,16 +47,17 @@ type Client struct {
 	groqCalls             atomic.Int64
 	mistralCalls          atomic.Int64
 	// Dynamic model cascades guarded by modelsMu.
-	activeMistralModels []string
-	activeModels        []string
-	modelsMu            sync.RWMutex
-	unavailableModels   sync.Map
-	genaiClient         *genai.Client
-	genaiAPIKey         string
-	initMu              sync.Mutex
-	httpClient          *http.Client // Injectable transport for offline tests.
-	groqHTTPClient      *http.Client
-	mistralHTTPClient   *http.Client
+	activeMistralModels       []string
+	activeModels              []string
+	modelsMu                  sync.RWMutex
+	unavailableModels         sync.Map
+	groqJSONSchemaUnsupported sync.Map
+	genaiClient               *genai.Client
+	genaiAPIKey               string
+	initMu                    sync.Mutex
+	httpClient                *http.Client // Injectable transport for offline tests.
+	groqHTTPClient            *http.Client
+	mistralHTTPClient         *http.Client
 }
 
 type CallMetrics struct {

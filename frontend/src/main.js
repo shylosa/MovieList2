@@ -7,7 +7,7 @@ import { createSettingsJsonEditor } from './settings-json-editor.js';
 import { bindAboutDialog } from './about-dialog.js';
 import { createStartupNotice } from './startup-notice.js';
 
-import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, FixIndividual, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig, GetSettingsRaw, SaveSettingsRaw, GetStartupNotice } from '../wailsjs/go/main/App.js';
+import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig, GetSettingsRaw, SaveSettingsRaw, GetStartupNotice } from '../wailsjs/go/main/App.js';
 import { Quit, WindowMinimise, WindowToggleMaximise, EventsOn } from '../wailsjs/runtime/runtime.js';
 import logoUrl from './assets/images/appicon.png';
 import noPosterUrl from './assets/images/no-poster.jpg';
@@ -100,8 +100,6 @@ document.querySelector('#app').innerHTML = `
                 </button>
                 <div class="movie-view-actions">
                     <button id="movie-edit" class="primary-button" type="button">Редагувати запис</button>
-                    <button id="movie-ai-fix" class="inspector-secondary" type="button">Виправити ШІ</button>
-                    <div id="movie-ai-fix-status" role="status" aria-live="polite"></div>
                 </div>
             </div>
             <div class="movie-view-body">
@@ -540,27 +538,21 @@ EventsOn('github-sync-finished', (data) => {
     cStatus.innerText = success ? 'Готово' : 'Помилка';
 });
 
-EventsOn('scan-finished', (msg, scope, outcome, reasonCode) => {
+EventsOn('scan-finished', (msg, scope) => {
 	isScanning = scanLifecycleTransition(isScanning, 'scan-finished');
     document.getElementById('library-scan-status').hidden = true;
     libraryScan.disabled = false;
     clearInterval(scanTimerInterval);
-    if (scope === 'individual_fix') {
-        const feedback = describeIndividualFix(outcome, reasonCode);
-        logToConsole(`${msg} · ${feedback.text}`, feedback.style);
-        cStatus.innerText = feedback.text;
-    } else {
-        if (scope === 'scan_incomplete') logToConsole(msg, "log-warn");
-        else logToConsole(`\n✅ ${msg}`, "log-success");
-        cStatus.innerText = scope === 'scan_incomplete' ? "Сканування не завершено" : "Готово";
-    }
+    if (scope === 'scan_incomplete') logToConsole(msg, "log-warn");
+    else logToConsole(`\n✅ ${msg}`, "log-success");
+    cStatus.innerText = scope === 'scan_incomplete' ? "Сканування не завершено" : "Готово";
 
     // 🟢 ЗМІНА 4: Робимо кнопку СТОП знову сірою після завершення (або скасування)
     const btnStop = document.getElementById('btn-stop-scan');
     if (btnStop) btnStop.className = "stop-btn disabled";
     setScanState(false);
     loadStats(); // Оновлюємо картки
-    if (scope !== "individual_fix") loadMovies();
+    loadMovies();
 });
 
 EventsOn('movie-updated', (data) => {
@@ -632,9 +624,6 @@ function safePosterURL(value) {
 
 let activeMovieFilename = '';
 let movieReturnTab = 'library';
-let fixingFilename = '';
-const individualFixFeedback = new Map();
-const individualFixCandidates = new Map();
 let repairingFilename = '';
 const metadataRepairFeedback = new Map();
 const inspectorMetadataPopover = createMetadataPopover();
@@ -678,23 +667,6 @@ function renderMovieView(movie) {
         quickConfirm.disabled = confirmingReviewFilenames.has(movie.filename);
         quickConfirm.title = 'Підтвердити поточний запис TMDB без повторного пошуку';
         quickConfirm.onclick = () => confirmMovieIdentity(movie, quickConfirm);
-    }
-    const fix = document.getElementById('movie-ai-fix');
-    fix.disabled = !!fixingFilename;
-    fix.setAttribute('aria-busy', String(fixingFilename === movie.filename));
-    fix.onclick = () => runIndividualFix(movie.filename, {filename: movie.filename, hint: '', media_type: 'auto'});
-    const fixStatus = document.getElementById('movie-ai-fix-status');
-    const feedback = individualFixFeedback.get(movie.filename);
-    fixStatus.textContent = feedback?.text || '';
-    fixStatus.dataset.feedbackStyle = feedback?.style || '';
-    const proposal = individualFixCandidates.get(movie.filename);
-    fixStatus.replaceChildren(fixStatus.textContent);
-    if (proposal) fixStatus.appendChild(renderEditorCandidate(movie.filename, proposal, true));
-    if (fixingFilename === movie.filename) {
-        const stop = editorElement('button', 'inspector-secondary', 'STOP');
-        stop.type = 'button';
-        stop.onclick = () => StopScan();
-        fixStatus.appendChild(stop);
     }
     const facts = document.getElementById('movie-facts');
     facts.replaceChildren();
@@ -1234,12 +1206,18 @@ function renderEditorInspector() {
         clearEditorVariants(movie.filename);
     };
     typeLabel.appendChild(type);
-    const hintLabel = editorElement('label', '', 'Підказка для пошуку');
+    const hintLabel = editorElement('label', '', 'Назва, рік або підказка');
     const hint = editorElement('input', 'hint-input');
-    hint.type = 'text'; hint.placeholder = 'Назва, IMDb ID або посилання'; hint.value = hintsCache[movie.filename] || '';
+    hint.type = 'text'; hint.placeholder = 'Назва, рік або підказка (наприклад: Жінки, 2008 або 2008)'; hint.value = hintsCache[movie.filename] || '';
     hint.oninput = () => {
         cacheEditorValue(hintsCache, movie.filename, hint.value);
         clearEditorVariants(movie.filename);
+    };
+    hint.onkeydown = event => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            searchEditorVariants(movie.filename);
+        }
     };
     hintLabel.appendChild(hint);
     fields.append(typeLabel, hintLabel);
@@ -1247,31 +1225,19 @@ function renderEditorInspector() {
     const actions = editorElement('div', 'inspector-actions');
     const candidatesButton = editorElement('button', 'primary-button', 'Знайти варіанти');
     candidatesButton.type = 'button';
-    const fixButton = editorElement('button', 'inspector-secondary', '✦ Виправити запис');
-    fixButton.type = 'button';
     candidatesButton.disabled = !!repairingFilename;
-    fixButton.disabled = !!repairingFilename || !!fixingFilename;
-    fixButton.setAttribute('aria-busy', String(fixingFilename === movie.filename));
-    fixButton.onclick = () => runIndividualFix(movie.filename, fixPayload([movie.filename], hintsCache, mediaTypesCache)[0]);
     const remove = editorElement('button', 'inspector-delete', 'Видалити');
     remove.type = 'button';
     remove.title = 'Видалити запис із MovieList';
     remove.setAttribute('aria-controls', 'inspector-delete-confirm');
     remove.setAttribute('aria-expanded', 'false');
-    actions.append(candidatesButton, fixButton, remove);
+    actions.append(candidatesButton, remove);
     content.appendChild(actions);
     const repairFeedback = editorElement('p', 'inspector-repair-feedback', metadataRepairFeedback.get(movie.filename) || '');
     repairFeedback.setAttribute('role', 'status');
     repairFeedback.setAttribute('aria-live', 'polite');
     repairFeedback.hidden = !repairFeedback.textContent;
     content.append(repairFeedback);
-    const feedback = individualFixFeedback.get(movie.filename);
-    const fixFeedback = editorElement('p', 'inspector-repair-feedback', feedback?.text || '');
-    fixFeedback.dataset.feedbackStyle = feedback?.style || '';
-    fixFeedback.setAttribute('role', 'status');
-    fixFeedback.setAttribute('aria-live', 'polite');
-    fixFeedback.hidden = !fixFeedback.textContent;
-    content.appendChild(fixFeedback);
     const deletePanel = editorElement('section', 'inspector-delete-confirm');
     deletePanel.id = 'inspector-delete-confirm';
     deletePanel.hidden = true;
@@ -1353,8 +1319,6 @@ function mountEditorVariants(filename, button, panel) {
         button.setAttribute('aria-busy', String(busy));
         panel.replaceChildren();
         if (!operation) {
-            const proposal = individualFixCandidates.get(filename);
-            if (proposal) panel.appendChild(renderEditorCandidate(filename, proposal));
             return;
         }
         const close = editorElement('button', 'inspector-secondary', 'Закрити варіанти');
@@ -1397,7 +1361,7 @@ async function searchEditorVariants(filename) {
     }
 }
 
-function renderEditorCandidate(filename, candidate, inMovieView = false) {
+function renderEditorCandidate(filename, candidate) {
     const item = editorElement('div', 'candidate-item');
     const label = editorElement('div', 'candidate-label');
     label.appendChild(editorElement('strong', '', candidate.title || candidate.original_title || 'Без назви'));
@@ -1419,7 +1383,7 @@ function renderEditorCandidate(filename, candidate, inMovieView = false) {
         detailsButton.disabled = true;
         try {
             const details = await GetTMDBCandidateDetails(candidateConfirmPayload(filename, candidate));
-            if ((inMovieView ? activeMovieFilename : editorActiveFilename) !== filename || !item.isConnected) return;
+            if (editorActiveFilename !== filename || !item.isConnected) return;
             renderCandidatePopover(detailsPanel, details);
             detailsButton.dataset.loaded = 'true'; detailsPanel.hidden = false;
         } catch (error) { detailsPanel.textContent = `Не вдалося завантажити деталі: ${error}`; detailsPanel.hidden = false; }
@@ -1429,8 +1393,6 @@ function renderEditorCandidate(filename, candidate, inMovieView = false) {
         choose.disabled = true; choose.textContent = 'Збереження…';
         try {
             await ConfirmTMDBCandidate(candidateConfirmPayload(filename, candidate));
-            individualFixCandidates.delete(filename);
-            individualFixFeedback.delete(filename);
             clearEditorVariants(filename);
             await loadMovies(filename);
             await loadStats();
@@ -1493,70 +1455,6 @@ function renderCandidatePopover(popover, details) {
 	body.append(heading, meta, rating, genres, overview); popover.appendChild(body);
 }
 
-
-const fixOutcomeText = {
-    accepted: 'Розпізнано.',
-    candidate: 'Знайдено кандидата. Перевірте його у «Варіантах».',
-    confirmed: 'Запис підтверджено.',
-    accepted_with_review: 'Знайдено запис TMDB. Перевірте запропонований збіг.',
-    candidate_available: 'Знайдено варіант TMDB. Підтвердіть вибір.',
-    confirmation_required: 'Знайдено інший запис TMDB. Підтвердіть вибір.',
-    unchanged: 'Не знайдено кращих кандидатів.',
-    unresolved: 'Не вдалося знайти надійного кандидата.',
-    timeout: 'Вичерпано час на розпізнавання.',
-    cancelled: 'Розпізнавання скасовано.',
-    busy: 'Сканування або виправлення вже триває.',
-    changed: 'Запис змінився під час виправлення.',
-    error: 'Не вдалося завершити виправлення.',
-};
-
-const fixReasonText = {
-    not_found: 'Точного збігу в TMDB не знайдено.',
-    tmdb_error: 'Не вдалося отримати або перевірити дані TMDB.',
-    ai_error: 'Не вдалося отримати відповідь ШІ.',
-    storage_error: 'Не вдалося прочитати або зберегти запис каталогу.',
-};
-
-function describeIndividualFix(outcome, reasonCode) {
-    const outcomeText = Object.hasOwn(fixOutcomeText, outcome) ? fixOutcomeText[outcome] : fixOutcomeText.error;
-    const text = Object.hasOwn(fixReasonText, reasonCode) ? fixReasonText[reasonCode] : outcomeText;
-    if (outcome === 'unchanged' || (outcome === 'unresolved' && !reasonCode)) return {text, style: ''};
-    const style = outcome === 'error' || !Object.hasOwn(fixOutcomeText, outcome) ? 'log-error' :
-        outcome === 'confirmed' || outcome === 'accepted' ? 'log-success' : 'log-warn';
-    return {text, style};
-}
-
-async function runIndividualFix(filename, request) {
-    if (fixingFilename || !request) return;
-    const startingMovie = allMovies.find(item => item.filename === filename);
-    fixingFilename = filename;
-    individualFixFeedback.set(filename, {text: 'Розпізнаємо…'});
-    refreshRepairViews();
-    try {
-        const result = await FixIndividual(request);
-        individualFixFeedback.set(filename, describeIndividualFix(result.outcome, result.reason_code));
-        if (result.candidate) individualFixCandidates.set(filename, result.candidate);
-        else if (result.movie?.tmdb_id > 0) individualFixCandidates.delete(filename);
-        if (result.movie?.filename === filename) {
-            allMovies = allMovies.map(item => {
-                if (item.filename !== filename) return item;
-                const unchanged = item.tmdb_id === startingMovie?.tmdb_id &&
-                    item.media_type === startingMovie?.media_type && item.needs_review === startingMovie?.needs_review;
-                return unchanged ? result.movie : item;
-            });
-            const editorList = document.getElementById('movie-list');
-            const editorScrollTop = editorList.scrollTop;
-            renderLibrary();
-            renderFilteredMovies(true);
-            editorList.scrollTop = editorScrollTop;
-        }
-    } catch {
-        individualFixFeedback.set(filename, describeIndividualFix('error'));
-    } finally {
-        fixingFilename = '';
-        refreshRepairViews();
-    }
-}
 
 async function runEditorFix(filenames) {
 	const selected = fixPayload(filenames, hintsCache, mediaTypesCache);

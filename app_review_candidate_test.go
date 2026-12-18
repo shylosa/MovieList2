@@ -247,7 +247,7 @@ func TestReviewCandidateVariantsPreserveBaseline(t *testing.T) {
 	var movieIDs []int
 	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		results := make([]map[string]any, 0)
-		if strings.EqualFold(req.URL.Query().Get("query"), "Regular Film") {
+		if strings.EqualFold(req.URL.Query().Get("query"), "Regular Film") || strings.EqualFold(req.URL.Query().Get("query"), "User Supplied Title") {
 			if req.URL.Path == "/3/search/movie" {
 				for i, id := range movieIDs {
 					results = append(results, map[string]any{"id": id, "title": "Regular Film", "release_date": "2009-01-01", "popularity": 10 - i})

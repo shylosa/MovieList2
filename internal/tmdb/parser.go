@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"movielist-app/internal/utils"
@@ -38,6 +39,15 @@ var (
 	// rePTNWebDLRip normalizes WEB-DLRip to WEB-DL for go-ptn, which only recognizes WEB-DL/WEBRip
 	// and would otherwise split "-DLRip" as a release group and leave a trailing ".WEB" in Title.
 	rePTNWebDLRip = regexp.MustCompile(`(?i)\bWEB[ ._-]?DLRip\b`)
+	// rePTNLineWord matches standalone "line" tokens so title words before year/technical markers
+	// can be shielded from go-ptn's case-insensitive LiNE audio-tag pattern.
+	rePTNLineWord     = regexp.MustCompile(`(?i)\bline\b`)
+	rePTNLineAudioTag = regexp.MustCompile(`(?i)^[ ._-]+audio\b`)
+	// reLeadingIndexPrefix matches 1-2 digit (or zero-padded 3-digit) collection/playlist numbering
+	// only when followed by explicit " - ", ". ", or ") " separators (or zero-padded "01.-.").
+	reLeadingIndexPrefix = regexp.MustCompile(`^(0\d{2}|0[1-9]|[1-9][0-9]?)(?:\s+[-–—]\s+|\.\s+|\)\s+|[._]+-[._]+)`)
+	// reTrailingPartNumber strips dangling TV/part suffixes such as " -02", " -01", or " - 02".
+	reTrailingPartNumber = regexp.MustCompile(`(?:\s+-(?:0[1-9]|[12][0-9])|\s+-\s+0[1-9])$`)
 )
 
 // reIMDB — детектор IMDb ID (tt1234567)
@@ -102,6 +112,7 @@ func ParseFilename(fullPath string) ParsedFile {
 	nameForPTN := reLangTag.ReplaceAllString(reTMDB.ReplaceAllString(name, " "), "")
 	nameForPTN = reNakedLang.ReplaceAllString(nameForPTN, "")
 	nameForPTN = stripMetadataTokens(nameForPTN, reIMDB)
+	nameForPTN = stripLeadingIndexPrefix(nameForPTN)
 	seasonMarkers := metadataTokenIndices(nameForPTN, reSeason)
 	result.StrictTV = len(seasonMarkers) > 0 || isSeasonFolder(result.ParentDir)
 	if len(seasonMarkers) > 0 {
@@ -225,17 +236,23 @@ func safePTNParse(name string) (info *ptn.TorrentInfo, err error) {
 		parseInput = strings.ToLower(guardedPrefix) + trimmed[len(guardedPrefix):]
 	}
 
-	// ptnHyphenGuard temporarily shields title-internal hyphens from go-ptn's
-	// release-group regex before year or technical markers.
-	const ptnHyphenGuard = '\u2010'
+	// ptnHyphenGuard and ptnLineGuard temporarily shield title-internal hyphens
+	// and title-word "Line" from go-ptn's release-group and LiNE audio regexes
+	// before year or technical markers.
+	const (
+		ptnHyphenGuard = '\u2010'
+		ptnLineGuard   = '\uE000'
+	)
 	parseInput = rePTNWebDLRip.ReplaceAllString(parseInput, "WEB-DL")
 	parseInput = guardPTNTitleHyphens(parseInput, ptnHyphenGuard)
+	parseInput = guardPTNTitleLine(parseInput, ptnLineGuard)
 
 	info, err = ptn.Parse(parseInput)
 	if err != nil || info == nil {
 		return info, err
 	}
 	info.Title = strings.ReplaceAll(info.Title, string(ptnHyphenGuard), "-")
+	info.Title = strings.ReplaceAll(info.Title, string(ptnLineGuard), "")
 	if guardedPrefix == "" {
 		return info, nil
 	}
@@ -298,6 +315,97 @@ func guardPTNTitleHyphens(s string, placeholder rune) string {
 		i += size
 	}
 	return out.String()
+}
+
+// guardPTNTitleLine shields genuine title words "Line" before the release
+// boundary from go-ptn's case-insensitive LiNE audio regex, while leaving
+// "LINE.Audio" and post-year / post-quality LINE audio markers unshielded.
+func guardPTNTitleLine(s string, placeholder rune) string {
+	matches := rePTNLineWord.FindAllStringIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	boundary := len(s)
+	hasYearBoundary := false
+	for _, pos := range metadataTokenIndices(s, reYearLike) {
+		if pos[0] > 0 && pos[0] < boundary {
+			boundary = pos[0]
+			hasYearBoundary = true
+			break
+		}
+	}
+	for _, idx := range [][]int{
+		firstTechnicalMarker(s),
+		reAudio.FindStringIndex(s),
+		reRelease.FindStringIndex(s),
+	} {
+		if idx != nil && idx[0] < boundary {
+			boundary = idx[0]
+		}
+	}
+
+	var out strings.Builder
+	out.Grow(len(s) + len(matches)*utf8.RuneLen(placeholder))
+	pos := 0
+	for _, m := range matches {
+		start, end := m[0], m[1]
+		token := s[start:end]
+		shield := start < boundary && !rePTNLineAudioTag.MatchString(s[end:])
+		if shield && !hasYearBoundary && boundary < len(s) && (token == "LINE" || token == "LiNE") && hasASCIIlower(s[:start]) {
+			// Preserve scene "Movie.LINE.CAMRip" stripping when no year is present.
+			shield = false
+		}
+		out.WriteString(s[pos:start])
+		if shield {
+			out.WriteByte(token[0])
+			out.WriteRune(placeholder)
+			out.WriteString(token[1:])
+		} else {
+			out.WriteString(token)
+		}
+		pos = end
+	}
+	out.WriteString(s[pos:])
+	return out.String()
+}
+
+func hasASCIIlower(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'a' && s[i] <= 'z' {
+			return true
+		}
+	}
+	return false
+}
+
+// stripLeadingIndexPrefix strips playlist/collection numbering such as
+// "01 - Агент Джонни Инглиш", "02. Title", or "1) Title" without touching
+// numeric titles like "12 Angry Men", "1917", "300", "2001: A Space Odyssey",
+// or "007 - Skyfall".
+func stripLeadingIndexPrefix(s string) string {
+	trimmed := strings.TrimSpace(s)
+	m := reLeadingIndexPrefix.FindStringSubmatchIndex(trimmed)
+	if m == nil {
+		return s
+	}
+	numToken := trimmed[m[2]:m[3]]
+	if numToken == "007" {
+		return s
+	}
+	// Require zero-padding when matching dot/underscore hyphen separators like "01.-.Title".
+	sep := trimmed[m[3]:m[1]]
+	if !strings.ContainsAny(sep, " \t") && numToken[0] != '0' {
+		return s
+	}
+	rest := strings.TrimSpace(trimmed[m[1]:])
+	if rest == "" {
+		return s
+	}
+	firstRune, _ := utf8.DecodeRuneInString(rest)
+	if !titleWordRune(firstRune) {
+		return s
+	}
+	return rest
 }
 
 func firstTitleToken(match []string) string {
@@ -375,9 +483,62 @@ func cleanResidual(s string) string {
 	s = reResidual.ReplaceAllString(s, "")
 	s = stripMetadataTokens(s, reDubbingStudio)
 	s = reLang.ReplaceAllString(s, "")
+	s = stripTrailingPartNumber(s)
 	s = reTrail.ReplaceAllString(s, "")
 	s = reSpace.ReplaceAllString(s, " ")
-	return strings.TrimSpace(s)
+	s = strings.TrimSpace(s)
+	return collapseRepeatedTitle(s)
+}
+
+func stripTrailingPartNumber(s string) string {
+	s = strings.TrimSpace(s)
+	loc := reTrailingPartNumber.FindStringIndex(s)
+	if loc == nil {
+		return s
+	}
+	prefix := strings.TrimSpace(s[:loc[0]])
+	if prefix == "" {
+		return s
+	}
+	return prefix
+}
+
+// collapseRepeatedTitle collapses exact duplicated title phrases caused by
+// folder+file concatenation (e.g. "Dexter Dexter" -> "Dexter") while preserving
+// legitimate short single-word repeats ("La La", "Win Win", "Sing Sing", "Knock Knock")
+// and punctuated phrases ("New York, New York").
+func collapseRepeatedTitle(s string) string {
+	words := strings.Fields(s)
+	if len(words) < 2 {
+		return s
+	}
+	half, offset := 0, 0
+	switch {
+	case len(words)%2 == 0:
+		half = len(words) / 2
+		offset = half
+	case len(words) >= 3 && len(words)%2 == 1 && words[len(words)/2] == "-":
+		half = len(words) / 2
+		offset = half + 1
+	default:
+		return s
+	}
+	letters := 0
+	for i := 0; i < half; i++ {
+		left, right := words[i], words[offset+i]
+		if !strings.EqualFold(left, right) || strings.ContainsAny(left, ",!?") {
+			return s
+		}
+		for _, r := range left {
+			if unicode.IsLetter(r) {
+				letters++
+			}
+		}
+	}
+	if (half == 1 && letters < 6) || (half > 1 && letters < 5) {
+		return s
+	}
+	return strings.Join(words[:half], " ")
 }
 
 // cleanFallback — мінімальне очищення якщо go-ptn впав
