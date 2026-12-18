@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {createConfigEditor, highlightEnvText} from './config-editor.js';
 const input = new EventTarget(); input.value = ''; input.disabled = true;
-const status = {}, path = {};
+const saveBtn = new EventTarget(); saveBtn.disabled = true;
+const status = {}, path = {}, states = [];
 let revision = 'r1', disk = 'KEY=old\n', calls = 0, reads = 0, release;
 const api = {
     GetEnvConfig: async () => { reads++; return {content: disk, revision, path: '/app/.env'}; },
@@ -12,13 +13,20 @@ const api = {
         disk = content; revision = `r${calls + 1}`; return revision;
     },
 };
-const editor = createConfigEditor({input, status, path, api, delay: 10});
-await editor.load(); assert.equal(input.value, disk); assert.equal(input.disabled, false);
+const editor = createConfigEditor({input, status, path, saveBtn, api, onStateChange: state => states.push(state)});
+await editor.load(); assert.equal(input.value, disk); assert.equal(input.disabled, false); assert.equal(saveBtn.disabled, false); assert.equal(states.at(-1).state, 'saved');
 await editor.load(); assert.equal(reads, 1, 'reopening discarded edits');
 input.value = 'KEY=new\n'; input.dispatchEvent(new Event('input'));
-await new Promise(resolve => setTimeout(resolve, 25));
-assert.equal(disk, 'KEY=new\n'); assert.match(status.textContent, /Збережено/);
+assert.equal(states.at(-1).state, 'dirty');
+assert.equal(disk, 'KEY=old\n', 'editing must not autosave');
+input.value = 'KEY=old\n'; input.dispatchEvent(new Event('input'));
+assert.equal(states.at(-1).state, 'saved');
+input.value = 'KEY=new\n'; input.dispatchEvent(new Event('input'));
+saveBtn.dispatchEvent(new Event('click'));
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(disk, 'KEY=new\n'); assert.match(status.textContent, /Збережено/); assert.equal(states.at(-1).state, 'saved');
 input.value = 'invalid'; assert.equal(await editor.flush(), false);
+assert.equal(states.at(-1).state, 'error');
 assert.equal(disk, 'KEY=new\n'); assert.equal(input.value, 'invalid');
 assert.match(status.textContent, /Invalid syntax/);
 input.value = 'KEY=valid\n'; assert.equal(await editor.flush(), true);

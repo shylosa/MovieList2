@@ -15,7 +15,7 @@ import (
 
 func matchTitle(query, title string) titleEvidence {
 	best := matchSingleTitle(query, title)
-	if best.class == titleExact {
+	if best.class == titleExact && best.score == 1 {
 		return best
 	}
 	if first, second := bilingualTitleParts(query); first != "" {
@@ -40,7 +40,8 @@ func matchTitle(query, title string) titleEvidence {
 }
 
 func matchSingleTitle(query, title string) titleEvidence {
-	a, b := normalizeForCompare(query), normalizeForCompare(title)
+	a := canonicalizeSequelNumerals(normalizeForCompare(query))
+	b := canonicalizeSequelNumerals(normalizeForCompare(title))
 	proof := titleEvidence{title: title}
 	if a == "" || b == "" {
 		return proof
@@ -55,12 +56,20 @@ func matchSingleTitle(query, title string) titleEvidence {
 	if significantRunes(a) < 4 || significantRunes(b) < 4 {
 		return proof
 	}
+	if matchesWithoutFranchiseGlue(a, b) {
+		proof.class, proof.score, proof.match = titleExact, 0.99, "franchise_glue_exact"
+		return proof
+	}
+	if matchesIgnoringSubtitledSequelMarker(a, b) {
+		proof.class, proof.score, proof.match = titleExact, 0.98, "subtitled_sequel_exact"
+		return proof
+	}
 	score := runeJaroWinkler(a, b)
 	proof.score = score
 	switch {
 	case containsTitleTokens(a, b) || containsTitleTokens(b, a):
 		proof.class = titlePartial
-	case score > 0.95:
+	case score > 0.95 && slices.Equal(titleNumbers.FindAllString(a, -1), titleNumbers.FindAllString(b, -1)):
 		proof.class = titleStrong
 	case score > 0.90:
 		proof.class = titleNear
@@ -131,6 +140,11 @@ func (r *fileRecognition) prove(p *recognitionCandidate, titles []observedTitle,
 				continue
 			}
 			if recovery && (proof.class != titleExact || verified && strings.HasPrefix(title.source, "search_")) {
+				continue
+			}
+			// Subtitled sequel marker tolerance requires an exact release-year
+			// match whenever a target year is known.
+			if verified && proof.match == "subtitled_sequel_exact" && r.targetYear > 0 && p.year != r.targetYear {
 				continue
 			}
 			proof.transformed = proof.transformed || query.source == "homoglyph" || recovery
@@ -268,7 +282,7 @@ func (r *fileRecognition) verifyCandidates(minimum, limit int, filtered bool) er
 			continue
 		}
 		appendResources := "alternative_titles,translations"
-		if exact == 1 && !r.dualTitle && p.direct.class == titleExact && !p.direct.transformed {
+		if exact == 1 && !r.dualTitle && p.direct.class == titleExact && !p.direct.transformed && titleMatchRank(p.direct.match) == 2 {
 			appendResources = "credits"
 		}
 		if r.hadUnavailableRoot && r.slots+1 == limit {
@@ -700,6 +714,14 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 		}
 		return recognitionDecision{winner: best, review: "low_verification_score"}
 	}
+	if best.proof.match == "subtitled_sequel_exact" {
+		if r.targetYear > 0 && best.year != r.targetYear {
+			return recognitionDecision{}
+		}
+		if r.targetYear == 0 && r.hasCompetingSequelOrOriginal(best) {
+			return recognitionDecision{}
+		}
+	}
 	if numericTitle {
 		if ambiguous {
 			return recognitionDecision{}
@@ -761,9 +783,35 @@ func (r *fileRecognition) strongIndependentMovieProof(p *recognitionCandidate) b
 
 var titleNumbers = regexp.MustCompile(`[0-9]+`)
 
+func titleMatchRank(match string) int {
+	switch match {
+	case "subtitled_sequel_exact":
+		return 0
+	case "franchise_glue_exact":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func (r *fileRecognition) hasCompetingSequelOrOriginal(best *recognitionCandidate) bool {
+	return slices.ContainsFunc(r.order, func(other *recognitionCandidate) bool {
+		if other == best || other.rootUnavailable || other.key.kind != best.key.kind {
+			return false
+		}
+		if other.verified() {
+			return other.proof.class >= titlePartial
+		}
+		return other.direct.class >= titlePartial
+	})
+}
+
 func (r *fileRecognition) compare(a, b *recognitionCandidate, includeCountryAndRuntime bool) int {
 	if result := cmp.Compare(a.proof.class, b.proof.class); result != 0 {
 		return result
+	}
+	if byPrecision := cmp.Compare(titleMatchRank(a.proof.match), titleMatchRank(b.proof.match)); byPrecision != 0 {
+		return byPrecision
 	}
 	if a.key.kind != b.key.kind {
 		return 0 // Soft type is never a tiebreaker.

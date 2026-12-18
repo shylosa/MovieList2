@@ -56,8 +56,7 @@ const controlsOf = col => headingOf(col).children[1].children[0];
 const requestOf = col => headingOf(col).children[1].children[1];
 const statusOf = col => col.children[1].children[1];
 const rowsOf = col => col.children[2].children[0].children[1].children;
-const rowByName = (col, name) => rowsOf(col).find(tr => tr.children[0].children[0].children[2].textContent === name);
-const rankOf = (col, name) => rowByName(col, name).children[0].children[0].children[1].textContent;
+const rowByName = (col, name) => rowsOf(col).find(tr => tr.children[0].children[0].children[1].textContent === name);
 const checkOf = (col, name) => rowByName(col, name).children[0].children[0].children[0];
 const [gemUp, gemDown] = controlsOf(gemini).children;
 const [groqUp, groqDown] = controlsOf(groq).children;
@@ -71,15 +70,11 @@ assert.equal(requestOf(groq).disabled, true, 'groq не налаштований
 assert.equal(requestOf(mistral).disabled, false, 'mistral налаштований');
 assert.equal(statusOf(gemini).textContent, '3', 'налаштований провайдер показує лічильник активних моделей');
 assert.equal(statusOf(groq).textContent, 'Ключ GROQ_API_KEY не задано');
-assert.equal(rankOf(gemini, 'a'), '1');
-assert.equal(rankOf(gemini, 'b'), '2');
-assert.equal(rankOf(gemini, 'c'), '3');
 
 // Запит каталогу Mistral і додавання другої моделі.
 await requestOf(mistral).listeners.click();
 assert.equal(mistralCatalogCalls, 1);
 assert.equal(statusOf(mistral).textContent, '1 / 2');
-assert.equal(rankOf(mistral, 'mistral-small-latest'), '');
 assert.match(rowByName(mistral, 'mistral-small-latest').className, /model-row-inactive/);
 assert.match(rowByName(mistral, 'mistral-small-latest').className, /model-row-divider/);
 checkOf(mistral, 'mistral-small-latest').checked = true;
@@ -91,7 +86,7 @@ saves.length = 0;
 // Запит каталогу Gemini: рядки = current + available, 'a' поза каталогом.
 await requestOf(gemini).listeners.click();
 assert.equal(catalogCalls, 1);
-assert.deepEqual(rowsOf(gemini).map(tr => tr.children[0].children[0].children[2].textContent), ['a', 'b', 'c', 'd']);
+assert.deepEqual(rowsOf(gemini).map(tr => tr.children[0].children[0].children[1].textContent), ['a', 'b', 'c', 'd']);
 assert.equal(gemini.all('small')[0].textContent, 'Немає в отриманому каталозі');
 
 // Вибір рядка 'c' (остання у current): ↑ активна, ↓ неактивна.

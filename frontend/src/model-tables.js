@@ -114,7 +114,6 @@ export function createModelTables({api, document: doc = document}) {
             status.textContent = statusMessage || defaultStatusText();
             body.replaceChildren();
             selectedRow = null;
-            let activeRank = 0;
             let sawActive = false;
             let dividerAdded = false;
             for (const row of rows) {
@@ -122,7 +121,6 @@ export function createModelTables({api, document: doc = document}) {
                 const classes = [];
                 if (row.name === selectedModel) classes.push('model-row-selected');
                 if (row.selected) {
-                    activeRank++;
                     sawActive = true;
                 } else {
                     classes.push('model-row-inactive');
@@ -147,8 +145,7 @@ export function createModelTables({api, document: doc = document}) {
                     enqueue(list => want ? (list.includes(name) ? list : [...list, name]) : list.filter(item => item !== name));
                 });
                 const choice = element('div', '', 'model-choice');
-                const rank = element('span', row.selected ? String(activeRank) : '', 'model-rank');
-                choice.append(check, rank, element('span', row.name, 'model-name'));
+                choice.append(check, element('span', row.name, 'model-name'));
                 cell.append(choice);
                 if (row.unavailable) cell.append(element('small', 'Немає в отриманому каталозі', 'model-unavailable'));
                 tr.append(cell);

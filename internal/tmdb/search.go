@@ -817,8 +817,8 @@ func TitleSimilarity(a, b string) float64 {
 }
 
 func normalizedTitleSimilarity(a, b string) float64 {
-	a = normalizeForCompare(a)
-	b = normalizeForCompare(b)
+	a = canonicalizeSequelNumerals(normalizeForCompare(a))
+	b = canonicalizeSequelNumerals(normalizeForCompare(b))
 	if a == "" || b == "" {
 		return 0
 	}
@@ -827,6 +827,12 @@ func normalizedTitleSimilarity(a, b string) float64 {
 	}
 	if significantRunes(a) < 4 || significantRunes(b) < 4 {
 		return 0
+	}
+	if matchesWithoutFranchiseGlue(a, b) {
+		return 0.99
+	}
+	if matchesIgnoringSubtitledSequelMarker(a, b) {
+		return 0.98
 	}
 	return runeJaroWinkler(a, b)
 }

@@ -3,7 +3,7 @@ import './style.css';
 import { bindSettingsMenu } from './settings-menu.js';
 import { createFolderTables } from './folder-tables.js';
 import { createConfigEditor } from './config-editor.js';
-import { createSettingsJsonEditor } from './settings-json-editor.js';
+import { createSettingsJsonEditor, summarizeConfigStatus } from './settings-json-editor.js';
 import { bindAboutDialog } from './about-dialog.js';
 import { createStartupNotice } from './startup-notice.js';
 
@@ -45,8 +45,7 @@ document.querySelector('#app').innerHTML = `
             <button type="button" class="nav-btn" id="btn-folders"><span class="nav-icon">▱</span> Папки сканування</button>
             <div class="settings-anchor">
                 <div id="settings-menu" class="settings-menu" hidden>
-                    <button type="button" id="btn-config">⚙ Конфігурація (.env)</button>
-                    <button type="button" id="btn-settings-json">{ } Налаштування (settings.json)</button>
+                    <button type="button" id="btn-config">⚙ Конфігурація</button>
                     <button type="button" id="btn-models">✦ Моделі ШІ</button>
                     <button type="button" id="btn-logs">☷ Папка з логами</button>
                     <hr>
@@ -174,10 +173,36 @@ document.querySelector('#app').innerHTML = `
         </div>
         <div id="panel-models" class="panel settings-panel"><h1>Моделі ШІ</h1><p id="models-status" role="status"></p><div id="models-content"></div></div>
         <div id="panel-config" class="panel settings-panel config-panel">
-            <div class="config-heading"><h1>Конфігурація</h1><span id="config-status" role="status"></span></div>
-            <p id="config-path" class="section-description"></p>
-            <p class="section-description">Автозбереження після паузи у введенні. Файл .env зберігає API-ключі та налаштування Google Sheets; зміни набудуть чинності після перезапуску. Інші параметри програми зберігаються у settings.json.</p>
-            <div class="config-surface"><pre id="config-highlight" aria-hidden="true"></pre><textarea id="config-content" aria-label="Вміст файла .env" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" disabled></textarea></div>
+            <div class="config-heading">
+                <div class="config-tabs" role="tablist" aria-label="Розділи конфігурації">
+                    <button type="button" id="config-tab-settings" class="config-tab active" role="tab" aria-selected="true" aria-controls="config-pane-settings">Конфігурація</button>
+                    <button type="button" id="config-tab-env" class="config-tab" role="tab" aria-selected="false" aria-controls="config-pane-env">Ключі API</button>
+                </div>
+                <div class="config-header-meta">
+                    <span id="settings-json-path" class="section-description config-file-path"></span>
+                    <span id="config-path" class="section-description config-file-path" hidden></span>
+                    <span id="config-status" class="config-status-badge" role="status" data-state="idle"></span>
+                </div>
+            </div>
+            <div id="config-pane-settings" class="config-pane active" role="tabpanel" aria-labelledby="config-tab-settings">
+                <div class="settings-json-surface"><pre id="settings-json-highlight" aria-hidden="true"></pre><textarea id="settings-json-content" class="settings-json-content" aria-label="Вміст файла settings.json" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" disabled></textarea></div>
+                <div id="settings-json-error" class="settings-json-error" role="alert" hidden></div>
+                <div class="settings-json-footer">
+                    <p class="settings-json-hint">Безпечні параметри застосовуються одразу після збереження; зміна шляхів БД або постерів потребує перезапуску.</p>
+                    <div class="settings-json-actions">
+                        <button type="button" id="settings-json-save" class="primary-button">Зберегти</button>
+                    </div>
+                </div>
+            </div>
+            <div id="config-pane-env" class="config-pane" role="tabpanel" aria-labelledby="config-tab-env" hidden>
+                <div class="config-surface"><pre id="config-highlight" aria-hidden="true"></pre><textarea id="config-content" aria-label="Вміст файла .env" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" disabled></textarea></div>
+                <div class="settings-json-footer">
+                    <p class="settings-json-hint">Файл .env зберігає API-ключі та налаштування Google Sheets; зміни набудуть чинності після перезапуску.</p>
+                    <div class="settings-json-actions">
+                        <button type="button" id="config-save" class="primary-button" disabled>Зберегти</button>
+                    </div>
+                </div>
+            </div>
         </div>
         <dialog id="about-dialog" class="about-dialog" aria-labelledby="about-title">
             <button type="button" id="about-close" class="about-close" aria-label="Закрити" autofocus>×</button>
@@ -185,25 +210,6 @@ document.querySelector('#app').innerHTML = `
             <h2 id="about-title">MovieList <span id="about-version"></span></h2>
             <p>Каталог локальної колекції фільмів і серіалів.</p>
             <a href="#" id="sidebar-author-link">© 2026 shylosa</a>
-        </dialog>
-        <dialog id="settings-json-dialog" class="settings-json-dialog" aria-labelledby="settings-json-title">
-            <div class="settings-json-header">
-                <div>
-                    <h2 id="settings-json-title">Налаштування (settings.json)</h2>
-                    <p id="settings-json-path" class="settings-json-path"></p>
-                </div>
-                <button type="button" id="settings-json-close" class="settings-json-close" aria-label="Закрити">×</button>
-            </div>
-            <p class="settings-json-hint">Безпечні параметри застосовуються одразу після збереження; зміна шляхів БД або постерів потребує перезапуску.</p>
-            <textarea id="settings-json-content" class="settings-json-content" aria-label="Вміст файла settings.json" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" disabled></textarea>
-            <div id="settings-json-error" class="settings-json-error" role="alert" hidden></div>
-            <div class="settings-json-footer">
-                <span id="settings-json-status" class="settings-json-status" role="status"></span>
-                <div class="settings-json-actions">
-                    <button type="button" id="settings-json-cancel" class="settings-json-cancel">Скасувати</button>
-                    <button type="button" id="settings-json-save" class="primary-button">Зберегти</button>
-                </div>
-            </div>
         </dialog>
         <div id="panel-editor" class="panel">
             <div class="editor-toolbar">
@@ -312,14 +318,10 @@ libraryScan.addEventListener('click', async (e) => {
 // --- КЕРУВАННЯ ВІКНОМ ---
 document.getElementById('btn-min').onclick = WindowMinimise;
 document.getElementById('btn-max').onclick = WindowToggleMaximise;
-document.getElementById('btn-close').onclick = async () => {
-    if (await configEditor.flush()) Quit();
-    else switchTab('config', 'Конфігурація');
-};
+document.getElementById('btn-close').onclick = Quit;
 
 // --- НАВІГАЦІЯ ТА КНОПКИ ---
 const switchTab = (tab) => {
-    if (document.getElementById('panel-config').classList.contains('active') && tab !== 'config') configEditor.flush();
     inspectorMetadataPopover.hide();
     document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
@@ -328,9 +330,11 @@ const switchTab = (tab) => {
     document.getElementById(`btn-${tab}`)?.classList.add('active');
     document.getElementById('btn-settings').classList.toggle('active', ['models', 'config'].includes(tab));
     if (['models', 'exports', 'config', 'folders'].includes(tab)) {
-        const heading = document.querySelector(`#panel-${tab} h1`);
-        heading.tabIndex = -1;
-        heading.focus();
+        const heading = document.querySelector(`#panel-${tab} h1`) || document.querySelector(`#panel-${tab} .config-tab.active`) || document.getElementById(`panel-${tab}`);
+        if (heading) {
+            heading.tabIndex = -1;
+            heading.focus();
+        }
     }
     document.querySelector('.main-area').classList.toggle('library-active', tab === 'library');
 
@@ -405,29 +409,72 @@ const settingsMenu = document.getElementById('settings-menu');
 bindSettingsMenu(settingsButton, settingsMenu);
 document.getElementById('btn-exports').onclick = () => switchTab('exports', 'Експорт і синхронізація');
 bindAboutDialog(document.getElementById('about-dialog'), document.getElementById('btn-about'), document.getElementById('about-close'), settingsButton);
-const configEditor = createConfigEditor({input: document.getElementById('config-content'), status: document.getElementById('config-status'), path: document.getElementById('config-path'), highlight: document.getElementById('config-highlight'), api: {GetEnvConfig, SaveEnvConfig}});
-document.getElementById('btn-config').onclick = async () => {
-    switchTab('config', 'Конфігурація');
-    await configEditor.load();
-};
+const configStatusBadge = document.getElementById('config-status');
+let settingsEditorState = {state: 'idle', message: ''};
+let envEditorState = {state: 'idle', message: ''};
+function updateConfigBadge() {
+    const summary = summarizeConfigStatus(settingsEditorState, envEditorState);
+    configStatusBadge.textContent = summary.text;
+    configStatusBadge.dataset.state = summary.state;
+}
+const configEditor = createConfigEditor({
+    input: document.getElementById('config-content'),
+    path: document.getElementById('config-path'),
+    highlight: document.getElementById('config-highlight'),
+    saveBtn: document.getElementById('config-save'),
+    api: {GetEnvConfig, SaveEnvConfig},
+    onStateChange: state => {
+        envEditorState = state;
+        updateConfigBadge();
+    },
+});
 const settingsJsonEditor = createSettingsJsonEditor({
-    dialog: document.getElementById('settings-json-dialog'),
     input: document.getElementById('settings-json-content'),
+    highlight: document.getElementById('settings-json-highlight'),
     pathEl: document.getElementById('settings-json-path'),
     errorEl: document.getElementById('settings-json-error'),
-    statusEl: document.getElementById('settings-json-status'),
     saveBtn: document.getElementById('settings-json-save'),
-    cancelBtn: document.getElementById('settings-json-cancel'),
-    closeBtn: document.getElementById('settings-json-close'),
-    returnFocus: settingsButton,
     api: {GetSettingsRaw, SaveSettingsRaw},
     onSaved: async () => {
         await Promise.allSettled([modelTables.reload(), folderTables.load()]);
     },
     showNotice: (message, options) => startupNotice.show(message, options),
+    onStateChange: state => {
+        settingsEditorState = state;
+        updateConfigBadge();
+    },
 });
-document.getElementById('btn-settings-json').onclick = () => {
-    settingsJsonEditor.open();
+const configTabSettings = document.getElementById('config-tab-settings');
+const configTabEnv = document.getElementById('config-tab-env');
+const configPaneSettings = document.getElementById('config-pane-settings');
+const configPaneEnv = document.getElementById('config-pane-env');
+const settingsJsonPathEl = document.getElementById('settings-json-path');
+const configPathEl = document.getElementById('config-path');
+let activeConfigTab = 'settings';
+async function activateConfigTab(tabName) {
+    activeConfigTab = tabName;
+    const isSettings = tabName === 'settings';
+    configTabSettings.classList.toggle('active', isSettings);
+    configTabSettings.setAttribute('aria-selected', String(isSettings));
+    configTabEnv.classList.toggle('active', !isSettings);
+    configTabEnv.setAttribute('aria-selected', String(!isSettings));
+    configPaneSettings.classList.toggle('active', isSettings);
+    configPaneSettings.hidden = !isSettings;
+    configPaneEnv.classList.toggle('active', !isSettings);
+    configPaneEnv.hidden = isSettings;
+    settingsJsonPathEl.hidden = !isSettings;
+    configPathEl.hidden = isSettings;
+    if (isSettings) {
+        await settingsJsonEditor.load();
+    } else {
+        await configEditor.load();
+    }
+}
+configTabSettings.onclick = () => { activateConfigTab('settings'); };
+configTabEnv.onclick = () => { activateConfigTab('env'); };
+document.getElementById('btn-config').onclick = async () => {
+    switchTab('config', 'Конфігурація');
+    await activateConfigTab('settings');
 };
 
 async function runExport(label, action, button) {

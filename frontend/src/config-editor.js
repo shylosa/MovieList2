@@ -16,12 +16,15 @@ export function highlightEnvText(highlight, text) {
     }
 }
 
-export function createConfigEditor({input, status, path, highlight, api, delay = 1000}) {
+export function createConfigEditor({input, status, path, highlight, saveBtn, api, onStateChange}) {
     let loaded = false;
     let saved = '';
     let revision = '';
-    let timer;
     let running;
+    function report(state, message) {
+        if (status) status.textContent = message;
+        if (typeof onStateChange === 'function') onStateChange({state, message});
+    }
     function refreshHighlight() {
         if (!highlight) return;
         highlightEnvText(highlight, input.value);
@@ -31,7 +34,8 @@ export function createConfigEditor({input, status, path, highlight, api, delay =
     async function load() {
         if (loaded) return;
         input.disabled = true;
-        status.textContent = 'Завантаження…';
+        if (saveBtn) saveBtn.disabled = true;
+        report('loading', 'Завантаження…');
         try {
             const doc = await api.GetEnvConfig();
             input.value = doc.content;
@@ -40,35 +44,45 @@ export function createConfigEditor({input, status, path, highlight, api, delay =
             revision = doc.revision;
             path.textContent = doc.path;
             loaded = true;
-            status.textContent = 'Збережено';
+            report('saved', 'Збережено');
             input.disabled = false;
-        } catch (error) { status.textContent = String(error); }
+            if (saveBtn) saveBtn.disabled = false;
+        } catch (error) { report('error', String(error)); }
     }
     async function flush() {
-        clearTimeout(timer);
         if (running) { await running; return flush(); }
         if (!loaded || input.value === saved) return true;
         const snapshot = input.value;
-        status.textContent = 'Зберігається…';
+        if (saveBtn) saveBtn.disabled = true;
+        report('saving', 'Зберігається…');
         running = (async () => {
             try {
                 revision = await api.SaveEnvConfig(snapshot, revision);
                 saved = snapshot;
-                status.textContent = input.value === saved ? 'Збережено · застосування після перезапуску' : 'Є незбережені зміни';
+                if (input.value === saved) {
+                    report('saved', 'Збережено');
+                } else {
+                    report('dirty', 'Є незбережені зміни');
+                }
                 return true;
-            } catch (error) { status.textContent = String(error); return false; }
+            } catch (error) { report('error', String(error)); return false; }
         })();
         const result = await running;
         running = null;
+        if (saveBtn && loaded) saveBtn.disabled = false;
         return result;
+    }
+    if (saveBtn) {
+        saveBtn.addEventListener('click', () => { flush(); });
     }
     input.addEventListener('input', () => {
         refreshHighlight();
-        status.textContent = 'Є незбережені зміни';
-        clearTimeout(timer);
-        timer = setTimeout(flush, delay);
+        if (loaded && input.value === saved) {
+            report('saved', 'Збережено');
+            return;
+        }
+        report('dirty', 'Є незбережені зміни');
     });
-    input.addEventListener('blur', flush);
     if (highlight) input.addEventListener('scroll', () => { highlight.scrollTop = input.scrollTop; highlight.scrollLeft = input.scrollLeft; });
-    return {load, flush};
+    return {load, flush, save: flush};
 }

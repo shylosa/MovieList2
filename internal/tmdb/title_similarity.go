@@ -58,6 +58,25 @@ var (
 		"xi": true, "xii": true, "xiii": true, "xiv": true, "xv": true,
 		"xvi": true, "xvii": true, "xviii": true, "xix": true, "xx": true,
 	}
+	// romanSequelToArabic maps sequel Roman numerals II..X to Arabic 2..10.
+	// Standalone "i" is intentionally excluded so English pronoun titles
+	// ("I, Robot", "I Am Legend", "I, Tonya") are never distorted.
+	romanSequelToArabic = map[string]string{
+		"ii": "2", "iii": "3", "iv": "4", "v": "5",
+		"vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10",
+	}
+	franchiseGlueWords = map[string]bool{
+		"сага":    true,
+		"часть":   true,
+		"глава":   true,
+		"эпизод":  true,
+		"епізод":  true,
+		"частина": true,
+		"saga":    true,
+		"part":    true,
+		"chapter": true,
+		"episode": true,
+	}
 )
 
 func normalizeForCompare(s string) string {
@@ -474,6 +493,129 @@ func significantRunes(s string) int {
 
 func containsTitleTokens(title, part string) bool {
 	return part != "" && strings.Contains(" "+title+" ", " "+part+" ")
+}
+
+// canonicalizeSequelNumerals converts non-leading Roman sequel numerals (II..X)
+// in an already normalized title into Arabic numerals (2..10). Standalone "i"
+// and leading tokens (such as "V for Vendetta", "X-Men", "X") are never altered.
+func canonicalizeSequelNumerals(norm string) string {
+	if !strings.ContainsRune(norm, ' ') {
+		return norm
+	}
+	tokens := strings.Fields(norm)
+	if len(tokens) < 2 {
+		return norm
+	}
+	changed := false
+	for i := 1; i < len(tokens); i++ {
+		if arabic, ok := romanSequelToArabic[tokens[i]]; ok {
+			tokens[i] = arabic
+			changed = true
+		}
+	}
+	if !changed {
+		return norm
+	}
+	return strings.Join(tokens, " ")
+}
+
+// matchesWithoutFranchiseGlue reports whether two canonicalized titles match
+// identically after ignoring optional franchise connector tokens present on
+// only one side, while keeping at least two remaining tokens (including letters).
+func matchesWithoutFranchiseGlue(a, b string) bool {
+	toksA, toksB := strings.Fields(a), strings.Fields(b)
+	remA, removedA := stripFranchiseGlueWords(toksA)
+	remB, removedB := stripFranchiseGlueWords(toksB)
+	if (removedA > 0) == (removedB > 0) {
+		return false
+	}
+	if len(remA) < 2 || len(remA) != len(remB) {
+		return false
+	}
+	hasLetter := false
+	for i := range remA {
+		if remA[i] != remB[i] {
+			return false
+		}
+		if !hasLetter && tokenHasLetter(remA[i]) {
+			hasLetter = true
+		}
+	}
+	return hasLetter
+}
+
+func stripFranchiseGlueWords(tokens []string) ([]string, int) {
+	out := make([]string, 0, len(tokens))
+	removed := 0
+	for _, tok := range tokens {
+		if franchiseGlueWords[tok] {
+			removed++
+			continue
+		}
+		out = append(out, tok)
+	}
+	return out, removed
+}
+
+// matchesIgnoringSubtitledSequelMarker reports whether two canonicalized titles
+// differ only by a single internal sequel marker (2..10, covering Arabic 2..9
+// and Roman II..X) between franchise and subtitle words, with at least 3 shared
+// content words so bare numbered sequels never match originals.
+func matchesIgnoringSubtitledSequelMarker(a, b string) bool {
+	toksA, toksB := strings.Fields(a), strings.Fields(b)
+	longer, shorter := toksA, toksB
+	if len(toksB) == len(toksA)+1 {
+		longer, shorter = toksB, toksA
+	} else if len(toksA) != len(toksB)+1 {
+		return false
+	}
+	if len(shorter) < 3 {
+		return false
+	}
+	diffIdx := -1
+	for i, j := 0, 0; i < len(longer); i++ {
+		if j < len(shorter) && longer[i] == shorter[j] {
+			j++
+			continue
+		}
+		if diffIdx >= 0 {
+			return false
+		}
+		diffIdx = i
+	}
+	// The extra sequel marker must sit strictly between franchise and subtitle
+	// words (never leading and never trailing like a bare sequel number).
+	if diffIdx <= 0 || diffIdx >= len(longer)-1 {
+		return false
+	}
+	if !isSequelMarkerToken(longer[diffIdx]) {
+		return false
+	}
+	contentWords := 0
+	for _, tok := range shorter {
+		if tokenHasLetter(tok) && !franchiseGlueWords[tok] {
+			contentWords++
+		}
+	}
+	return contentWords >= 3
+}
+
+func isSequelMarkerToken(tok string) bool {
+	switch tok {
+	case "2", "3", "4", "5", "6", "7", "8", "9", "10":
+		return true
+	default:
+		return false
+	}
+}
+
+func tokenHasLetter(tok string) bool {
+	for _, r := range tok {
+		if unicode.IsLetter(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // Same greedy matching, integer transpositions and prefix bonus as the pinned
