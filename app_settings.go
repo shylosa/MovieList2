@@ -256,7 +256,12 @@ func (a *App) SaveSettingsRaw(content, revision string) (SaveSettingsResult, err
 	if applyErr != nil {
 		slog.Warn("settings_hot_apply_failed", slog.Any("error", applyErr))
 	}
-	utils.SetLogLevel(parsed.LogLevel)
+	utils.SetLogLevel(config.ResolveLogLevel(parsed.LogLevel))
+	if a.tmdbClient != nil {
+		if snap := a.configSnapshot(); snap != nil {
+			a.tmdbClient.SetMediaRoots(snap.MediaFolderPath, append(append([]string{}, snap.ScanRoots()...), snap.MediaSources...))
+		}
+	}
 	a.modelsMutex.Lock()
 	a.aiModelsCache = nil
 	a.modelsMutex.Unlock()

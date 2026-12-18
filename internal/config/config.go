@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
+
+	"movielist-app/internal/version"
 )
 
 // Config holds runtime paths, secrets and Google Sheets config from .env,
@@ -54,12 +56,12 @@ func ExecutableDir() (string, error) {
 	return filepath.Dir(exePath), nil
 }
 
-// BuildMode reports the compile-time Wails build mode.
+// BuildMode reports the compile-time build mode ("dev" or "release").
 func BuildMode() string {
-	if devMode {
-		return "dev"
+	if !devMode && version.IsRelease() {
+		return "release"
 	}
-	return "production"
+	return "dev"
 }
 
 // BaseDir resolves the base directory for internal application files.
@@ -192,10 +194,14 @@ func (c *Config) ApplySettings(s Settings) error {
 		c.PostersDir = postersDir
 	}
 
-	c.LogLevel = cp.LogLevel
-	c.MediaFolderPath = cp.MediaFolderPath
+	c.LogLevel = ResolveLogLevel(cp.LogLevel)
 	c.MediaFolders = cp.ScanFolders
-	c.MediaSources = cp.MediaSources
+	if len(cp.ScanFolders) > 0 {
+		c.MediaFolderPath = cp.ScanFolders[0]
+	} else {
+		c.MediaFolderPath = ""
+	}
+	c.MediaSources = mergeUniqueFolderRoots(c.MediaSources, cp.ScanFolders)
 	c.ExcludeFolders = cp.ExcludedFolders
 	c.GeminiModels = cp.AIModels.Gemini
 	c.GroqModels = cp.AIModels.Groq
@@ -245,10 +251,14 @@ func (c *Config) ApplyHotSettings(s Settings) ([]string, error) {
 		c.HTMLPath = cp.HTMLPath
 	}
 
-	c.LogLevel = cp.LogLevel
-	c.MediaFolderPath = cp.MediaFolderPath
+	c.LogLevel = ResolveLogLevel(cp.LogLevel)
 	c.MediaFolders = cp.ScanFolders
-	c.MediaSources = cp.MediaSources
+	if len(cp.ScanFolders) > 0 {
+		c.MediaFolderPath = cp.ScanFolders[0]
+	} else {
+		c.MediaFolderPath = ""
+	}
+	c.MediaSources = mergeUniqueFolderRoots(c.MediaSources, cp.ScanFolders)
 	c.ExcludeFolders = cp.ExcludedFolders
 	c.GeminiModels = cp.AIModels.Gemini
 	c.GroqModels = cp.AIModels.Groq
@@ -281,14 +291,10 @@ func (c *Config) ToSettings() Settings {
 	s.DBPath = relativeSettingPath(c.BaseDir, c.DBPath, DefaultDBPath)
 	s.HTMLPath = relativeSettingPath(c.BaseDir, c.HTMLPath, DefaultHTMLPath)
 	s.PostersDir = relativeSettingPath(c.BaseDir, c.PostersDir, DefaultPostersDir)
-	s.MediaFolderPath = c.MediaFolderPath
-	if c.MediaFolders != nil {
-		s.ScanFolders = append([]string{}, c.MediaFolders...)
+	if roots := c.ScanRoots(); len(roots) > 0 {
+		s.ScanFolders = append([]string{}, roots...)
 	} else {
-		s.ScanFolders = nil
-	}
-	if c.MediaSources != nil {
-		s.MediaSources = append([]string{}, c.MediaSources...)
+		s.ScanFolders = []string{}
 	}
 	if c.ExcludeFolders != nil {
 		s.ExcludedFolders = append([]string{}, c.ExcludeFolders...)

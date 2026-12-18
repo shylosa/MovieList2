@@ -115,13 +115,17 @@ func (a *App) SetScanFolders(folders []string) error {
 		return err
 	}
 	if err := a.updateSettings(func(s *config.Settings) error {
-		s.MediaFolderPath = anchor
 		s.ScanFolders = clean
-		s.MediaSources = sources
 		return nil
 	}); err != nil {
 		return err
 	}
+	a.cfgMu.Lock()
+	if a.cfg != nil {
+		a.cfg.MediaFolderPath = anchor
+		a.cfg.MediaSources = sources
+	}
+	a.cfgMu.Unlock()
 	if a.tmdbClient != nil {
 		a.tmdbClient.SetMediaRoots(anchor, append(append([]string{}, clean...), sources...))
 	}

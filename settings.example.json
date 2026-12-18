@@ -1,0 +1,31 @@
+{
+  "log_level": "info",
+  "db_path": "movies.db",
+  "html_path": "local_index.html",
+  "posters_dir": "posters",
+  "scan_folders": [],
+  "excluded_folders": [],
+  "ai_models": {
+    "gemini": [
+      "gemini-2.5-flash",
+      "gemini-3.5-flash",
+      "gemini-flash-latest",
+      "gemini-2.5-flash-lite",
+      "gemini-3.5-flash-lite",
+      "gemini-flash-lite-latest"
+    ],
+    "groq": [
+      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b"
+    ],
+    "mistral": [
+      "mistral-large-latest",
+      "mistral-medium-latest",
+      "mistral-small-latest"
+    ]
+  },
+  "github_name": "",
+  "github_url": "",
+  "github_page_url": "",
+  "github_pages_branch": "gh-pages"
+}

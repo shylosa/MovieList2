@@ -397,18 +397,15 @@ func TestDynamicAttemptTimeoutCalculationAndBatchClamping(t *testing.T) {
 }
 
 func TestOperationSpecificCascadeOrdering(t *testing.T) {
+	wantGemini := []string{"gemini-2.5-flash", "gemini-3.7-flash", "gemini-4-hydrogen", "gemini-2.5-pro", "gemini-flash-lite-latest", "gemini-3.5-flash"}
 	c := NewClient(&config.Config{
-		GeminiModels: []string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-flash-lite-latest", "gemini-3.5-flash"},
+		GeminiModels: wantGemini,
 	})
-	recGemini := c.modelsForOperation(context.Background(), "recognition")
-	wantRecGemini := []string{"gemini-2.5-pro", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-lite-latest"}
-	if !slices.Equal(recGemini, wantRecGemini) {
-		t.Fatalf("recognition gemini order = %v, want %v", recGemini, wantRecGemini)
-	}
-	locGemini := c.modelsForOperation(context.Background(), "localization")
-	wantLocGemini := []string{"gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-3.5-flash", "gemini-2.5-pro"}
-	if !slices.Equal(locGemini, wantLocGemini) {
-		t.Fatalf("localization gemini order = %v, want %v", locGemini, wantLocGemini)
+	for _, op := range []string{"recognition", "localization", "metadata_repair"} {
+		got := c.modelsForOperation(context.Background(), op)
+		if !slices.Equal(got, wantGemini) {
+			t.Fatalf("%s gemini order = %v, want exact configured order %v", op, got, wantGemini)
+		}
 	}
 
 	groqCtx := WithGroqModelSelection(context.Background(), []string{"openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"})

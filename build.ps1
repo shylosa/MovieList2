@@ -6,20 +6,33 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Get-GitLinkerFlags {
+function Get-BuildLinkerFlags {
+    param([switch]$Dev)
+
+    $flags = [System.Collections.Generic.List[string]]::new()
+    if (-not $Dev) {
+        $flags.Add('-X movielist-app/internal/version.BuildMode=release')
+    }
+
     # Windows PowerShell can turn stderr from git.exe into a terminating error.
     $ErrorActionPreference = 'SilentlyContinue'
-    if (-not (Test-Path -LiteralPath .git) -or -not (Get-Command git -CommandType Application)) { return }
+    if ((Test-Path -LiteralPath .git) -and (Get-Command git -CommandType Application)) {
+        $revision = & git --no-optional-locks rev-parse --verify HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $revision -is [string] -and
+            $revision -cmatch '\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z') {
+            $flags.Add("-X movielist-app/internal/version.GitCommit=$revision")
+            $status = & git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignore-submodules=none 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $dirty = if ($status) { 'true' } else { 'false' }
+                $package = 'movielist-app/internal/utils'
+                $flags.Add("-X $package.linkedRevision=$revision")
+                $flags.Add("-X $package.linkedDirty=$dirty")
+            }
+        }
+    }
 
-    $revision = & git --no-optional-locks rev-parse --verify HEAD 2>$null
-    if ($LASTEXITCODE -ne 0 -or $revision -isnot [string] -or
-        $revision -cnotmatch '\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z') { return }
-    $status = & git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignore-submodules=none 2>$null
-    if ($LASTEXITCODE -ne 0) { return }
-
-    $dirty = if ($status) { 'true' } else { 'false' }
-    $package = 'movielist-app/internal/utils'
-    "-X $package.linkedRevision=$revision -X $package.linkedDirty=$dirty"
+    if ($flags.Count -eq 0) { return $null }
+    return ($flags -join ' ')
 }
 
 function Assert-WailsToolchain {
@@ -69,7 +82,7 @@ try {
     & node scripts/sync-version.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Version synchronization failed' }
 
-    $metadata = Get-GitLinkerFlags
+    $metadata = Get-BuildLinkerFlags -Dev:$Dev
     if ($metadata) {
         # Wails uses Go's flag parser. The last -ldflags before -- is effective.
         $forward = @($WailsArguments | Where-Object { $null -ne $_ })

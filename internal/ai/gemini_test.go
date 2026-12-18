@@ -45,7 +45,7 @@ func TestGeminiConfiguredCompatibility(t *testing.T) {
 	ctx := context.Background()
 	selected := []string{"gemini-4-neon", "models/gemini-4-hydrogen", "gemini-4-carbon", "gemini-fixture-future", "gemini-2.5-flash"}
 	input := append(slices.Clone(selected), "gemini-flash-live", "gemini-fixture-video", "gemini-flash-preview", "gemini-flash-image", "gemini-flash-tts")
-	fallback := []string{"gemini-2.5-flash", "gemini-flash-lite-latest"}
+	fallback := config.DefaultGeminiModels()
 	client := NewClient(&config.Config{GeminiModels: input})
 	snapshot := WithModelSelection(ctx, input, nil, nil)
 	if got := client.modelsForContext(ctx); !slices.Equal(got, selected) {
@@ -535,5 +535,73 @@ func TestRecognitionPromptRequiresRawJSON(t *testing.T) {
 	}
 	if !strings.Contains(prompt, "raw JSON array without markdown") {
 		t.Fatalf("recognitionPrompt missing raw JSON instruction")
+	}
+}
+
+func TestGeminiConfiguredOrderStrictlyPreservedOnWireAndAfterWarmupFilter(t *testing.T) {
+	configured := []string{
+		"gemini-2.5-flash",
+		"gemini-3.7-flash",
+		"gemini-4-hydrogen",
+		"gemini-3.5-flash",
+		"gemini-flash-latest",
+		"gemini-2.5-flash-lite",
+	}
+	var requested []string
+	client := NewClient(&config.Config{
+		GeminiAPIKey: "fixture",
+		GeminiModels: configured,
+	})
+	client.limiter = rate.NewLimiter(rate.Inf, 1)
+	client.httpClient = &http.Client{Transport: geminiTestTransport(func(req *http.Request) (*http.Response, error) {
+		model := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/v1beta/models/"), ":generateContent")
+		requested = append(requested, model)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(geminiRecognitionFixture)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	// 1. First configured model (gemini-2.5-flash) must run before newer version models (gemini-3.7-flash, gemini-4-hydrogen).
+	rows, err := client.RecognizeBulk(context.Background(), []FileRecognitionContext{FileRecognitionContextFromPath("Fixture.Movie.mkv")})
+	if err != nil || len(rows) != 1 || rows[0] == nil || rows[0].Model != "gemini-2.5-flash" {
+		t.Fatalf("RecognizeBulk rows=%+v err=%v", rows, err)
+	}
+	if !slices.Equal(requested, []string{"gemini-2.5-flash"}) {
+		t.Fatalf("requested order = %v; want [gemini-2.5-flash]", requested)
+	}
+
+	// 2. Warmup catalog filtering disables unavailable models without reshuffling the remaining configured order.
+	client.SyncCatalogAvailability("gemini", configured, []string{
+		"gemini-flash-latest",
+		"gemini-3.5-flash",
+		"gemini-2.5-flash-lite",
+	})
+	requested = nil
+	rows, err = client.RecognizeBulk(context.Background(), []FileRecognitionContext{FileRecognitionContextFromPath("Fixture.Movie.mkv")})
+	if err != nil || len(rows) != 1 || rows[0] == nil || rows[0].Model != "gemini-3.5-flash" {
+		t.Fatalf("RecognizeBulk after warmup filter rows=%+v err=%v", rows, err)
+	}
+	if !slices.Equal(requested, []string{"gemini-3.5-flash"}) {
+		t.Fatalf("requested order after warmup filter = %v; want [gemini-3.5-flash]", requested)
+	}
+
+	// 3. TranslateBulk also respects exact configured order (does not promote -lite ahead of flash).
+	requested = nil
+	client.httpClient = &http.Client{Transport: geminiTestTransport(func(req *http.Request) (*http.Response, error) {
+		model := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/v1beta/models/"), ":generateContent")
+		requested = append(requested, model)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"parts":[{"text":"[{\"filename\":\"a.mkv\",\"title\":\"Назва\",\"plot\":\"Опис\"}]"}]}}]}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+	if _, err := client.TranslateBulk(context.Background(), []BulkTranslateItem{{Filename: "a.mkv", Title: "Title", Plot: "Plot"}}); err != nil {
+		t.Fatalf("TranslateBulk failed: %v", err)
+	}
+	if !slices.Equal(requested, []string{"gemini-3.5-flash"}) {
+		t.Fatalf("TranslateBulk requested order = %v; want [gemini-3.5-flash]", requested)
 	}
 }

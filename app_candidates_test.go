@@ -1,20 +1,25 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +28,8 @@ import (
 	"movielist-app/internal/storage"
 	"movielist-app/internal/tmdb"
 )
+
+// --- app_candidates_test.go ---
 
 func TestOculusAmbiguityCanBeResolvedManually(t *testing.T) {
 	const filename = "Oculus 2013 BDRip.avi"
@@ -1093,4 +1100,1317 @@ func TestSearchTMDBVariantsManualAIFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+// --- app_confirm_test.go ---
+
+func newConfirmTestApp(t *testing.T) (*App, *storage.DB) {
+	t.Helper()
+	ctx := context.Background()
+	tempDB := filepath.Join(t.TempDir(), "movies.db")
+	db, err := storage.New(tempDB)
+	if err != nil {
+		t.Fatalf("failed to init db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatalf("failed to init schema: %v", err)
+	}
+	app := NewApp()
+	app.db = db
+	app.cfg = &config.Config{DBPath: tempDB, PostersDir: t.TempDir()}
+	return app, db
+}
+
+func seedReviewMovie(t *testing.T, db *storage.DB, movie storage.Movie) {
+	t.Helper()
+	if err := db.SaveMovie(context.Background(), movie); err != nil {
+		t.Fatalf("seed movie: %v", err)
+	}
+}
+
+func reviewTestMovie() storage.Movie {
+	return storage.Movie{
+		Filename:              "the-change-up.2011.mkv",
+		TmdbID:                12345,
+		TitleUA:               "Зміна долі",
+		TitleEN:               "The Change-Up",
+		Year:                  "2011",
+		Plot:                  "Два друга міняються тілами.",
+		Genres:                "Комедія",
+		Cast:                  "Ryan Reynolds, Jason Bateman",
+		PosterURL:             "https://image.tmdb.org/t/p/w500/poster.jpg",
+		LocalPosterPath:       "posters/12345_the-change-up.2011.mkv.jpg",
+		MediaType:             "movie",
+		RecognitionSource:     "auto",
+		RecognitionConfidence: 0.9,
+		VerificationScore:     0.4,
+		NeedsReview:           true,
+		ReviewReason:          "low_verification_score",
+		VoteAverage:           6.4,
+		VoteCount:             1200,
+	}
+}
+
+func TestConfirmMovieReviewClearsFlagAndKeepsMetadata(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	seedReviewMovie(t, db, reviewTestMovie())
+
+	updated, err := app.ConfirmMovieReview("the-change-up.2011.mkv", 12345, "movie")
+	if err != nil {
+		t.Fatalf("ConfirmMovieReview failed: %v", err)
+	}
+	if updated == nil || updated.NeedsReview {
+		t.Fatalf("expected NeedsReview=false, got %+v", updated)
+	}
+	if updated.ReviewReason != "" {
+		t.Fatalf("expected ReviewReason cleared, got %q", updated.ReviewReason)
+	}
+
+	stored, err := db.GetMovieByFilename(context.Background(), "the-change-up.2011.mkv")
+	if err != nil || stored == nil {
+		t.Fatalf("reload failed: %v %v", stored, err)
+	}
+	want := reviewTestMovie()
+	want.NeedsReview = false
+	want.ReviewReason = ""
+	stored.ID = 0 // rowid не є частиною review-контракту
+	if *stored != want {
+		t.Fatalf("stored record changed beyond review state:\n got %+v\nwant %+v", *stored, want)
+	}
+	if stored.TmdbID != 12345 || stored.MediaType != "movie" || stored.TitleUA != "Зміна долі" ||
+		stored.Plot != "Два друга міняються тілами." || stored.PosterURL == "" || stored.VoteCount != 1200 {
+		t.Fatalf("metadata must stay untouched, got %+v", *stored)
+	}
+}
+
+func TestConfirmMovieReviewIsIdempotent(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	seedReviewMovie(t, db, reviewTestMovie())
+
+	if _, err := app.ConfirmMovieReview("the-change-up.2011.mkv", 12345, "movie"); err != nil {
+		t.Fatalf("first confirm failed: %v", err)
+	}
+	again, err := app.ConfirmMovieReview("the-change-up.2011.mkv", 12345, "movie")
+	if err != nil {
+		t.Fatalf("repeat confirm must succeed idempotently: %v", err)
+	}
+	if again.NeedsReview {
+		t.Fatalf("repeat confirm must keep NeedsReview=false")
+	}
+	stored, _ := db.GetMovieByFilename(context.Background(), "the-change-up.2011.mkv")
+	if stored == nil || stored.NeedsReview {
+		t.Fatalf("repeat confirm must not re-flag the record")
+	}
+}
+
+func TestConfirmMovieReviewRejectsInvalidInput(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	seedReviewMovie(t, db, reviewTestMovie())
+
+	for name, args := range map[string][3]interface{}{
+		"empty filename": {"", 12345, "movie"},
+		"zero tmdb id":   {"the-change-up.2011.mkv", 0, "movie"},
+		"bad media type": {"the-change-up.2011.mkv", 12345, "auto"},
+	} {
+		if _, err := app.ConfirmMovieReview(args[0].(string), args[1].(int), args[2].(string)); err == nil {
+			t.Fatalf("%s: expected error", name)
+		}
+	}
+	stored, _ := db.GetMovieByFilename(context.Background(), "the-change-up.2011.mkv")
+	if stored == nil || !stored.NeedsReview {
+		t.Fatalf("invalid input must not clear the review flag")
+	}
+
+	app.db = nil
+	if _, err := app.ConfirmMovieReview("the-change-up.2011.mkv", 12345, "movie"); err == nil {
+		t.Fatalf("expected error without database")
+	}
+}
+
+func TestConfirmMovieReviewUnresolvedRecord(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	seedReviewMovie(t, db, storage.Movie{Filename: "unknown.mkv", TitleUA: "Unresolved: unknown", MediaType: "movie"})
+
+	if _, err := app.ConfirmMovieReview("unknown.mkv", 0, "movie"); err == nil {
+		t.Fatalf("tmdb_id=0 must be rejected by validation")
+	}
+	stored, _ := db.GetMovieByFilename(context.Background(), "unknown.mkv")
+	if stored == nil || stored.TmdbID != 0 {
+		t.Fatalf("unresolved record must stay untouched, got %+v", stored)
+	}
+}
+
+func TestConfirmMovieReviewMissingRecord(t *testing.T) {
+	app, _ := newConfirmTestApp(t)
+	if _, err := app.ConfirmMovieReview("ghost.mkv", 12345, "movie"); err == nil {
+		t.Fatalf("expected error for missing record")
+	} else if !strings.Contains(err.Error(), "не знайдено") {
+		t.Fatalf("expected not-found message, got %v", err)
+	}
+}
+
+func TestConfirmMovieReviewStaleIdentity(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	seedReviewMovie(t, db, reviewTestMovie())
+
+	// UI побачив інший tmdb_id, ніж зараз у БД: підтвердження заборонене.
+	if _, err := app.ConfirmMovieReview("the-change-up.2011.mkv", 99999, "movie"); err == nil {
+		t.Fatalf("stale tmdb_id must not be confirmed")
+	}
+	if _, err := app.ConfirmMovieReview("the-change-up.2011.mkv", 12345, "tv"); err == nil {
+		t.Fatalf("stale media_type must not be confirmed")
+	}
+	stored, _ := db.GetMovieByFilename(context.Background(), "the-change-up.2011.mkv")
+	if stored == nil || !stored.NeedsReview || stored.ReviewReason != "low_verification_score" {
+		t.Fatalf("stale confirm must keep review state, got %+v", stored)
+	}
+
+	// Якщо identity в БД змінилась після відображення — та ж перевірка.
+	changed := reviewTestMovie()
+	changed.TmdbID = 777
+	if err := db.SaveMovie(context.Background(), changed); err != nil {
+		t.Fatalf("change identity: %v", err)
+	}
+	if _, err := app.ConfirmMovieReview("the-change-up.2011.mkv", 12345, "movie"); err == nil {
+		t.Fatalf("confirm against outdated identity must fail")
+	}
+	stored, _ = db.GetMovieByFilename(context.Background(), "the-change-up.2011.mkv")
+	if stored == nil || !stored.NeedsReview {
+		t.Fatalf("outdated confirm must not clear the flag")
+	}
+}
+
+func TestConfirmMovieReviewSQLiteError(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	seedReviewMovie(t, db, reviewTestMovie())
+	db.Close() // наступний запит завершиться помилкою SQLite
+
+	if _, err := app.ConfirmMovieReview("the-change-up.2011.mkv", 12345, "movie"); err == nil {
+		t.Fatalf("expected SQLite error to propagate")
+	}
+}
+
+func TestConfirmMovieReviewEmitsMovieUpdated(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	app.ctx = context.Background()
+	seedReviewMovie(t, db, reviewTestMovie())
+
+	type event struct {
+		name string
+		data []interface{}
+	}
+	var events []event
+	app.eventEmitter = func(_ context.Context, name string, data ...interface{}) {
+		events = append(events, event{name, data})
+	}
+
+	if _, err := app.ConfirmMovieReview("the-change-up.2011.mkv", 12345, "movie"); err != nil {
+		t.Fatalf("confirm failed: %v", err)
+	}
+	if len(events) != 1 || events[0].name != "movie-updated" {
+		t.Fatalf("expected single movie-updated event, got %+v", events)
+	}
+	payload, ok := events[0].data[0].(map[string]any)
+	if !ok || payload["filename"] != "the-change-up.2011.mkv" || payload["tmdb_id"] != 12345 {
+		t.Fatalf("unexpected movie-updated payload: %+v", events[0].data)
+	}
+}
+
+func TestConfirmMovieReviewEnrichesDisplayFields(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	mediaRoot := t.TempDir()
+	app.cfg.MediaFolderPath = mediaRoot
+	movie := reviewTestMovie()
+	movie.Filename = "The.Change-Up.2011/the-change-up.2011.mkv"
+	seedReviewMovie(t, db, movie)
+
+	updated, err := app.ConfirmMovieReview(movie.Filename, 12345, "movie")
+	if err != nil {
+		t.Fatalf("ConfirmMovieReview failed: %v", err)
+	}
+	if updated.FileLabel != "The.Change-Up.2011" {
+		t.Fatalf("expected FileLabel=%q, got %q", "The.Change-Up.2011", updated.FileLabel)
+	}
+	wantPath := filepath.Join(mediaRoot, "The.Change-Up.2011", "the-change-up.2011.mkv")
+	if updated.FilePath != wantPath {
+		t.Fatalf("expected FilePath=%q, got %q", wantPath, updated.FilePath)
+	}
+}
+
+// --- app_manual_fix_test.go ---
+
+func TestManualTitleFixComparison(t *testing.T) {
+	const hit = `{"id":157547,"title":"Oculus","original_title":"Oculus","release_date":"2014-01-01","popularity":8}`
+	const competitor = `{"id":900001,"title":"Oculus","original_title":"Oculus","release_date":"2014-01-01","popularity":7.5}`
+	const details = `{"id":157547,"title":"Окулус","original_title":"Oculus","original_language":"en","release_date":"2014-01-01","runtime":105,"overview":"Український опис фільму.","credits":{"cast":[]}}`
+	for _, tt := range []struct {
+		name, results, outcome, reason string
+		requests                       int
+	}{
+		{"unique", hit, "confirmed", "", 2},
+		{"explicit_id", "", "confirmed", "", 1},
+		{"explicit_url", "", "confirmed", "", 1},
+		{"ambiguity", competitor + "," + hit, "unchanged", "ambiguous_exact", 1},
+		{"miss", "", "unchanged", "not_found", 1},
+		{"unresolved_miss", "", "unresolved", "not_found", 1},
+		{"year", strings.ReplaceAll(hit, "2014", "2006"), "unchanged", "year_conflict", 1},
+		{"technical", "", "error", "tmdb_error", 3},
+		{"cancelled", "", "cancelled", "", 1},
+		{"timeout", "", "timeout", "", 3},
+		{"read_error", "", "error", "storage_error", 0},
+		{"write_error", hit, "error", "storage_error", 2},
+		{"changed", hit, "changed", "", 2},
+		{"deleted", hit, "changed", "", 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var aiCalls atomic.Int32
+			a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+				aiCalls.Add(1)
+				http.Error(w, "unexpected inference", http.StatusBadRequest)
+			})
+			const filename = "Oculus.2013.BDRip.mkv"
+			initial := storage.Movie{Filename: filename, TmdbID: 157547, MediaType: "movie",
+				TitleUA: "Окулус", Plot: "Збережений український опис.", LocalPosterPath: "posters/oculus.jpg"}
+			if tt.name == "unresolved_miss" {
+				initial = buildUnresolvedMovie(filename, filename)
+			}
+			if err := a.db.SaveMovie(t.Context(), initial); err != nil {
+				t.Fatal(err)
+			}
+			before, err := a.db.GetMovieByFilename(t.Context(), filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := before
+			closed := tt.name == "read_error" || tt.name == "write_error"
+			if tt.name == "read_error" {
+				a.db.Close()
+			}
+			var calls []string
+			a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls = append(calls, r.URL.Path)
+				if r.URL.Path == "/3/search/movie" {
+					switch tt.name {
+					case "technical":
+						return fixtureResponse("malformed payload fixture-secret")
+					case "cancelled":
+						a.StopScan()
+						return nil, r.Context().Err()
+					case "timeout":
+						return nil, context.DeadlineExceeded
+					}
+					return fixtureResponse(`{"results":[` + tt.results + `]}`)
+				}
+				if r.URL.Path != "/3/movie/157547" {
+					t.Errorf("unexpected endpoint %s", r.URL.Path)
+					return nil, errors.New("unexpected endpoint")
+				}
+				switch tt.name {
+				case "write_error":
+					a.db.Close()
+				case "changed":
+					newer := *before
+					newer.TmdbID, newer.TitleUA, newer.NeedsReview = 75, "Новий запис", true
+					if err := a.db.SaveMovie(t.Context(), newer); err != nil {
+						t.Fatal(err)
+					}
+					want, err = a.db.GetMovieByFilename(t.Context(), filename)
+					if err != nil {
+						t.Fatal(err)
+					}
+				case "deleted":
+					if err := a.db.DeleteMovieByFilename(t.Context(), filename); err != nil {
+						t.Fatal(err)
+					}
+					want = nil
+				}
+				return fixtureResponse(details)
+			}))
+			var lifecycle []string
+			var finished []any
+			a.eventEmitter = func(_ context.Context, name string, data ...any) {
+				switch name {
+				case "scan-started", "scan-finished":
+					lifecycle = append(lifecycle, name)
+					if name == "scan-finished" {
+						finished = data
+					}
+				}
+			}
+			var logs bytes.Buffer
+			logger := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(logger) })
+			request := FixRequest{Filename: filename, Hint: "Oculus", MediaType: "movie"}
+			recognitionSource := "manual_title"
+			switch tt.name {
+			case "explicit_id":
+				request.Hint, recognitionSource = "157547", "manual_id"
+			case "explicit_url":
+				request.Hint, recognitionSource = "https://www.themoviedb.org/movie/157547", "manual_id"
+			}
+			result := a.FixIndividual(request)
+			wire, _ := json.Marshal(result)
+			var dto struct {
+				ReasonCode string `json:"reason_code"`
+			}
+			_ = json.Unmarshal(wire, &dto)
+			var after *storage.Movie
+			if !closed {
+				after, err = a.db.GetMovieByFilename(t.Context(), filename)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			identity := ""
+			review, unchanged := false, reflect.DeepEqual(after, before)
+			if after != nil {
+				identity, review = after.MediaType+":"+strconv.Itoa(after.TmdbID), after.NeedsReview
+			}
+			t.Logf("outcome=%s reason=%s identity=%s review=%t unchanged=%t HTTP=%v AI=%d event=%v",
+				result.Outcome, dto.ReasonCode, identity, review, unchanged, calls, aiCalls.Load(), finished)
+			bridgeReason := tt.reason
+			if tt.outcome == "unchanged" || tt.outcome == "unresolved" {
+				bridgeReason = ""
+				if !strings.Contains(logs.String(), `"outcome":"no_write"`) || strings.Contains(logs.String(), `"level":"ERROR"`) {
+					t.Error("expected a neutral correction log")
+				}
+			}
+			if !strings.Contains(logs.String(), `"outcome":"`+tt.outcome+`","reason_code":"`+tt.reason+`"`) {
+				t.Errorf("completion log lacks outcome %q and reason %q", tt.outcome, tt.reason)
+			}
+			if result.Outcome != tt.outcome || dto.ReasonCode != bridgeReason ||
+				!reflect.DeepEqual(finished, []any{"Пошук у TMDB", "individual_fix", tt.outcome, bridgeReason}) {
+				t.Errorf("result=%+v finished=%v", result, finished)
+			}
+			if len(calls) != tt.requests || aiCalls.Load() != 0 ||
+				!reflect.DeepEqual(lifecycle, []string{"scan-started", "scan-finished"}) || a.isScanning {
+				t.Errorf("HTTP=%v AI=%d lifecycle=%v busy=%t", calls, aiCalls.Load(), lifecycle, a.isScanning)
+			}
+			if strings.Contains(string(wire), "fixture-secret") || strings.Contains(string(wire), "malformed payload") {
+				t.Error("technical detail leaked into the DTO")
+			}
+			if tt.outcome == "confirmed" {
+				if after == nil || after.TmdbID != 157547 || after.MediaType != "movie" || after.NeedsReview || after.RecognitionSource != recognitionSource {
+					t.Errorf("unexpected committed record: %+v", after)
+				}
+			} else if !closed && !reflect.DeepEqual(after, want) {
+				t.Errorf("unexpected persistence: got %+v, want %+v", after, want)
+			}
+		})
+	}
+}
+
+func TestManualFixWeakEpisodeAndGroupedTVDetection(t *testing.T) {
+	const tvSearchHit = `{"results":[{"id":777,"name":"Скарпетта","original_name":"Scarpetta","first_air_date":"2026-03-01"}]}`
+	const tvDetails = `{"id":777,"name":"Скарпетта","original_name":"Scarpetta","original_language":"en","first_air_date":"2026-03-01","overview":"Детективний серіал про судову експертизу.","genres":[],"credits":{"cast":[]}}`
+
+	t.Run("FixIndividual_single_weak_episode_accepts_with_review", func(t *testing.T) {
+		a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unexpected AI call", http.StatusBadRequest)
+		})
+		root := t.TempDir()
+		a.cfg.MediaFolderPath = root
+		a.cfg.MediaSources = []string{root}
+		a.tmdbClient.SetMediaRoots(root, []string{root})
+		showDir := filepath.Join(root, "Скарпетта")
+		if err := os.MkdirAll(showDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ep8 := filepath.Join(showDir, "Скарпетта 8.WEB-DLRip.mkv")
+		if err := os.WriteFile(ep8, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		id := a.getFileIdentifier(ep8)
+		if err := a.db.SaveMovie(t.Context(), buildUnresolvedMovie(id, ep8)); err != nil {
+			t.Fatal(err)
+		}
+		a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/3/search/movie":
+				return fixtureResponse(`{"results":[]}`)
+			case "/3/search/tv":
+				if r.URL.Query().Get("query") == "Скарпетта" {
+					return fixtureResponse(tvSearchHit)
+				}
+				return fixtureResponse(`{"results":[]}`)
+			case "/3/tv/777":
+				return fixtureResponse(tvDetails)
+			default:
+				return fixtureResponse(`{"results":[]}`)
+			}
+		}))
+		a.eventEmitter = func(context.Context, string, ...any) {}
+
+		res := a.FixIndividual(FixRequest{Filename: id})
+		if res.Outcome != "accepted_with_review" || res.Movie == nil || res.Movie.TmdbID != 777 || res.Movie.MediaType != "tv" || !res.Movie.NeedsReview {
+			t.Fatalf("FixIndividual single episode = %+v, want accepted_with_review tv:777", res)
+		}
+	})
+
+	t.Run("FixIndividual_and_FixSelected_apply_detectGroupedTV_for_adjacent_episodes", func(t *testing.T) {
+		for _, mode := range []string{"individual", "selected"} {
+			t.Run(mode, func(t *testing.T) {
+				a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, "unexpected AI call", http.StatusBadRequest)
+				})
+				root := t.TempDir()
+				a.cfg.MediaFolderPath = root
+				a.cfg.MediaSources = []string{root}
+				a.tmdbClient.SetMediaRoots(root, []string{root})
+				showDir := filepath.Join(root, "Скарпетта")
+				if err := os.MkdirAll(showDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				ep7 := filepath.Join(showDir, "Скарпетта 7.WEB-DLRip.mkv")
+				ep8 := filepath.Join(showDir, "Скарпетта 8.WEB-DLRip.mkv")
+				if err := os.WriteFile(ep7, []byte("video"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(ep8, []byte("video"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				id := a.getFileIdentifier(ep8)
+				if err := a.db.SaveMovie(t.Context(), buildUnresolvedMovie(id, ep8)); err != nil {
+					t.Fatal(err)
+				}
+				var sawMovieSearch atomic.Int32
+				a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					switch r.URL.Path {
+					case "/3/search/movie":
+						sawMovieSearch.Add(1)
+						return fixtureResponse(`{"results":[]}`)
+					case "/3/search/tv":
+						if r.URL.Query().Get("query") == "Скарпетта" {
+							return fixtureResponse(tvSearchHit)
+						}
+						return fixtureResponse(`{"results":[]}`)
+					case "/3/tv/777":
+						return fixtureResponse(tvDetails)
+					default:
+						return fixtureResponse(`{"results":[]}`)
+					}
+				}))
+				a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
+				a.eventEmitter = func(context.Context, string, ...any) {}
+
+				if mode == "individual" {
+					res := a.FixIndividual(FixRequest{Filename: id})
+					if res.Outcome != "confirmed" || res.Movie == nil || res.Movie.TmdbID != 777 || res.Movie.MediaType != "tv" || res.Movie.NeedsReview {
+						t.Fatalf("FixIndividual grouped = %+v, want confirmed tv:777 without review", res)
+					}
+				} else {
+					a.FixSelected([]FixRequest{{Filename: id}})
+					stored, err := a.db.GetMovieByFilename(t.Context(), id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if stored == nil || stored.TmdbID != 777 || stored.MediaType != "tv" || stored.NeedsReview {
+						t.Fatalf("FixSelected grouped = %+v, want tv:777 without review", stored)
+					}
+				}
+				if sawMovieSearch.Load() != 0 {
+					t.Fatalf("expected grouped TV to skip /3/search/movie, got %d movie searches", sawMovieSearch.Load())
+				}
+			})
+		}
+	})
+}
+
+func TestManualRoutesResetQuotaLock(t *testing.T) {
+	for _, route := range []string{"FixIndividual", "FixSelected", "RepairMetadata"} {
+		t.Run(route, func(t *testing.T) {
+			var geminiCalls atomic.Int32
+			a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				n := geminiCalls.Add(1)
+				if n == 1 {
+					// First call trips Gemini quota lock.
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(`{"error":{"code":429,"message":"Quota exceeded"}}`))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"[{\"filename\":\"quota.mkv\",\"title\":\"Українська назва\",\"plot\":\"Український опис.\"}]"}]}}]}`))
+			})
+			a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
+			a.eventEmitter = func(context.Context, string, ...any) {}
+			a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/3/movie/55555":
+					switch r.URL.Query().Get("language") {
+					case "en-US":
+						return fixtureResponse(`{"id":55555,"title":"Quota Movie","original_title":"Quota Movie","original_language":"en","release_date":"2024-01-01","overview":"English overview.","credits":{"cast":[]}}`)
+					default:
+						return fixtureResponse(`{"id":55555,"title":"Quota Movie","original_title":"Quota Movie","original_language":"en","release_date":"2024-01-01","overview":"","credits":{"cast":[]}}`)
+					}
+				default:
+					return fixtureResponse(`{"results":[]}`)
+				}
+			}))
+
+			// Seed DB record and trigger a real 429 on Gemini so quotaLocked becomes true.
+			const filename = "quota.mkv"
+			if err := a.db.SaveMovie(t.Context(), storage.Movie{
+				Filename: filename, TmdbID: 55555, MediaType: "movie", TitleEN: "Quota Movie", TitleUA: "Quota Movie", Plot: "English overview.",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = a.aiClient.TranslateBulk(t.Context(), []ai.BulkTranslateItem{{Filename: filename, Title: "Quota Movie", Plot: "English overview."}})
+			if geminiCalls.Load() != 1 {
+				t.Fatalf("expected 1 priming Gemini call to lock quota, got %d", geminiCalls.Load())
+			}
+
+			switch route {
+			case "FixIndividual":
+				_ = a.FixIndividual(FixRequest{Filename: filename, Hint: "55555"})
+			case "FixSelected":
+				a.FixSelected([]FixRequest{{Filename: filename, Hint: "55555"}})
+			case "RepairMetadata":
+				_, _ = a.RepairMetadata(filename)
+			}
+			if geminiCalls.Load() < 2 {
+				t.Fatalf("%s did not reset Gemini quota lock (geminiCalls=%d)", route, geminiCalls.Load())
+			}
+		})
+	}
+}
+
+// --- app_updatemovie_test.go ---
+
+type mockTransport struct {
+	base   http.RoundTripper
+	scheme string
+	host   string
+}
+
+func (m *mockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	newReq := req.Clone(req.Context())
+	newReq.URL.Scheme = m.scheme
+	newReq.URL.Host = m.host
+	return m.base.RoundTrip(newReq)
+}
+
+func TestUpdateMovie_BypassesGeminiOnCyrillicTMDB(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Create a mock HTTP server to represent TMDB
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{
+			"id": 12345,
+			"title": "Зміна долі",
+			"original_title": "The Change-Up",
+			"release_date": "2011-08-05",
+			"overview": "Два друга міняються тілами."
+		}`)
+	})
+
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// safe to ignore: httptest.Server always provides a valid URL.
+	u, _ := url.Parse(srv.URL)
+
+	// 2. Set up App config, storage, and tmdb client
+	tempDB := filepath.Join(t.TempDir(), "movies.db")
+	db, err := storage.New(tempDB)
+	if err != nil {
+		t.Fatalf("failed to init db: %v", err)
+	}
+	defer db.Close()
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatalf("failed to init schema: %v", err)
+	}
+
+	app := NewApp()
+	app.db = db
+	app.cfg = &config.Config{
+		DBPath:     tempDB,
+		TMDBAPIKey: "fake-key",
+		PostersDir: t.TempDir(),
+	}
+	app.tmdbClient = tmdb.NewClient(app.cfg)
+	app.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
+
+	// 3. Call updateMovie with a TMDB ID hint (no Wails ctx — avoids EventsEmit in tests).
+	// Since we mocked TMDB to return a Ukrainian title ("Зміна долі"),
+	// it must save the movie and return nil without calling Gemini.
+	err = app.updateMovie(ctx, "the-change-up.mkv", "12345")
+	if err != nil {
+		t.Fatalf("UpdateMovie failed: %v", err)
+	}
+
+	m, err := db.GetMovieByFilename(ctx, "the-change-up.mkv")
+	if err != nil {
+		t.Fatalf("GetMovieByFilename failed: %v", err)
+	}
+	if m == nil {
+		t.Fatalf("movie was not saved")
+	}
+
+	if m.TmdbID != 12345 {
+		t.Errorf("expected TmdbID 12345, got %d", m.TmdbID)
+	}
+	if m.TitleUA != "Зміна долі" {
+		t.Errorf("expected TitleUA 'Зміна долі', got '%s'", m.TitleUA)
+	}
+	if m.Plot != "Два друга міняються тілами." {
+		t.Errorf("expected Plot 'Два друга міняються тілами.', got '%s'", m.Plot)
+	}
+}
+
+func TestApplyTMDBToMovieKeepsUkrainianLocalizationForSameIdentity(t *testing.T) {
+	movie := storage.Movie{
+		TmdbID: 586353, MediaType: "movie",
+		TitleUA: "Майстер і Маргарита",
+		Plot:    "Москва, 1930-ті роки. Драматурга звинувачують в антирадянщині.",
+	}
+	info := &tmdb.MovieInfo{
+		TMDBID: 586353, MediaType: tmdb.MediaTypeMovie,
+		TitleUA: "The Master and Margarita",
+		Plot:    "Москва, 1930-е годы. Драматурга обвиняют в антисоветчине.",
+	}
+	applyTMDBToMovie(&movie, info)
+	if movie.TitleUA != "Майстер і Маргарита" || movie.Plot != "Москва, 1930-ті роки. Драматурга звинувачують в антирадянщині." {
+		t.Fatalf("Ukrainian localization was replaced: title=%q plot=%q", movie.TitleUA, movie.Plot)
+	}
+	if needsTranslation(movie.Plot) {
+		t.Fatalf("preserved plot should not require translation: %q", movie.Plot)
+	}
+
+	info.TMDBID = 586354
+	applyTMDBToMovie(&movie, info)
+	if movie.TitleUA != info.TitleUA || movie.Plot != info.Plot {
+		t.Fatalf("localization from a different movie leaked into replacement: title=%q plot=%q", movie.TitleUA, movie.Plot)
+	}
+}
+
+func TestUpdateMovieAuthoritativeManualTitleNeverCallsGemini(t *testing.T) {
+	ctx := context.Background()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/search/movie"):
+			io.WriteString(w, `{"results":[{"id":181886,"title":"Enemy","original_title":"Enemy","release_date":"2014-03-14","popularity":25},{"id":103663,"title":"Enemy","original_title":"Shatru","release_date":"2013-08-23","popularity":2}]}`)
+		case strings.HasSuffix(r.URL.Path, "/search/tv"):
+			io.WriteString(w, `{"results":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/movie/181886"):
+			io.WriteString(w, `{"id":181886,"title":"Enemy","original_title":"Enemy","release_date":"2014-03-14"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+	db, err := storage.New(filepath.Join(t.TempDir(), "movies.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp()
+	app.db = db
+	app.cfg = &config.Config{TMDBAPIKey: "fake", PostersDir: t.TempDir()}
+	app.tmdbClient = tmdb.NewClient(app.cfg)
+	app.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
+	app.aiClient = nil // A successful manual title must not need or call Gemini.
+	if err := app.updateMovie(ctx, "Vrag.2013.mkv", "Enemy"); err != nil {
+		t.Fatal(err)
+	}
+	movie, err := db.GetMovieByFilename(ctx, "Vrag.2013.mkv")
+	if err != nil || movie == nil || movie.TmdbID != 181886 {
+		t.Fatalf("saved movie=%+v err=%v; want TMDB 181886", movie, err)
+	}
+}
+
+func TestSameMovieIdentityRequiresTypeAndID(t *testing.T) {
+	existing := &storage.Movie{TmdbID: 22, MediaType: "movie"}
+	if !sameMovieIdentity(existing, storage.Movie{TmdbID: 22, MediaType: "movie"}) {
+		t.Fatal("same identity was not recognized")
+	}
+	if sameMovieIdentity(existing, storage.Movie{TmdbID: 22, MediaType: "tv"}) || sameMovieIdentity(existing, storage.Movie{TmdbID: 23, MediaType: "movie"}) {
+		t.Fatal("different identity was treated as the same movie")
+	}
+}
+
+func TestNeedsStoredLocalizationSkipsMissingPlotWithUkrainianTitle(t *testing.T) {
+	if needsStoredLocalization("Майстер і Маргарита", "") {
+		t.Fatal("a missing plot alone must not trigger another AI call on every scan")
+	}
+	if !needsStoredLocalization("", "") {
+		t.Fatal("a missing Ukrainian title still needs localization")
+	}
+	if !needsStoredLocalization("Майстер і Маргарита", "A story about a writer in Moscow.") {
+		t.Fatal("an existing English plot still needs translation")
+	}
+}
+
+func TestIdentityReplacementConflictKeepsStableRecord(t *testing.T) {
+	existing := &storage.Movie{Filename: "Bjuro.avi", TmdbID: 62476, Year: "2015", MediaType: "tv"}
+	if !identityReplacementConflicts(existing, storage.Movie{TmdbID: 802663, Year: "2020", MediaType: "movie"}) {
+		t.Fatal("movie replacement must conflict with recognized TV identity")
+	}
+	if identityReplacementConflicts(existing, storage.Movie{TmdbID: 62476, Year: "2015", MediaType: "tv"}) {
+		t.Fatal("stable identity was reported as a conflict")
+	}
+}
+
+func TestUpdateMovieSameExplicitTypeClearsReviewWithoutAI(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.New(filepath.Join(t.TempDir(), "movies.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	filename := "Bjuro legend/Bjuro legend.08.avi"
+	if err := db.SaveMoviesBatch(ctx, []storage.Movie{{Filename: filename, TmdbID: 62476, TitleEN: "Le Bureau des légendes", Year: "2015", MediaType: "tv", NeedsReview: true, ReviewReason: "media_type_conflict"}}); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp()
+	app.ctx, app.db = ctx, db
+	if err := app.updateMovieWithMediaType(ctx, filename, "", "tv"); err != nil {
+		t.Fatal(err)
+	}
+	movie, err := db.GetMovieByFilename(ctx, filename)
+	if err != nil || movie == nil {
+		t.Fatalf("movie=%+v err=%v", movie, err)
+	}
+	if movie.NeedsReview || movie.ReviewReason != "" || movie.TmdbID != 62476 || movie.MediaType != "tv" || movie.RecognitionSource != "manual_id" {
+		t.Fatalf("confirmed movie=%+v", movie)
+	}
+}
+
+func TestExtractIMDBID(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"https://www.imdb.com/title/tt4925252", "tt4925252"},
+		{"https://www.imdb.com/title/tt2316411/?ref_=ext_shr_lnk", "tt2316411"},
+		{"TT2316411", "tt2316411"},
+		{"https://www.imdb.com/title/not-an-id", ""},
+		{"Enemy 2013", ""},
+	}
+	for _, tt := range tests {
+		if got := extractIMDBID(tt.input); got != tt.want {
+			t.Errorf("extractIMDBID(%q) = %q; want %q", tt.input, got, tt.want)
+		}
+	}
+}
+
+func TestUpdateMovieIMDbHintUsesFindAndBypassesSearch(t *testing.T) {
+	ctx := context.Background()
+	searchCalled := false
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/search/"):
+			searchCalled = true
+			t.Fatalf("IMDb hint must not use text search: %s", r.URL.Path)
+		case r.URL.Path == "/3/find/tt2316411":
+			if r.URL.Query().Get("external_source") != "imdb_id" {
+				t.Fatalf("missing external_source=imdb_id")
+			}
+			_, _ = io.WriteString(w, `{"movie_results":[{"id":103663}],"tv_results":[]}`)
+		case r.URL.Path == "/3/movie/103663":
+			_, _ = io.WriteString(w, `{
+				"id":103663,
+				"title":"Ворог",
+				"original_title":"Enemy",
+				"release_date":"2014-03-14",
+				"overview":"Історія професора.",
+				"genres":[{"name":"Thriller"}],
+				"credits":{"cast":[]}
+			}`)
+		default:
+			t.Fatalf("unexpected request: %s", r.URL.Path)
+		}
+	})
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+
+	tempDB := filepath.Join(t.TempDir(), "movies.db")
+	db, err := storage.New(tempDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp()
+	app.db = db
+	app.cfg = &config.Config{MediaFolderPath: t.TempDir(), TMDBAPIKey: "fake-key", PostersDir: t.TempDir()}
+	app.tmdbClient = tmdb.NewClient(app.cfg)
+	app.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
+
+	filename := "Vrag.2013.mkv"
+	if err := app.updateMovie(ctx, filename, "https://www.imdb.com/title/tt2316411/"); err != nil {
+		t.Fatal(err)
+	}
+	movie, err := db.GetMovieByFilename(ctx, filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if movie == nil || movie.TmdbID != 103663 || movie.TitleEN != "Enemy" {
+		t.Fatalf("unexpected saved movie: %+v", movie)
+	}
+	if searchCalled {
+		t.Fatal("text search was called")
+	}
+}
+
+func TestUpdateMovieUnknownIMDbHintDoesNotFallBack(t *testing.T) {
+	ctx := context.Background()
+	requestCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		if r.URL.Path != "/3/find/tt9999999" {
+			t.Errorf("unexpected fallback request: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"movie_results":[],"tv_results":[]}`)
+	}))
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+
+	tempDB := filepath.Join(t.TempDir(), "movies.db")
+	db, err := storage.New(tempDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp()
+	app.db = db
+	app.cfg = &config.Config{TMDBAPIKey: "fake-key", PostersDir: t.TempDir()}
+	app.tmdbClient = tmdb.NewClient(app.cfg)
+	app.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
+
+	err = app.updateMovie(ctx, "unknown.mkv", "tt9999999")
+	if err == nil {
+		t.Fatal("unknown IMDb ID must return an explicit error")
+	}
+	if requestCount != 1 {
+		t.Fatalf("request count = %d; want only one /find request", requestCount)
+	}
+}
+
+func TestFetchByIMDBSupportsTVResult(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/find/tt7654321":
+			_, _ = io.WriteString(w, `{"movie_results":[],"tv_results":[{"id":76543}]}`)
+		case "/3/tv/76543":
+			_, _ = io.WriteString(w, `{"id":76543,"name":"Тестовий серіал","original_name":"Test Series","first_air_date":"2020-01-01","overview":"Опис","credits":{"cast":[]}}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+	cfg := &config.Config{TMDBAPIKey: "fake-key", PostersDir: t.TempDir()}
+	client := tmdb.NewClient(cfg)
+	client.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
+
+	info, err := client.FetchByIMDB(context.Background(), "TT7654321", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info == nil || info.TMDBID != 76543 || info.MediaType != tmdb.MediaTypeTV {
+		t.Fatalf("unexpected TV result: %+v", info)
+	}
+}
+
+func TestUpdateMovie_IMDBHintPreferredTypeSelectsTVWhenBothPresent(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/find/tt1234567":
+			_, _ = io.WriteString(w, `{"movie_results":[{"id":101,"title":"Dual Movie"}],"tv_results":[{"id":202,"name":"Dual Series"}]}`)
+		case "/3/movie/101":
+			_, _ = io.WriteString(w, `{"id":101,"title":"Фільм двійник","original_title":"Dual Movie","release_date":"2020-01-01","overview":"Український опис фільму.","credits":{"cast":[]}}`)
+		case "/3/tv/202":
+			_, _ = io.WriteString(w, `{"id":202,"name":"Серіал двійник","original_name":"Dual Series","first_air_date":"2021-01-01","overview":"Український опис серіалу.","credits":{"cast":[]}}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+
+	tempDB := filepath.Join(t.TempDir(), "movies.db")
+	db, err := storage.New(tempDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewApp()
+	app.db = db
+	app.cfg = &config.Config{TMDBAPIKey: "fake-key", PostersDir: t.TempDir()}
+	app.tmdbClient = tmdb.NewClient(app.cfg)
+	app.tmdbClient.SetTransport(&mockTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host})
+
+	// With mediaType="tv", manual IMDb /find must prefer TvResults[0] over MovieResults[0].
+	if err := app.updateMovieWithMediaType(ctx, "dual-tv.mkv", "tt1234567", "tv"); err != nil {
+		t.Fatalf("updateMovieWithMediaType(tv) failed: %v", err)
+	}
+	tvRec, err := db.GetMovieByFilename(ctx, "dual-tv.mkv")
+	if err != nil || tvRec == nil || tvRec.TmdbID != 202 || tvRec.MediaType != "tv" {
+		t.Fatalf("got TV record %+v err=%v, want tv:202", tvRec, err)
+	}
+
+	// Default/empty mediaType preserves backwards-compatible movie-first order.
+	if err := app.updateMovieWithMediaType(ctx, "dual-default.mkv", "tt1234567", ""); err != nil {
+		t.Fatalf("updateMovieWithMediaType(default) failed: %v", err)
+	}
+	movieRec, err := db.GetMovieByFilename(ctx, "dual-default.mkv")
+	if err != nil || movieRec == nil || movieRec.TmdbID != 101 || movieRec.MediaType != "movie" {
+		t.Fatalf("got default record %+v err=%v, want movie:101", movieRec, err)
+	}
+}
+
+// --- app_review_candidate_test.go ---
+
+func TestReviewCandidateTakingChance(t *testing.T) {
+	for _, scenario := range []string{"restart", "unrelated", "concurrent_confirmation", "cancelled",
+		"abstain", "manual_abstain", "api_error", "invalid_action", "other_year", "other_type", "tmdb_missing"} {
+		t.Run(scenario, func(t *testing.T) {
+			a, dir := newTestAppDB(t, nil)
+			a.ctx = t.Context()
+			a.cfg.MediaFolderPath = dir
+			a.cfg.DBPath = filepath.Join(dir, "movies.db")
+			a.cfg.PostersDir = filepath.Join(dir, "posters")
+			a.cfg.TMDBAPIKey, a.cfg.GeminiAPIKey = "fixture", "fixture"
+			a.cfg.GeminiModels = []string{"gemini-r10-flash"}
+			a.tmdbClient = tmdb.NewClient(a.cfg)
+			t.Cleanup(a.tmdbClient.Close)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			const key = "Zabiraja.Chjensa.2009.mkv"
+			candidateID := 25405
+			title := "Taking Chance"
+			if scenario == "unrelated" {
+				candidateID, title = 9115, "Plausible Harbour"
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				year := 2009
+				row := ai.RecognizedTitle{RequestID: "recognition-0", Action: "propose", SearchTitle: title, MediaType: "movie", Year: &year}
+				switch scenario {
+				case "abstain", "manual_abstain":
+					row = ai.RecognizedTitle{RequestID: "recognition-0", Action: "abstain"}
+				case "invalid_action":
+					row.Action = "guess"
+				case "other_year":
+					year = 2024
+				case "other_type":
+					row.MediaType = "tv"
+				}
+				payload, _ := json.Marshal([]ai.RecognizedTitle{row})
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, payload)
+			}))
+			defer server.Close()
+			t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+			a.aiClient = ai.NewClient(a.cfg)
+			a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				response := `{"results":[]}`
+				switch req.URL.Path {
+				case "/3/search/movie":
+					if strings.EqualFold(req.URL.Query().Get("query"), title) && scenario != "tmdb_missing" && scenario != "manual_abstain" {
+						if scenario == "api_error" {
+							return &http.Response{StatusCode: 500, Body: http.NoBody}, nil
+						}
+						response = fmt.Sprintf(`{"results":[{"id":%d,"title":%q,"original_title":%q,"release_date":"2009-01-01"}]}`, candidateID, title, title)
+					}
+				case "/3/search/tv":
+				case "/3/movie/777":
+					response = `{"id":777,"title":"Ручний вибір","original_title":"Manual choice","release_date":"2009-01-01","overview":"Повний український опис."}`
+				case fmt.Sprintf("/3/movie/%d", candidateID):
+					if scenario == "concurrent_confirmation" {
+						if err := a.ConfirmTMDBCandidate(CandidateConfirmRequest{Filename: key, TMDBID: 777, MediaType: "movie"}); err != nil {
+							return nil, err
+						}
+					}
+					if scenario == "cancelled" {
+						cancel()
+					}
+					response = fmt.Sprintf(`{"id":%d,"title":"Інший твір","original_title":%q,"release_date":"2009-01-01","overview":"Повний український опис."}`, candidateID, title)
+				default:
+					return nil, fmt.Errorf("unexpected fixture endpoint %s", req.URL.Path)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
+			}))
+			prior := storage.ReviewCandidate{TMDBID: 999, MediaType: "movie", Title: "Prior title", Year: 2009}
+			switch scenario {
+			case "cancelled", "abstain", "manual_abstain", "api_error", "concurrent_confirmation":
+				_, err := a.db.SaveUnconfirmedRecognition(ctx, []storage.Movie{buildUnresolvedMovie(key, key)}, nil, map[string]storage.ReviewCandidate{key: prior})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "manual_abstain" {
+				if err := a.updateMovie(ctx, key, ""); err != nil || calls.Load() != 1 {
+					t.Fatalf("manual verification: AI=%d err=%v", calls.Load(), err)
+				}
+				_, hint, err := a.db.GetMovieAndReviewCandidate(ctx, key)
+				if err != nil || hint != prior {
+					t.Fatalf("prior candidate lost: %+v, %v", hint, err)
+				}
+				return
+			}
+			result := a.recognizeAutomaticScan(ctx, []string{filepath.Join(dir, key)})
+			movie, candidate, err := a.db.GetMovieAndReviewCandidate(t.Context(), key)
+			if err != nil || movie == nil || result.tmdbAccepted != 0 || result.aiAccepted != 0 || len(result.translationQueue) != 0 || calls.Load() != 1 {
+				t.Fatalf("recognition=%+v movie=%+v candidate=%+v AI=%d err=%v", result, movie, candidate, calls.Load(), err)
+			}
+			if scenario == "concurrent_confirmation" {
+				if movie.TmdbID != 777 || movie.NeedsReview || candidate.Valid() {
+					t.Fatalf("manual identity overwritten: %+v %+v", movie, candidate)
+				}
+				assertNullReviewCandidate(t, a.cfg.DBPath, key)
+				return
+			}
+			if movie.TmdbID != 0 || !movie.NeedsReview || movie.ReviewReason != "unresolved" {
+				t.Fatalf("automatic identity changed: %+v", movie)
+			}
+			switch scenario {
+			case "cancelled", "api_error", "abstain":
+				if candidate != prior {
+					t.Fatalf("prior candidate lost: %+v", candidate)
+				}
+				return
+			case "invalid_action", "tmdb_missing":
+				assertNullReviewCandidate(t, a.cfg.DBPath, key)
+				return
+			}
+			if candidate.TMDBID != candidateID || candidate.MediaType != "movie" || candidate.Year != 2009 {
+				t.Fatalf("unexpected persisted candidate: %+v", candidate)
+			}
+			if scenario == "other_year" || scenario == "other_type" {
+				return
+			}
+			// Close all App resources and open the same SQLite file from a new App.
+			a.shutdown(t.Context())
+			restarted := NewApp()
+			restarted.ctx, restarted.cfg, restarted.eventEmitter = t.Context(), a.cfg, a.eventEmitter
+			restarted.db, err = storage.New(a.cfg.DBPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { restarted.shutdown(t.Context()) })
+			if err := restarted.db.InitSchema(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			// Test the restarted App with a new TMDB client and a new mock transport.
+			restarted.tmdbClient = tmdb.NewClient(a.cfg)
+			var searchRequests int
+			restarted.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := `{"results":[]}`
+				if strings.HasPrefix(req.URL.Path, "/3/search/") {
+					searchRequests++
+				} else if scenario == "restart" && req.URL.Path == "/3/movie/25405" {
+					body = `{"id":25405,"title":"Забираючи Ченса","original_title":"Taking Chance","release_date":"2009-01-01","overview":"Повний український опис."}`
+				} else {
+					return nil, fmt.Errorf("unexpected manual endpoint %s", req.URL.Path)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}))
+			list, err := restarted.SearchTMDBCandidates(CandidateSearchRequest{Filename: key, MediaType: "auto"})
+			if err != nil || len(list) != 1 || list[0].TMDBID != candidateID || searchRequests != 14 || calls.Load() != 1 {
+				t.Fatalf("manual list after restart: %+v searches=%d AI=%d err=%v", list, searchRequests, calls.Load(), err)
+			}
+			if scenario == "unrelated" {
+				return
+			}
+			if err := restarted.ConfirmTMDBCandidate(CandidateConfirmRequest{Filename: key, TMDBID: 25405, MediaType: "movie"}); err != nil {
+				t.Fatal(err)
+			}
+			movie, err = restarted.db.GetMovieByFilename(t.Context(), key)
+			if err != nil || movie == nil || movie.TmdbID != 25405 || movie.MediaType != "movie" || movie.NeedsReview || movie.RecognitionSource != "manual_id" {
+				t.Fatalf("manual confirmation: %+v %v", movie, err)
+			}
+			assertNullReviewCandidate(t, a.cfg.DBPath, key)
+		})
+	}
+}
+
+func assertNullReviewCandidate(t *testing.T, path, filename string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var absent bool
+	if err := db.QueryRowContext(t.Context(), "SELECT review_candidate IS NULL FROM movies WHERE filename=?", filename).Scan(&absent); err != nil || !absent {
+		t.Fatalf("expected SQL NULL for %s: %v", filename, err)
+	}
+}
+
+func TestVariantsReturnsStoredHintOnPartialTMDBError(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		status, tvAttempts int
+	}{
+		{"retryable", http.StatusServiceUnavailable, 3},
+		{"authorization", http.StatusUnauthorized, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, dir := newTestAppDB(t, nil)
+			a.ctx = t.Context()
+			a.cfg.MediaFolderPath, a.cfg.PostersDir = dir, t.TempDir()
+			a.cfg.TMDBAPIKey = "fixture"
+			a.tmdbClient = tmdb.NewClient(a.cfg)
+			const file = "Zabiraja.Chjensa.2009.mkv"
+			hint := storage.ReviewCandidate{TMDBID: 25405, MediaType: "movie", Title: "Taking Chance", Year: 2009}
+			if _, err := a.db.SaveUnconfirmedRecognition(t.Context(), []storage.Movie{buildUnresolvedMovie(file, file)},
+				nil, map[string]storage.ReviewCandidate{file: hint}); err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls = append(calls, req.URL.Path+" "+req.URL.Query().Get("page"))
+				if req.URL.Path == "/3/search/movie" {
+					return fixtureResponse(`{"total_pages":3,"results":[{"id":2,"title":"Weak match","release_date":"2009-01-01"}]}`)
+				}
+				return &http.Response{StatusCode: tc.status, Body: http.NoBody}, nil
+			}))
+			got, err := a.SearchTMDBVariants(CandidateSearchRequest{Filename: file, MediaType: "auto"})
+			wantCalls := []string{"/3/search/movie "}
+			for range tc.tvAttempts {
+				wantCalls = append(wantCalls, "/3/search/tv ")
+			}
+			if err != nil || got.Warning == "" || len(got.Candidates) != 2 ||
+				got.Candidates[0].TMDBID != 2 || got.Candidates[1].TMDBID != 25405 ||
+				!slices.Equal(calls, wantCalls) {
+				t.Fatalf("result=%+v err=%v requests=%v", got, err, calls)
+			}
+		})
+	}
+}
+
+func TestReviewCandidateVariantsPreserveBaseline(t *testing.T) {
+	a, _ := newTestAppDB(t, nil)
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+	const key = "Regular Film.2009.mkv"
+	var movieIDs []int
+	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		results := make([]map[string]any, 0)
+		if strings.EqualFold(req.URL.Query().Get("query"), "Regular Film") || strings.EqualFold(req.URL.Query().Get("query"), "User Supplied Title") {
+			if req.URL.Path == "/3/search/movie" {
+				for i, id := range movieIDs {
+					results = append(results, map[string]any{"id": id, "title": "Regular Film", "release_date": "2009-01-01", "popularity": 10 - i})
+				}
+			} else {
+				results = append(results, map[string]any{"id": 21, "name": "Regular Film", "first_air_date": "2009-01-01", "popularity": 2})
+			}
+		}
+		body, _ := json.Marshal(map[string]any{"results": results})
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+	}))
+	for _, tc := range []struct {
+		name, filter, title string
+		movieIDs            []int
+		want                []string
+	}{
+		{"append_after_other_type", "auto", "", []int{22}, []string{"movie:22", "tv:21", "movie:21"}},
+		{"dedup", "auto", "", []int{21}, []string{"movie:21", "tv:21"}},
+		{"movie_filter", " MOVIE ", "", []int{22}, []string{"movie:22", "movie:21"}},
+		{"tv_filter", "tv", "", nil, []string{"tv:21"}},
+		{"full", "movie", "", []int{22, 23, 24, 25, 26}, []string{"movie:22", "movie:23", "movie:24", "movie:25", "movie:26"}},
+		{"explicit_title", "movie", "User Supplied Title", []int{22}, []string{"movie:22"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			movieIDs = tc.movieIDs
+			_, err := a.db.SaveUnconfirmedRecognition(t.Context(), []storage.Movie{buildUnresolvedMovie(key, key)}, nil,
+				map[string]storage.ReviewCandidate{key: {TMDBID: 21, MediaType: "movie", Title: "Another film", Year: 2009}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			list, err := a.SearchTMDBCandidates(CandidateSearchRequest{Filename: key, MediaType: tc.filter, Title: tc.title})
+			var ids []string
+			for _, candidate := range list {
+				ids = append(ids, fmt.Sprintf("%s:%d", candidate.MediaType, candidate.TMDBID))
+			}
+			if err != nil || !slices.Equal(ids, tc.want) {
+				t.Fatalf("list=%v want=%v err=%v", ids, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestDomKoncaVremjonUnverifiedProposalSavedWithReview(t *testing.T) {
+	a, dir := newTestAppDB(t, nil)
+	a.ctx = t.Context()
+	a.cfg.MediaFolderPath = dir
+	a.cfg.DBPath = filepath.Join(dir, "movies.db")
+	a.cfg.PostersDir = filepath.Join(dir, "posters")
+	a.cfg.TMDBAPIKey, a.cfg.GeminiAPIKey = "fixture", "fixture"
+	a.cfg.GeminiModels = []string{"gemini-2.5-flash"}
+	a.tmdbClient = tmdb.NewClient(a.cfg)
+	t.Cleanup(a.tmdbClient.Close)
+
+	const filename = "Dom.konca.vremjon.2013.L1.HDRip.1400Mb.avi"
+	const movieID = 207686
+	const originalTitle = "La casa del fin de los tiempos"
+	year := 2013
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload, _ := json.Marshal([]ai.RecognizedTitle{{
+			RequestID:   "recognition-0",
+			Action:      "propose",
+			SearchTitle: originalTitle,
+			MediaType:   "movie",
+			Year:        &year,
+		}})
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, payload)
+	}))
+	defer server.Close()
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+	a.aiClient = ai.NewClient(a.cfg)
+	a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/3/search/movie":
+			if req.URL.Query().Get("query") == originalTitle {
+				return fixtureResponse(fmt.Sprintf(`{"results":[{"id":%d,"title":"The House at the End of Time","original_title":%q,"release_date":"2013-06-21","vote_count":450}]}`, movieID, originalTitle))
+			}
+		case fmt.Sprintf("/3/movie/%d", movieID):
+			return fixtureResponse(fmt.Sprintf(`{"id":%d,"title":"Будинок у кінці часів","original_title":%q,"release_date":"2013-06-21","runtime":101,"overview":"Повний український опис фільму.","vote_count":450,"alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}}`, movieID, originalTitle))
+		case fmt.Sprintf("/3/movie/%d/credits", movieID):
+			return fixtureResponse(fmt.Sprintf(`{"id":%d,"cast":[]}`, movieID))
+		}
+		return fixtureResponse(`{"results":[]}`)
+	}))
+
+	result := a.recognizeAutomaticScan(t.Context(), []string{filepath.Join(dir, filename)})
+	if result.aiAccepted != 1 || result.unresolved != 0 || len(result.translationQueue) != 1 || result.translationQueue[0] != filename {
+		t.Fatalf("unexpected scan result: %+v", result)
+	}
+	movie, candidate, err := a.db.GetMovieAndReviewCandidate(t.Context(), filename)
+	if err != nil || movie == nil || movie.TmdbID != movieID || movie.MediaType != "movie" ||
+		!movie.NeedsReview || movie.ReviewReason != "filename_title_unverified" || candidate.Valid() {
+		t.Fatalf("expected NeedsReview acceptance without B1, got movie=%+v candidate=%+v err=%v", movie, candidate, err)
+	}
+	assertNullReviewCandidate(t, a.cfg.DBPath, filename)
 }

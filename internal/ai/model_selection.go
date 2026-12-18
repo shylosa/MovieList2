@@ -61,8 +61,10 @@ func (c *Client) modelsForContext(ctx context.Context) []string {
 	return c.getModels()
 }
 
-func (c *Client) modelsForOperation(ctx context.Context, operation string) []string {
-	return orderGeminiModelsForOperation(operation, c.modelsForContext(ctx))
+// modelsForOperation returns Gemini models in the exact configured priority order
+// without reshuffling by version, thinking config, or tier.
+func (c *Client) modelsForOperation(ctx context.Context, _ string) []string {
+	return c.modelsForContext(ctx)
 }
 
 func (c *Client) mistralModelsForContext(ctx context.Context) []string {
@@ -91,46 +93,6 @@ func (c *Client) mistralModelsForOperation(ctx context.Context, operation string
 func defaultMistralModels(_ string) []string {
 	// Prioritize stronger models first for both recognition and Ukrainian localization quality.
 	return config.DefaultMistralModels()
-}
-
-func orderGeminiModelsForOperation(operation string, models []string) []string {
-	ordered := append([]string(nil), models...)
-	if len(ordered) <= 1 {
-		return ordered
-	}
-	slices.SortStableFunc(ordered, func(a, b string) int {
-		return geminiModelTier(operation, a) - geminiModelTier(operation, b)
-	})
-	return ordered
-}
-
-func geminiModelTier(operation, model string) int {
-	lower := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "models/")
-	isLite := strings.Contains(lower, "-lite")
-	isPro := strings.Contains(lower, "-pro")
-	thinking := geminiThinking(lower)
-	zeroThinking := thinking != nil && thinking.ThinkingBudget != nil && *thinking.ThinkingBudget == 0
-
-	switch operation {
-	case "localization", "metadata_repair":
-		switch {
-		case isLite:
-			return 0
-		case isPro:
-			return 2
-		default:
-			return 1
-		}
-	default: // "recognition"
-		switch {
-		case !zeroThinking && !isLite:
-			return 0
-		case !isLite:
-			return 1
-		default:
-			return 2
-		}
-	}
 }
 
 func orderGroqModelsForOperation(operation string, models []string) []string {

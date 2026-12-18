@@ -689,13 +689,17 @@ func (a *App) setMediaFolderWithContext(ctx context.Context, path string) (strin
 		return "", err
 	}
 	if err := a.updateSettings(func(s *config.Settings) error {
-		s.MediaFolderPath = anchor
 		s.ScanFolders = []string{path}
-		s.MediaSources = sources
 		return nil
 	}); err != nil {
 		return "", fmt.Errorf("save selected media folder: %w", err)
 	}
+	a.cfgMu.Lock()
+	if a.cfg != nil {
+		a.cfg.MediaFolderPath = anchor
+		a.cfg.MediaSources = sources
+	}
+	a.cfgMu.Unlock()
 	if a.tmdbClient != nil {
 		a.tmdbClient.SetMediaRoots(anchor, append([]string{path}, sources...))
 	}

@@ -15,3 +15,24 @@ func TestReleaseVersionIsEmbeddedAndIndependentOfEnvironment(t *testing.T) {
 		t.Fatal("environment changed release metadata")
 	}
 }
+
+func TestBuildModeDefaultsToDevAndRecognizesRelease(t *testing.T) {
+	orig := BuildMode
+	t.Cleanup(func() { BuildMode = orig })
+
+	if BuildMode != "dev" || IsRelease() {
+		t.Fatalf("default BuildMode = %q (IsRelease=%v); want dev/false", BuildMode, IsRelease())
+	}
+	BuildMode = "release"
+	if !IsRelease() {
+		t.Fatal("expected IsRelease() = true when BuildMode == release")
+	}
+	BuildMode = "RELEASE"
+	if !IsRelease() {
+		t.Fatal("expected IsRelease() = true for case-insensitive release")
+	}
+	BuildMode = "dev"
+	if IsRelease() {
+		t.Fatal("expected IsRelease() = false when BuildMode == dev")
+	}
+}

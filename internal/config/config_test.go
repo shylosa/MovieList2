@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"movielist-app/internal/version"
 )
 
 var dotenvOwnedKeys = []string{
@@ -98,8 +100,8 @@ func TestLoadSecretsAndSheetsFromEnvAndIgnoresOtherNonSensitiveVars(t *testing.T
 	}
 
 	// All other non-sensitive variables in both .env and process env MUST be ignored.
-	if cfg.LogLevel != DefaultLogLevel {
-		t.Fatalf("LogLevel = %q; want default %q", cfg.LogLevel, DefaultLogLevel)
+	if cfg.LogLevel != DefaultLogLevel() {
+		t.Fatalf("LogLevel = %q; want default %q", cfg.LogLevel, DefaultLogLevel())
 	}
 	if cfg.DBPath != filepath.Join(dir, DefaultDBPath) ||
 		cfg.HTMLPath != filepath.Join(dir, DefaultHTMLPath) ||
@@ -175,8 +177,22 @@ func TestLoadColdStartDefaults(t *testing.T) {
 	if cfg.SettingsRecovered {
 		t.Fatal("cold start without settings.json must not set SettingsRecovered")
 	}
-	if cfg.LogLevel != "info" {
-		t.Fatalf("default LogLevel = %q; want info", cfg.LogLevel)
+	if cfg.LogLevel != DefaultLogLevel() {
+		t.Fatalf("default LogLevel = %q; want %q", cfg.LogLevel, DefaultLogLevel())
+	}
+	if cfg.GithubName != "" || cfg.GithubURL != "" || cfg.GithubPageURL != "" {
+		t.Fatalf("expected empty github_* defaults, got name=%q url=%q page=%q", cfg.GithubName, cfg.GithubURL, cfg.GithubPageURL)
+	}
+	wantGemini := []string{
+		"gemini-2.5-flash",
+		"gemini-3.5-flash",
+		"gemini-flash-latest",
+		"gemini-2.5-flash-lite",
+		"gemini-3.5-flash-lite",
+		"gemini-flash-lite-latest",
+	}
+	if !reflect.DeepEqual(cfg.GeminiModels, wantGemini) {
+		t.Fatalf("GeminiModels = %v; want %v", cfg.GeminiModels, wantGemini)
 	}
 	if cfg.DBPath != filepath.Join(dir, "movies.db") ||
 		cfg.HTMLPath != filepath.Join(dir, "local_index.html") ||
@@ -320,7 +336,7 @@ func TestLoadRecoversCorruptedSettingsJSONToBackupAndWritesDefaults(t *testing.T
 			if err != nil || !existed {
 				t.Fatalf("fresh settings.json unreadable: existed=%v err=%v", existed, err)
 			}
-			if fresh.LogLevel != DefaultLogLevel ||
+			if fresh.LogLevel != DefaultLogLevel() ||
 				slices.Contains(fresh.AIModels.Gemini, "gemini-2.0-flash") ||
 				len(fresh.AIModels.Groq) < 2 ||
 				len(fresh.AIModels.Mistral) < 2 {
@@ -472,6 +488,181 @@ func TestLoadRejectsInternalPathsOutsideInstallation(t *testing.T) {
 			}
 			if _, err := Load(dir); err == nil {
 				t.Fatalf("%s escaped the installation directory", tc.name)
+			}
+		})
+	}
+}
+
+func TestFormatSettingsJSONSerializesOnlyScanAndExcludedFolders(t *testing.T) {
+	origMode := version.BuildMode
+	t.Cleanup(func() { version.BuildMode = origMode })
+	version.BuildMode = "release"
+
+	s := DefaultSettings()
+	formatted, err := FormatSettingsJSON(s)
+	if err != nil {
+		t.Fatalf("FormatSettingsJSON failed: %v", err)
+	}
+	if strings.Contains(formatted, `"media_folder_path"`) || strings.Contains(formatted, `"media_sources"`) {
+		t.Fatalf("deprecated folder keys must not be serialized:\n%s", formatted)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(formatted), &parsed); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if _, ok := parsed["scan_folders"]; !ok {
+		t.Fatalf("missing scan_folders in formatted settings:\n%s", formatted)
+	}
+	if _, ok := parsed["excluded_folders"]; !ok {
+		t.Fatalf("missing excluded_folders in formatted settings:\n%s", formatted)
+	}
+	if parsed["log_level"] != "info" {
+		t.Fatalf("release default log_level = %v; want info", parsed["log_level"])
+	}
+	if parsed["github_name"] != "" || parsed["github_url"] != "" || parsed["github_page_url"] != "" {
+		t.Fatalf("expected clean empty github_* defaults, got %+v", parsed)
+	}
+}
+
+func TestSettingsLegacyFolderMigrationIntoScanFolders(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{
+			name: "legacy_media_folder_path_only",
+			raw:  `{"media_folder_path": "D:/Films"}`,
+			want: []string{"D:/Films"},
+		},
+		{
+			name: "legacy_media_sources_only",
+			raw:  `{"media_sources": ["D:/Films", "E:/Series"]}`,
+			want: []string{"D:/Films", "E:/Series"},
+		},
+		{
+			name: "legacy_both_with_empty_scan_folders_deduped",
+			raw:  `{"media_folder_path": "D:/Films", "scan_folders": [], "media_sources": ["D:/Films", "E:/Series"]}`,
+			want: []string{"D:/Films", "E:/Series"},
+		},
+		{
+			name: "explicit_scan_folders_takes_precedence",
+			raw:  `{"media_folder_path": "D:/Old", "scan_folders": ["F:/Active"], "media_sources": ["D:/Old", "E:/Other"]}`,
+			want: []string{"F:/Active"},
+		},
+		{
+			name: "clean_empty_scan_folders_stays_empty",
+			raw:  `{"scan_folders": [], "excluded_folders": []}`,
+			want: []string{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := SettingsFilePath(dir)
+			if err := os.WriteFile(path, []byte(tc.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s, existed, err := ReadSettingsFile(path)
+			if err != nil || !existed {
+				t.Fatalf("ReadSettingsFile failed: existed=%v err=%v", existed, err)
+			}
+			if !reflect.DeepEqual(s.ScanFolders, tc.want) {
+				t.Fatalf("ScanFolders = %#v; want %#v", s.ScanFolders, tc.want)
+			}
+
+			validated, err := ParseAndValidateSettingsJSON(tc.raw, dir)
+			if err != nil {
+				t.Fatalf("ParseAndValidateSettingsJSON failed: %v", err)
+			}
+			if !reflect.DeepEqual(validated.ScanFolders, tc.want) {
+				t.Fatalf("validated ScanFolders = %#v; want %#v", validated.ScanFolders, tc.want)
+			}
+
+			// Re-saving migrated settings must strip deprecated folder keys.
+			if err := WriteSettingsFile(path, s); err != nil {
+				t.Fatal(err)
+			}
+			diskRaw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(diskRaw), `"media_folder_path"`) || strings.Contains(string(diskRaw), `"media_sources"`) {
+				t.Fatalf("re-saved settings.json still contains deprecated keys:\n%s", string(diskRaw))
+			}
+		})
+	}
+}
+
+func TestBuildModeAwareLogLevelDefaultsAutoAndOverrides(t *testing.T) {
+	origMode := version.BuildMode
+	t.Cleanup(func() { version.BuildMode = origMode })
+
+	for _, tc := range []struct {
+		mode        string
+		wantDefault string
+	}{
+		{"dev", "debug"},
+		{"release", "info"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			version.BuildMode = tc.mode
+			if got := DefaultLogLevel(); got != tc.wantDefault {
+				t.Fatalf("DefaultLogLevel() in %s = %q; want %q", tc.mode, got, tc.wantDefault)
+			}
+			if got := DefaultSettings().LogLevel; got != tc.wantDefault {
+				t.Fatalf("DefaultSettings().LogLevel in %s = %q; want %q", tc.mode, got, tc.wantDefault)
+			}
+			if got := ResolveLogLevel(""); got != tc.wantDefault {
+				t.Fatalf("ResolveLogLevel(\"\") in %s = %q; want %q", tc.mode, got, tc.wantDefault)
+			}
+			if got := ResolveLogLevel("auto"); got != tc.wantDefault {
+				t.Fatalf("ResolveLogLevel(\"auto\") in %s = %q; want %q", tc.mode, got, tc.wantDefault)
+			}
+			if got := ResolveLogLevel(" AUTO "); got != tc.wantDefault {
+				t.Fatalf("ResolveLogLevel(\" AUTO \") in %s = %q; want %q", tc.mode, got, tc.wantDefault)
+			}
+
+			// Explicit overrides always win regardless of build mode.
+			for _, override := range []string{"debug", "info", "warn", "error"} {
+				if got := ResolveLogLevel(override); got != override {
+					t.Fatalf("ResolveLogLevel(%q) in %s = %q; want %q", override, tc.mode, got, override)
+				}
+			}
+
+			// Verify Load resolves "auto" and empty values on Config while preserving "auto" in Settings.
+			clearConfigEnv(t)
+			dir := t.TempDir()
+			if err := os.WriteFile(SettingsFilePath(dir), []byte(`{"log_level": "auto"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s, _, err := ReadSettingsFile(SettingsFilePath(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.LogLevel != "auto" {
+				t.Fatalf("ReadSettingsFile LogLevel = %q; want preserved \"auto\"", s.LogLevel)
+			}
+			cfg, err := Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.LogLevel != tc.wantDefault {
+				t.Fatalf("Load with log_level=auto in %s gave cfg.LogLevel = %q; want %q", tc.mode, cfg.LogLevel, tc.wantDefault)
+			}
+
+			// Explicit override in settings.json overrides build mode default.
+			override := "warn"
+			if err := os.WriteFile(SettingsFilePath(dir), []byte(`{"log_level": "`+override+`"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err = Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.LogLevel != override {
+				t.Fatalf("Load with explicit override %q in %s gave %q", override, tc.mode, cfg.LogLevel)
 			}
 		})
 	}

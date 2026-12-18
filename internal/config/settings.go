@@ -9,26 +9,53 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"unicode/utf8"
 )
 
 const (
-	DefaultLogLevel           = "info"
 	DefaultDBPath             = "movies.db"
 	DefaultHTMLPath           = "local_index.html"
 	DefaultPostersDir         = "posters"
 	DefaultSheetWorksheetName = "base"
-	DefaultGithubName         = "shylosa"
-	DefaultGithubURL          = "https://github.com/shylosa/MovieList2"
-	DefaultGithubPageURL      = "https://shylosa.github.io/MovieList2"
+	DefaultGithubName         = ""
+	DefaultGithubURL          = ""
+	DefaultGithubPageURL      = ""
 	DefaultGitHubPagesBranch  = "gh-pages"
 )
 
+// DefaultLogLevel returns the build-mode-appropriate default log level:
+// "info" in release builds and "debug" in dev builds.
+func DefaultLogLevel() string {
+	if BuildMode() == "release" {
+		return "info"
+	}
+	return "debug"
+}
+
+// ResolveLogLevel resolves "auto" or empty values to the build-mode default,
+// while preserving explicit levels ("debug", "info", "warn", "error").
+func ResolveLogLevel(level string) string {
+	switch normalized := strings.ToLower(strings.TrimSpace(level)); normalized {
+	case "", "auto":
+		return DefaultLogLevel()
+	default:
+		return normalized
+	}
+}
+
 // DefaultGeminiModels returns the clean cold-start fallback cascade for Gemini.
 func DefaultGeminiModels() []string {
-	return []string{"gemini-2.5-flash", "gemini-flash-lite-latest"}
+	return []string{
+		"gemini-2.5-flash",
+		"gemini-3.5-flash",
+		"gemini-flash-latest",
+		"gemini-2.5-flash-lite",
+		"gemini-3.5-flash-lite",
+		"gemini-flash-lite-latest",
+	}
 }
 
 // DefaultGroqModels returns the clean cold-start fallback cascade for Groq.
@@ -55,15 +82,20 @@ type Settings struct {
 	DBPath            string          `json:"db_path"`
 	HTMLPath          string          `json:"html_path"`
 	PostersDir        string          `json:"posters_dir"`
-	MediaFolderPath   string          `json:"media_folder_path"`
 	ScanFolders       []string        `json:"scan_folders"`
-	MediaSources      []string        `json:"media_sources"`
 	ExcludedFolders   []string        `json:"excluded_folders"`
 	AIModels          AIModelSettings `json:"ai_models"`
 	GithubName        string          `json:"github_name"`
 	GithubURL         string          `json:"github_url"`
 	GithubPageURL     string          `json:"github_page_url"`
 	GitHubPagesBranch string          `json:"github_pages_branch"`
+}
+
+// legacyFolderSettings decodes deprecated folder keys from older settings.json files
+// so they can be migrated transparently into ScanFolders on load.
+type legacyFolderSettings struct {
+	MediaFolderPath string   `json:"media_folder_path"`
+	MediaSources    []string `json:"media_sources"`
 }
 
 // SettingsLoadResult reports the outcome of loading or recovering settings.json.
@@ -77,13 +109,11 @@ type SettingsLoadResult struct {
 // DefaultSettings returns clean cold-start application settings.
 func DefaultSettings() Settings {
 	return Settings{
-		LogLevel:        DefaultLogLevel,
+		LogLevel:        DefaultLogLevel(),
 		DBPath:          DefaultDBPath,
 		HTMLPath:        DefaultHTMLPath,
 		PostersDir:      DefaultPostersDir,
-		MediaFolderPath: "",
 		ScanFolders:     []string{},
-		MediaSources:    []string{},
 		ExcludedFolders: []string{},
 		AIModels: AIModelSettings{
 			Gemini:  DefaultGeminiModels(),
@@ -103,9 +133,6 @@ func (s Settings) Clone() Settings {
 	if s.ScanFolders != nil {
 		cp.ScanFolders = append([]string{}, s.ScanFolders...)
 	}
-	if s.MediaSources != nil {
-		cp.MediaSources = append([]string{}, s.MediaSources...)
-	}
 	if s.ExcludedFolders != nil {
 		cp.ExcludedFolders = append([]string{}, s.ExcludedFolders...)
 	}
@@ -122,9 +149,9 @@ func (s Settings) Clone() Settings {
 }
 
 func normalizeSettings(s *Settings) {
-	s.LogLevel = strings.TrimSpace(s.LogLevel)
+	s.LogLevel = strings.ToLower(strings.TrimSpace(s.LogLevel))
 	if s.LogLevel == "" {
-		s.LogLevel = DefaultLogLevel
+		s.LogLevel = DefaultLogLevel()
 	}
 	s.DBPath = strings.TrimSpace(s.DBPath)
 	if s.DBPath == "" {
@@ -138,10 +165,7 @@ func normalizeSettings(s *Settings) {
 	if s.PostersDir == "" {
 		s.PostersDir = DefaultPostersDir
 	}
-	s.MediaFolderPath = strings.TrimSpace(s.MediaFolderPath)
-	if s.MediaSources == nil {
-		s.MediaSources = []string{}
-	}
+	s.ScanFolders = cleanFolderList(s.ScanFolders)
 	if s.ExcludedFolders == nil {
 		s.ExcludedFolders = []string{}
 	}
@@ -154,6 +178,61 @@ func normalizeSettings(s *Settings) {
 	s.GitHubPagesBranch = strings.TrimSpace(s.GitHubPagesBranch)
 	if s.GitHubPagesBranch == "" {
 		s.GitHubPagesBranch = DefaultGitHubPagesBranch
+	}
+}
+
+func folderDedupKey(path string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(path))
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func cleanFolderList(folders []string) []string {
+	out := make([]string, 0, len(folders))
+	seen := make(map[string]bool, len(folders))
+	for _, f := range folders {
+		trimmed := strings.TrimSpace(f)
+		if trimmed == "" {
+			continue
+		}
+		key := folderDedupKey(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func mergeUniqueFolderRoots(existing, additions []string) []string {
+	combined := make([]string, 0, len(existing)+len(additions))
+	combined = append(combined, existing...)
+	combined = append(combined, additions...)
+	return cleanFolderList(combined)
+}
+
+func migrateLegacyFolders(raw []byte, s *Settings) {
+	if len(cleanFolderList(s.ScanFolders)) > 0 {
+		return
+	}
+	var legacy legacyFolderSettings
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return
+	}
+	var migrated []string
+	if trimmed := strings.TrimSpace(legacy.MediaFolderPath); trimmed != "" {
+		migrated = append(migrated, trimmed)
+	}
+	for _, src := range legacy.MediaSources {
+		if trimmed := strings.TrimSpace(src); trimmed != "" {
+			migrated = append(migrated, trimmed)
+		}
+	}
+	if cleaned := cleanFolderList(migrated); len(cleaned) > 0 {
+		s.ScanFolders = cleaned
 	}
 }
 
@@ -191,13 +270,12 @@ func ReadSettingsFile(path string) (Settings, bool, error) {
 		return Settings{}, true, errors.New("parse settings.json: expected a JSON object")
 	}
 
-	// Leave ScanFolders nil before decoding so a hand-edited file specifying only
-	// media_folder_path preserves ScanRoots() fallback, while an explicit [] stays empty.
 	s := DefaultSettings()
 	s.ScanFolders = nil
 	if err := json.Unmarshal(trimmed, &s); err != nil {
 		return Settings{}, true, fmt.Errorf("parse settings.json: %w", err)
 	}
+	migrateLegacyFolders(trimmed, &s)
 	normalizeSettings(&s)
 	return s, true, nil
 }
@@ -256,7 +334,7 @@ func backupCorruptedSettingsFile(src, dst string) error {
 // ValidateLogLevel reports whether level is an accepted log_level value.
 func ValidateLogLevel(level string) bool {
 	switch strings.ToLower(strings.TrimSpace(level)) {
-	case "", "debug", "info", "warn", "error":
+	case "", "auto", "debug", "info", "warn", "error":
 		return true
 	default:
 		return false
@@ -267,9 +345,6 @@ func ValidateLogLevel(level string) bool {
 func FormatSettingsJSON(s Settings) (string, error) {
 	cp := s.Clone()
 	normalizeSettings(&cp)
-	if cp.ScanFolders == nil && cp.MediaFolderPath == "" {
-		cp.ScanFolders = []string{}
-	}
 
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -329,14 +404,11 @@ func ParseAndValidateSettingsJSON(raw, baseDir string) (Settings, error) {
 	}
 
 	if !ValidateLogLevel(s.LogLevel) {
-		return Settings{}, fmt.Errorf("Непідтримуване значення log_level: %q. Допустимі значення: debug, info, warn, error.", strings.TrimSpace(s.LogLevel))
+		return Settings{}, fmt.Errorf("Непідтримуване значення log_level: %q. Допустимі значення: auto, debug, info, warn, error.", strings.TrimSpace(s.LogLevel))
 	}
 
+	migrateLegacyFolders([]byte(trimmed), &s)
 	normalizeSettings(&s)
-	s.LogLevel = strings.ToLower(s.LogLevel)
-	if s.ScanFolders == nil && s.MediaFolderPath == "" {
-		s.ScanFolders = []string{}
-	}
 
 	if baseDir != "" {
 		if _, err := internalPathValue(baseDir, "db_path", s.DBPath, DefaultDBPath); err != nil {
