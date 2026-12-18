@@ -117,11 +117,19 @@ export function createSettingsJsonEditor({
     let loading = false;
     let saving = false;
 
+    function syncScroll() {
+        if (!highlight) return;
+        highlight.scrollTop = input.scrollTop;
+        highlight.scrollLeft = input.scrollLeft;
+    }
+
     function refreshHighlight() {
         if (!highlight) return;
         highlightJsonText(highlight, input.value);
-        highlight.scrollTop = input.scrollTop;
-        highlight.scrollLeft = input.scrollLeft;
+        syncScroll();
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(syncScroll);
+        }
     }
 
     function report(state, message = '') {
@@ -224,10 +232,7 @@ export function createSettingsJsonEditor({
         }
     });
     if (highlight) {
-        input.addEventListener('scroll', () => {
-            highlight.scrollTop = input.scrollTop;
-            highlight.scrollLeft = input.scrollLeft;
-        });
+        input.addEventListener('scroll', syncScroll);
     }
 
     return {load, save};

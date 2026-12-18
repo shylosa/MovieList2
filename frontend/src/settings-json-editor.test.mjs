@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {
     createSettingsJsonEditor,
     highlightJsonText,
@@ -202,6 +203,48 @@ function createFixture(apiOverrides = {}) {
         ['json-punct', '}'],
     ]);
     assert.equal(highlight.children.map(node => node.textContent).join(''), sample);
+}
+
+// 5. Trailing newline preservation, scroll sync, and CSS overlay parity prevent line-offset desync on paste.
+{
+    const highlight = {
+        children: [],
+        scrollTop: 0,
+        scrollLeft: 0,
+        replaceChildren() { this.children = []; },
+        append(...nodes) { this.children.push(...nodes); },
+        ownerDocument: {
+            createElement: () => ({className: '', textContent: ''}),
+            createTextNode: text => ({textContent: text}),
+        },
+    };
+    const pasted = '{\n  "github_name": "alice",\n  "github_url": "https://github.com/alice/repo",\n  "github_page_url": "https://alice.github.io/repo",\n  "github_pages_branch": "gh-pages"\n}\n';
+    const input = Object.assign(new EventTarget(), {value: '', disabled: true, scrollTop: 0, scrollLeft: 0});
+    const saveBtn = Object.assign(new EventTarget(), {disabled: false});
+    const editor = createSettingsJsonEditor({
+        input,
+        highlight,
+        pathEl: {textContent: ''},
+        errorEl: {textContent: '', hidden: true},
+        saveBtn,
+        api: {
+            GetSettingsRaw: async () => ({path: '/app/settings.json', content: pasted, revision: 'rev-1'}),
+            SaveSettingsRaw: async (content) => ({saved: true, content, revision: 'rev-2'}),
+        },
+    });
+    await editor.load();
+    assert.equal(highlight.children.map(node => node.textContent).join(''), pasted);
+
+    input.scrollTop = 128;
+    input.scrollLeft = 24;
+    input.dispatchEvent(new Event('scroll'));
+    assert.equal(highlight.scrollTop, 128);
+    assert.equal(highlight.scrollLeft, 24);
+
+    const css = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
+    assert.match(css, /#settings-json-highlight::after,\s*#config-highlight::after\s*\{\s*content:\s*'\\200b';\s*\}/);
+    assert.match(css, /#settings-json-highlight,\s*\.settings-json-content\s*\{[^}]*overflow:\s*auto;/);
+    assert.match(css, /#config-highlight,\s*#config-content\s*\{[^}]*overflow:\s*auto;/);
 }
 
 console.log('settings.json editor tests passed');

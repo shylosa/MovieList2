@@ -927,9 +927,10 @@ button.nav-btn.active { background: var(--nav-active); }
 .config-file-path { overflow-wrap: anywhere; margin: 0; font-size: 12px; color: var(--text-dim); }
 .config-file-path[hidden] { display: none; }
 .config-surface { position: relative; flex: 1; min-height: 220px; }
-#config-highlight, #config-content { position: absolute; inset: 0; width: 100%; height: 100%; resize: none; padding: 18px; margin: 0; border: 1px solid var(--sidebar-brd); border-radius: 10px; font: 14px/1.7 Consolas, monospace; tab-size: 4; white-space: pre; }
-#config-highlight { background: var(--bg); color: var(--text-primary); overflow: hidden; pointer-events: none; }
-#config-content { color: transparent; caret-color: var(--text-primary); background: transparent; overflow: auto; }
+#config-highlight, #config-content { position: absolute; inset: 0; width: 100%; height: 100%; resize: none; padding: 18px; margin: 0; border: 1px solid var(--sidebar-brd); border-radius: 10px; font: 14px/24px Consolas, 'Courier New', monospace; font-variant-ligatures: none; letter-spacing: 0; word-spacing: 0; tab-size: 4; white-space: pre; overflow-wrap: normal; overflow: auto; }
+#config-highlight { background: var(--bg); color: var(--text-primary); pointer-events: none; scrollbar-color: transparent transparent; }
+#config-content { color: transparent; caret-color: var(--text-primary); background: transparent; }
+#config-content::selection { background: rgba(64, 150, 245, 0.35); color: transparent; }
 .env-comment { color: var(--text-dim); }
 .env-key { color: var(--blue-text); }
 .env-value { color: #ce9178; }
@@ -943,9 +944,14 @@ button.nav-btn.active { background: var(--nav-active); }
 .about-close:hover { background: var(--nav-hover); color: var(--text-primary); }
 
 .settings-json-surface { position: relative; flex: 1 1 auto; min-height: 260px; }
-#settings-json-highlight, .settings-json-content { position: absolute; inset: 0; width: 100%; height: 100%; resize: none; padding: 14px 16px; margin: 0; border: 1px solid var(--sidebar-brd); border-radius: 10px; font: 13px/1.6 Consolas, 'Courier New', monospace; tab-size: 2; white-space: pre; }
-#settings-json-highlight { background: var(--bg); color: var(--text-primary); overflow: hidden; pointer-events: none; }
-.settings-json-content { color: transparent; caret-color: var(--text-primary); background: transparent; overflow: auto; }
+#settings-json-highlight, .settings-json-content { position: absolute; inset: 0; width: 100%; height: 100%; resize: none; padding: 14px 16px; margin: 0; border: 1px solid var(--sidebar-brd); border-radius: 10px; font: 13px/21px Consolas, 'Courier New', monospace; font-variant-ligatures: none; letter-spacing: 0; word-spacing: 0; tab-size: 2; white-space: pre; overflow-wrap: normal; overflow: auto; }
+#settings-json-highlight { background: var(--bg); color: var(--text-primary); pointer-events: none; scrollbar-color: transparent transparent; }
+.settings-json-content { color: transparent; caret-color: var(--text-primary); background: transparent; }
+.settings-json-content::selection { background: rgba(64, 150, 245, 0.35); color: transparent; }
+#settings-json-highlight::after, #config-highlight::after { content: '\200b'; }
+#settings-json-highlight::-webkit-scrollbar, #config-highlight::-webkit-scrollbar { width: 12px; height: 12px; background: transparent; }
+#settings-json-highlight::-webkit-scrollbar-thumb, #config-highlight::-webkit-scrollbar-thumb { background: transparent; border-color: transparent; }
+#settings-json-highlight::-webkit-scrollbar-corner, #config-highlight::-webkit-scrollbar-corner { background: transparent; }
 .json-key { color: #6eb4ff; }
 .json-string { color: #ce9178; }
 .json-number { color: #b5cea8; }

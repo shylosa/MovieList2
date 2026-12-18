@@ -1,7 +1,9 @@
 export function highlightEnvText(highlight, text) {
     const doc = highlight.ownerDocument;
     highlight.replaceChildren();
-    for (const line of text.split('\n')) {
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
         const span = doc.createElement('span');
         if (/^\s*#/.test(line)) { span.className = 'env-comment'; span.textContent = line; }
         else {
@@ -12,7 +14,8 @@ export function highlightEnvText(highlight, text) {
                 span.append(key, value);
             } else span.textContent = line;
         }
-        highlight.append(span, doc.createTextNode('\n'));
+        highlight.append(span);
+        if (i < lines.length - 1) highlight.append(doc.createTextNode('\n'));
     }
 }
 
@@ -25,11 +28,18 @@ export function createConfigEditor({input, status, path, highlight, saveBtn, api
         if (status) status.textContent = message;
         if (typeof onStateChange === 'function') onStateChange({state, message});
     }
+    function syncScroll() {
+        if (!highlight) return;
+        highlight.scrollTop = input.scrollTop;
+        highlight.scrollLeft = input.scrollLeft;
+    }
     function refreshHighlight() {
         if (!highlight) return;
         highlightEnvText(highlight, input.value);
-        highlight.scrollTop = input.scrollTop;
-        highlight.scrollLeft = input.scrollLeft;
+        syncScroll();
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(syncScroll);
+        }
     }
     async function load() {
         if (loaded) return;
@@ -83,6 +93,6 @@ export function createConfigEditor({input, status, path, highlight, saveBtn, api
         }
         report('dirty', 'Є незбережені зміни');
     });
-    if (highlight) input.addEventListener('scroll', () => { highlight.scrollTop = input.scrollTop; highlight.scrollLeft = input.scrollLeft; });
+    if (highlight) input.addEventListener('scroll', syncScroll);
     return {load, flush, save: flush};
 }
