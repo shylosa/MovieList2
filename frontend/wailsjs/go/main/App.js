@@ -14,20 +14,12 @@ export function DeleteMovie(arg1) {
   return window['go']['main']['App']['DeleteMovie'](arg1);
 }
 
-export function FixIndividual(arg1) {
-  return window['go']['main']['App']['FixIndividual'](arg1);
-}
-
 export function FixSelected(arg1) {
   return window['go']['main']['App']['FixSelected'](arg1);
 }
 
 export function GetAIModelCatalog() {
   return window['go']['main']['App']['GetAIModelCatalog']();
-}
-
-export function GetAIModels() {
-  return window['go']['main']['App']['GetAIModels']();
 }
 
 export function GetAppVersion() {
@@ -90,10 +82,6 @@ export function OpenLogs() {
   return window['go']['main']['App']['OpenLogs']();
 }
 
-export function OpenSheet() {
-  return window['go']['main']['App']['OpenSheet']();
-}
-
 export function OpenShowcase() {
   return window['go']['main']['App']['OpenShowcase']();
 }
@@ -118,10 +106,6 @@ export function SaveSettingsRaw(arg1, arg2) {
   return window['go']['main']['App']['SaveSettingsRaw'](arg1, arg2);
 }
 
-export function SearchTMDBCandidates(arg1) {
-  return window['go']['main']['App']['SearchTMDBCandidates'](arg1);
-}
-
 export function SearchTMDBVariants(arg1) {
   return window['go']['main']['App']['SearchTMDBVariants'](arg1);
 }
@@ -130,16 +114,8 @@ export function SelectExcludedFolder() {
   return window['go']['main']['App']['SelectExcludedFolder']();
 }
 
-export function SelectMediaFolder() {
-  return window['go']['main']['App']['SelectMediaFolder']();
-}
-
 export function SelectScanFolder() {
   return window['go']['main']['App']['SelectScanFolder']();
-}
-
-export function SetAIModels(arg1) {
-  return window['go']['main']['App']['SetAIModels'](arg1);
 }
 
 export function SetExcludedFolders(arg1) {

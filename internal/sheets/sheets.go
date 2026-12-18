@@ -101,9 +101,6 @@ func (c *Client) SyncMovies(ctx context.Context, movies []storage.Movie) error {
 		return fmt.Errorf("не вдалося перевірити область каталогу: %w", err)
 	}
 	owned := catalogExtent(previous.Values, headers)
-	if owned == 0 && hasLegacyCatalogHeader(previous.Values, headers) {
-		return fmt.Errorf("аркуш %q має застарілий формат заголовка каталогу (%d колонок замість %d); оновіть заголовок або очистіть аркуш перед синхронізацією", sheetName, len(previous.Values[0]), len(headers))
-	}
 	for i := owned; i < min(len(values), len(previous.Values)); i++ {
 		for _, cell := range previous.Values[i] {
 			if cell != nil && cell != "" {
@@ -168,16 +165,6 @@ func catalogExtent(rows [][]interface{}, headers []interface{}) int {
 		end++
 	}
 	return end
-}
-
-// hasLegacyCatalogHeader detects an older MovieList catalog header with fewer
-// columns than the current schema while preserving protection against overwriting
-// unrelated sheet content.
-func hasLegacyCatalogHeader(rows [][]interface{}, headers []interface{}) bool {
-	if len(rows) == 0 || len(rows[0]) < 2 || len(rows[0]) >= len(headers) {
-		return false
-	}
-	return rows[0][0] == headers[0] && rows[0][1] == headers[1]
 }
 
 func sheetRows(values [][]interface{}) []*sheets.RowData {

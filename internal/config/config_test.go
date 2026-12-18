@@ -220,16 +220,14 @@ func TestLoadReadsSettingsJSONAndIgnoresUnknownFields(t *testing.T) {
 	clearConfigEnv(t)
 	dir := t.TempDir()
 	raw := `{
-  "legacy_grok_model": "grok-3-mini",
+  "unknown_future_setting": "ignored",
   "google_sheet_url": "https://docs.google.com/spreadsheets/d/ignored-in-json/edit",
   "unknown_nested": {"flag": true},
   "log_level": "debug",
   "db_path": "data/catalog.db",
   "html_path": "out/index.html",
   "posters_dir": "cache/posters",
-  "media_folder_path": "D:/Films",
   "scan_folders": ["D:/Films", "E:/Series"],
-  "media_sources": ["D:/Films", "E:/Series"],
   "excluded_folders": ["Trailers", "Samples"],
   "ai_models": {
     "gemini": ["gemini-2.5-pro", "gemini-2.5-flash"],
@@ -521,77 +519,6 @@ func TestFormatSettingsJSONSerializesOnlyScanAndExcludedFolders(t *testing.T) {
 	}
 	if parsed["github_name"] != "" || parsed["github_url"] != "" || parsed["github_page_url"] != "" {
 		t.Fatalf("expected clean empty github_* defaults, got %+v", parsed)
-	}
-}
-
-func TestSettingsLegacyFolderMigrationIntoScanFolders(t *testing.T) {
-	cases := []struct {
-		name string
-		raw  string
-		want []string
-	}{
-		{
-			name: "legacy_media_folder_path_only",
-			raw:  `{"media_folder_path": "D:/Films"}`,
-			want: []string{"D:/Films"},
-		},
-		{
-			name: "legacy_media_sources_only",
-			raw:  `{"media_sources": ["D:/Films", "E:/Series"]}`,
-			want: []string{"D:/Films", "E:/Series"},
-		},
-		{
-			name: "legacy_both_with_empty_scan_folders_deduped",
-			raw:  `{"media_folder_path": "D:/Films", "scan_folders": [], "media_sources": ["D:/Films", "E:/Series"]}`,
-			want: []string{"D:/Films", "E:/Series"},
-		},
-		{
-			name: "explicit_scan_folders_takes_precedence",
-			raw:  `{"media_folder_path": "D:/Old", "scan_folders": ["F:/Active"], "media_sources": ["D:/Old", "E:/Other"]}`,
-			want: []string{"F:/Active"},
-		},
-		{
-			name: "clean_empty_scan_folders_stays_empty",
-			raw:  `{"scan_folders": [], "excluded_folders": []}`,
-			want: []string{},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := SettingsFilePath(dir)
-			if err := os.WriteFile(path, []byte(tc.raw), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			s, existed, err := ReadSettingsFile(path)
-			if err != nil || !existed {
-				t.Fatalf("ReadSettingsFile failed: existed=%v err=%v", existed, err)
-			}
-			if !reflect.DeepEqual(s.ScanFolders, tc.want) {
-				t.Fatalf("ScanFolders = %#v; want %#v", s.ScanFolders, tc.want)
-			}
-
-			validated, err := ParseAndValidateSettingsJSON(tc.raw, dir)
-			if err != nil {
-				t.Fatalf("ParseAndValidateSettingsJSON failed: %v", err)
-			}
-			if !reflect.DeepEqual(validated.ScanFolders, tc.want) {
-				t.Fatalf("validated ScanFolders = %#v; want %#v", validated.ScanFolders, tc.want)
-			}
-
-			// Re-saving migrated settings must strip deprecated folder keys.
-			if err := WriteSettingsFile(path, s); err != nil {
-				t.Fatal(err)
-			}
-			diskRaw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(diskRaw), `"media_folder_path"`) || strings.Contains(string(diskRaw), `"media_sources"`) {
-				t.Fatalf("re-saved settings.json still contains deprecated keys:\n%s", string(diskRaw))
-			}
-		})
 	}
 }
 

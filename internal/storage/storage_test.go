@@ -110,14 +110,13 @@ func TestInitSchemaUpgradesRound24Database(t *testing.T) {
 	if err != nil || m == nil || m.TmdbID != 7 || m.TitleEN != "Old" {
 		t.Fatalf("old movie lost: %+v %v", m, err)
 	}
-	// Історична таблиця ai_resolutions має зберігатися як є: рядок не втрачено,
-	// lazy ALTER додав колонки, але робоча логіка таблицю більше не використовує.
-	var cacheRows, pipelineVersion int
-	if err := db.db.QueryRowContext(ctx, "SELECT COUNT(*), COALESCE(MAX(pipeline_version), 0) FROM ai_resolutions").Scan(&cacheRows, &pipelineVersion); err != nil {
-		t.Fatalf("historical ai_resolutions not readable after migration: %v", err)
+	// Застаріла таблиця ai_resolutions має бути видалена під час InitSchema.
+	var legacyTableCount int
+	if err := db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ai_resolutions'").Scan(&legacyTableCount); err != nil {
+		t.Fatalf("check sqlite_master for ai_resolutions: %v", err)
 	}
-	if cacheRows != 1 || pipelineVersion != 0 {
-		t.Fatalf("historical ai_resolutions changed: rows=%d pipeline_version=%d", cacheRows, pipelineVersion)
+	if legacyTableCount != 0 {
+		t.Fatalf("legacy ai_resolutions table still exists after InitSchema")
 	}
 }
 

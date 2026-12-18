@@ -6,22 +6,22 @@
 - **Date:** 2026-12-18
 
 ## Last Completed
-- **Актуалізація `README.md` під `v3.2.1` (у робочому дереві):**
-  - Розділено конфігурацію `.env` (секрети та Google Sheets) і `settings.json` (`log_level: "auto"`, `scan_folders`, `excluded_folders`, `ai_models`, `github_*`) із посиланнями на `.env.example` і `settings.example.json` та приміткою про авто-міграцію `media_folder_path`/`media_sources`.
-  - Оновлено опис трирівневого AI-каскаду (`Gemini → Groq → Mistral`, дефолтні списки моделей із коду, строгий порядок Gemini з `settings.json`, circuit breaker, прибрано застарілий Grok), єдиного вікна конфігурації, швидких дій перевірки в Редакторі (`✓`, `🔍`, `↑`/`↓`, автоперехід), збірки через `build.ps1` (`BuildMode=release`, `GitCommit`, коміт до збірки) і команд тестування.
+- **Очищення легасі (1+2+3+4) і видалення `ai_resolutions` (у робочому дереві):**
+  - Видалено застарілу таблицю SQLite `ai_resolutions` (`InitSchema` виконує `DROP TABLE IF EXISTS ai_resolutions;`), прибрано legacy-міграції `migrateLegacyFolders` (`media_folder_path`/`media_sources`) та `hasLegacyCatalogHeader` у Sheets, замінено `legacy_grok_model` у тестах.
+  - Видалено невикористовувані Wails RPC-методи (`SelectMediaFolder`, `OpenSheet`, `GetAIModels`, `SetAIModels`, `SearchTMDBCandidates`, `FixIndividual`) і регенеровано `frontend/wailsjs/` через `wails generate module`; прибрано мертвий імпорт `OpenSheet` із `main.js`.
+  - Видалено сміттєвий `internal/web/movielist-app.exe` та архівні `ROUND25_HANDOFF.md` і `implementation_plan.md`; додано `frontend/package.json.md5` до `.gitignore`.
+  - Актуалізовано `README.md`, `AGENTS.md`, `CHANGELOG.md` (`3.2.0`/`3.2.1`), `docs/architecture/{STORAGE_LIFECYCLE,WAILS_UI_CONTRACTS,RECOGNITION}.md`, `docs/operations/DEVELOPMENT.md` і `docs/agents/INDEX.md`.
 - **Реліз `3.2.1` (`aa4bc03`, `7688eda`):**
-  - Захист від хибного `movie → tv` для одиничних відеофайлів (`ParsedFile.SingleVideoFile`), `targetYear` для не-strict TV, пріоритет домінуючого `vote_count` над `newest()` із `NeedsReview`, захист AI `select`, резерв слоту `ru-RU`, політика `countrySU`, фікс `compatible_candidates` у AI `propose`, ручний пошук «Варіантів» із `ru-RU` fallback.
-  - Фікс повторного `duplicate_tmdb_id` після `ConfirmMovieReview` (`manual_confirmed`), конвеєр перевірки в Редакторі (`✓`, `🔍`, `↑`/`↓`, автоперехід) та синхронізація редактора `settings.json` із вкладками папок і моделей.
+  - Захист від хибного `movie → tv` (`SingleVideoFile`, `targetYear`), домінуючий `vote_count`, захист AI `select`, слот `ru-RU`, `countrySU`, фікс `compatible_candidates`, `manual_confirmed`, конвеєр перевірки в Редакторі (`✓`, `🔍`, `↑`/`↓`, автоперехід) та синхронізація редактора `settings.json`.
 - **Реліз `3.2.0` (`5697325`, `a1519ca`, `988ba71`):**
-  - Строгий порядок моделей Gemini з `settings.json`, спрощення `scan_folders`/`excluded_folders` + `settings.example.json`, `BuildMode`-залежний `log_level` + `build.ps1`, об’єднана панель «Конфігурація» (`settings.json` + `.env`), інтеграція Mistral AI, circuit breaker, консолідація кореневих Go-тестів та покращення парсера/сиквелів/двомовних назв.
+  - `settings.json` + `.env`, Mistral AI, circuit breaker, строгий порядок Gemini, `BuildMode`/`log_level: "auto"`, об’єднана панель конфігурації, консолідація тестів.
 
 ## Current Focus (WIP)
-- Оновлення `README.md` та `STATUS.md` під `v3.2.1` у робочому дереві (очікують перегляду та коміту користувачем).
+- Актуалізація `README.md`/документації під `v3.2.1`, видалення `ai_resolutions` та очищення легасі (1+2+3+4) у робочому дереві (очікують перегляду та коміту користувачем).
 
 ## Known Issues / Backlog
 - Відкладені позиції аудиту (`00-action-plan.md`): `02/C-1` (ключ серіальної папки `movies.filename`), `03/M-3` (`score > 0.95` у `matchTitle`), `02/L-2` (`ProviderModels` у `models.ts`).
 - Відкладені позиції `ROADMAP.md`: F08 (байтові ліміти HTTP), F09 (ротація журналу), F10 (whitespace у bindings/звіті), F13 (невикористані policy helpers).
-- Оновити історичні згадки Grok, `.env`/SQLite-налаштувань і розрізнених тестових файлів у `AGENTS.md`, `CHANGELOG.md` (`3.2.0`/`3.2.1`) та `docs/` окремим doc-комітом.
 
 ## Next Step
-- Переглянути `git diff` для `README.md` і `STATUS.md` та за рішенням користувача закомітити зміни.
+- Переглянути `git diff`, за бажанням виконати `git rm --cached frontend/package.json.md5` і закомітити зміни.

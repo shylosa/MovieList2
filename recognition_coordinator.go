@@ -469,9 +469,8 @@ func (a *App) processScanResults(ctx context.Context, results <-chan scanResult)
 				translationQueue = append(translationQueue, res.fname)
 			}
 		} else {
-			// Чистий промах TMDB (NO_MATCH): файл іде до чинної AI-черги.
-			// Історичний кеш ai_resolutions не читається — нова AI-гіпотеза
-			// перевіряється через TMDB тим самим механізмом, що й будь-яка інша.
+			// Чистий промах TMDB (NO_MATCH): файл іде до чинної AI-черги;
+			// нова AI-гіпотеза перевіряється через TMDB.
 			if ctx.Err() == nil {
 				if unit != nil {
 					unit.aiReason = "tmdb_no_match"

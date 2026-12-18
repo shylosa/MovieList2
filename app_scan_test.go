@@ -632,7 +632,7 @@ func TestFilterUnprocessedWindowsCaseAndNamespaceSymmetry(t *testing.T) {
 	}
 }
 
-func TestScanCleanupPreservesOldMediaFolderAfterSetMediaFolder(t *testing.T) {
+func TestScanCleanupPreservesOldMediaFolderAfterSetScanFolders(t *testing.T) {
 	a, dir := newTestAppDB(t, nil)
 	oldDir := filepath.Join(dir, "OldRoot")
 	newDir := filepath.Join(dir, "NewRoot")
@@ -644,6 +644,7 @@ func TestScanCleanupPreservesOldMediaFolderAfterSetMediaFolder(t *testing.T) {
 	}
 	a.cfg.BaseDir = dir
 	a.cfg.MediaFolderPath = oldDir
+	a.cfg.MediaSources = []string{oldDir}
 	a.cfg.PostersDir = postersDir
 
 	legacyMovie := storage.Movie{
@@ -658,8 +659,8 @@ func TestScanCleanupPreservesOldMediaFolderAfterSetMediaFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := a.setMediaFolder(newDir); err != nil {
-		t.Fatalf("setMediaFolder() error = %v", err)
+	if err := a.SetScanFolders([]string{newDir}); err != nil {
+		t.Fatalf("SetScanFolders() error = %v", err)
 	}
 	if a.cfg.MediaFolderPath != oldDir {
 		t.Fatalf("legacy anchor lost: MediaFolderPath = %q, want %q", a.cfg.MediaFolderPath, oldDir)
@@ -1514,7 +1515,7 @@ func TestR3AppTMDBIdentity(t *testing.T) {
 // --- app_tmdb_outcome_test.go ---
 
 func TestR4AppScanOutcomes(t *testing.T) {
-	for _, mode := range []string{"mixed", "outage", "stop_before_ai", "stop_before_next_batch", "rollback", "ai_rollback", "l2_replay"} {
+	for _, mode := range []string{"mixed", "outage", "stop_before_ai", "stop_before_next_batch", "rollback", "ai_rollback"} {
 		t.Run(mode, func(t *testing.T) {
 			const aFile, bFile, cFile, dFile, eFile = "Alpha.2024.mkv", "Beta.2024.mkv", "Charlie.2024.mkv", "Delta.2024.mkv", "Echo.2024.mkv"
 			ctx, cancel := context.WithCancel(t.Context())
@@ -1538,7 +1539,7 @@ func TestR4AppScanOutcomes(t *testing.T) {
 			switch mode {
 			case "outage":
 				files = []string{aFile, bFile}
-			case "stop_before_ai", "ai_rollback", "l2_replay":
+			case "stop_before_ai", "ai_rollback":
 				files = []string{bFile}
 			case "stop_before_next_batch":
 				files = nil
@@ -1604,7 +1605,7 @@ func TestR4AppScanOutcomes(t *testing.T) {
 				endpointMu.Unlock()
 				status, body := 200, `{"results":[]}`
 				switch {
-				case mode == "outage" || query == "Charlie" || query == "Cached Hypothesis":
+				case mode == "outage" || query == "Charlie":
 					status, body = 500, "fixture outage"
 				case query == "Echo":
 					return nil, context.Canceled
@@ -1626,25 +1627,6 @@ func TestR4AppScanOutcomes(t *testing.T) {
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 			}))
 
-			// Історичний запис ai_resolutions (як у старій БД користувача) сідаємо
-			// сирим SQL: робоча логіка R6 не повинна його читати, змінювати чи дописувати.
-			if mode == "l2_replay" || mode == "mixed" {
-				file := bFile
-				if mode == "mixed" {
-					file = cFile
-				}
-				raw, err := sql.Open("sqlite", filepath.Join(dir, "movies.db"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = raw.ExecContext(ctx, `INSERT INTO ai_resolutions (original_filename, resolved_title, year, media_type, confidence, pipeline_version, provider, model, updated_at) VALUES (?, 'Cached Hypothesis', 2024, 'movie', 0.99, 25, 'gemini', 'gemini-2.5-flash', '2026-01-01T00:00:00Z')`, file)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := raw.Close(); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if mode == "rollback" || mode == "ai_rollback" {
 				db, err := sql.Open("sqlite", filepath.Join(dir, "movies.db"))
 				if err != nil {
@@ -1738,9 +1720,6 @@ func TestR4AppScanOutcomes(t *testing.T) {
 				}
 			case "ai_rollback":
 				wantAI = 0
-			case "l2_replay":
-				// R6: історичний L2 ігнорується, файл іде до AI, гіпотеза не верифікується — unresolved.
-				wantRows[bFile] = 0
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -1775,33 +1754,11 @@ func TestR4AppScanOutcomes(t *testing.T) {
 			if len(accepted) != 0 {
 				t.Errorf("reported uncommitted or unverified identities: %v", accepted)
 			}
-			// R6: жодних нових записів L2; засіяні історичні рядки недоторкані.
-			wantL2 := 0
-			if mode == "mixed" || mode == "l2_replay" {
-				wantL2 = 1
-			}
-			raw, err := sql.Open("sqlite", filepath.Join(dir, "movies.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var l2Count int
-			if err := raw.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM ai_resolutions").Scan(&l2Count); err != nil {
-				t.Fatal(err)
-			}
-			if err := raw.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if l2Count != wantL2 {
-				t.Errorf("ai_resolutions rows = %d, want %d (no L2 reads/writes in working logic)", l2Count, wantL2)
-			}
-			if mode == "mixed" || mode == "l2_replay" {
+			if mode == "mixed" {
 				endpointMu.Lock()
 				defer endpointMu.Unlock()
-				if mode == "mixed" && wire["/3/search/movie Echo"] != 1 {
+				if wire["/3/search/movie Echo"] != 1 {
 					t.Errorf("canceled file retried: %v", wire)
-				}
-				if wire["/3/search/movie Cached Hypothesis"] != 0 {
-					t.Errorf("historical L2 title was searched in TMDB: %v", wire)
 				}
 			}
 		})
@@ -2668,7 +2625,7 @@ func TestRecognitionSaveFailureDoesNotLogSuccess(t *testing.T) {
 
 // --- app_rescue_log_test.go ---
 
-func TestIndividualRecognitionKeepsConfirmedIdentity(t *testing.T) {
+func TestManualRecognitionKeepsConfirmedIdentity(t *testing.T) {
 	const filename = "Signal.2024.mkv"
 	a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		outputs := []ai.RecognizedTitle{{RequestID: "recognition-0", Action: "propose", SearchTitle: "Other Title", MediaType: "movie"}}
@@ -2679,41 +2636,26 @@ func TestIndividualRecognitionKeepsConfirmedIdentity(t *testing.T) {
 		case r.URL.Path == "/3/search/movie" && r.URL.Query().Get("query") == "Other Title":
 			return fixtureResponse(`{"results":[{"id":8,"title":"Other Title","release_date":"2024-01-01"}]}`)
 		case r.URL.Path == "/3/movie/8":
-			return fixtureResponse(`{"id":8,"title":"Other Title","original_title":"Other Title","overview":"??????????? ????.","release_date":"2024-01-01","runtime":98,"alternative_titles":{"titles":[{"title":"Signal"}]},"translations":{"translations":[]},"credits":{"cast":[]}}`)
+			return fixtureResponse(`{"id":8,"title":"Other Title","original_title":"Other Title","overview":"Український опис.","release_date":"2024-01-01","runtime":98,"alternative_titles":{"titles":[{"title":"Signal"}]},"translations":{"translations":[]},"credits":{"cast":[]}}`)
 		case r.URL.Path == "/3/movie/8/credits":
 			return fixtureResponse(`{"id":8,"cast":[]}`)
 		}
 		return fixtureResponse(`{"results":[]}`)
 	}))
-	var completion []any
-	a.eventEmitter = func(_ context.Context, event string, data ...any) {
-		if event == "scan-finished" {
-			completion = data
-		}
-	}
 	before := storage.Movie{Filename: filename, TmdbID: 9, MediaType: "movie", TitleEN: "Stored", NeedsReview: true}
 	if err := a.db.SaveMoviesBatch(t.Context(), []storage.Movie{before}); err != nil {
 		t.Fatal(err)
 	}
-	result := a.FixIndividual(FixRequest{Filename: filename})
-	if result.Outcome != "confirmation_required" || result.Candidate == nil || result.Candidate.TMDBID != 8 ||
-		result.Movie == nil || result.Movie.TmdbID != 9 || !result.Movie.NeedsReview {
-		t.Fatalf("unexpected result %+v", result)
+	if err := a.fixManualRecognition(t.Context(), filename, ""); err != nil {
+		t.Fatalf("fixManualRecognition error: %v", err)
 	}
-	if len(completion) != 4 || completion[0] != "Виправлення ШІ" || completion[2] != "confirmation_required" {
-		t.Fatalf("unexpected AI completion: %v", completion)
-	}
-	_, release := a.beginScanOperation("fixture")
-	if release == nil {
-		t.Fatal("fix failed to release lifecycle")
-	}
-	defer release()
-	if got := a.FixIndividual(FixRequest{Filename: filename}); got.Outcome != "busy" {
-		t.Fatalf("busy fix returned %+v", got)
+	after, err := a.db.GetMovieByFilename(t.Context(), filename)
+	if err != nil || after == nil || after.TmdbID != 9 || !after.NeedsReview {
+		t.Fatalf("confirmed identity was altered: %+v err=%v", after, err)
 	}
 }
 
-func TestIndividualRecognitionStopKeepsPriorHint(t *testing.T) {
+func TestManualRecognitionStopKeepsPriorHint(t *testing.T) {
 	const filename = "Unresolved.2024.mkv"
 	var stop func()
 	var calls atomic.Int32
@@ -2735,10 +2677,10 @@ func TestIndividualRecognitionStopKeepsPriorHint(t *testing.T) {
 		nil, map[string]storage.ReviewCandidate{filename: prior}); err != nil {
 		t.Fatal(err)
 	}
-	got := a.FixIndividual(FixRequest{Filename: filename})
+	a.FixSelected([]FixRequest{{Filename: filename}})
 	movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), filename)
-	if got.Outcome != "cancelled" || calls.Load() != 1 || err != nil || movie == nil || movie.TmdbID != 0 || hint != prior {
-		t.Fatalf("fix=%+v calls=%d movie=%+v hint=%+v err=%v", got, calls.Load(), movie, hint, err)
+	if calls.Load() != 1 || err != nil || movie == nil || movie.TmdbID != 0 || hint != prior {
+		t.Fatalf("calls=%d movie=%+v hint=%+v err=%v", calls.Load(), movie, hint, err)
 	}
 }
 
@@ -2830,7 +2772,7 @@ func TestChecklistLiveModelsCleanup(t *testing.T) {
 	if len(selected) == 0 {
 		selected = []string{"gemini-2.5-flash", "gemini-flash-lite-latest"}
 	}
-	if err := a.SetAIModels(selected); err != nil {
+	if err := a.SetProviderModels("gemini", selected); err != nil {
 		t.Fatalf("Models API cleanup failed: %v", err)
 	}
 	persistedSettings, existed, err := config.ReadSettingsFile(cfg.SettingsPath)
@@ -2894,7 +2836,7 @@ func TestAutomaticScanAndManualFixSingleFileSkipTVFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("FixIndividual_skips_tv_for_single_file_auto_but_allows_explicit_tv", func(t *testing.T) {
+	t.Run("FixSelected_skips_tv_for_single_file_auto_but_allows_explicit_tv", func(t *testing.T) {
 		a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "unexpected AI call", http.StatusBadRequest)
 		})
@@ -2925,13 +2867,15 @@ func TestAutomaticScanAndManualFixSingleFileSkipTVFallback(t *testing.T) {
 			}
 		}))
 
-		res := a.FixIndividual(FixRequest{Filename: id})
-		if res.Outcome != "unresolved" || tvCalls != 0 {
-			t.Fatalf("FixIndividual auto = %+v tvCalls=%d, want unresolved with 0 /search/tv calls", res, tvCalls)
+		a.FixSelected([]FixRequest{{Filename: id}})
+		rowAuto, err := a.db.GetMovieByFilename(t.Context(), id)
+		if err != nil || rowAuto == nil || rowAuto.TmdbID != 0 || tvCalls != 0 {
+			t.Fatalf("FixSelected auto = %+v err=%v tvCalls=%d, want unresolved with 0 /search/tv calls", rowAuto, err, tvCalls)
 		}
-		resTV := a.FixIndividual(FixRequest{Filename: id, MediaType: "tv"})
-		if resTV.Outcome != "confirmed" || resTV.Movie == nil || resTV.Movie.TmdbID != 40480 || resTV.Movie.MediaType != "tv" || tvCalls == 0 {
-			t.Fatalf("FixIndividual explicit tv = %+v tvCalls=%d, want confirmed tv:40480", resTV, tvCalls)
+		a.FixSelected([]FixRequest{{Filename: id, MediaType: "tv"}})
+		rowTV, err := a.db.GetMovieByFilename(t.Context(), id)
+		if err != nil || rowTV == nil || rowTV.TmdbID != 40480 || rowTV.MediaType != "tv" || tvCalls == 0 {
+			t.Fatalf("FixSelected explicit tv = %+v err=%v tvCalls=%d, want confirmed tv:40480", rowTV, err, tvCalls)
 		}
 	})
 }

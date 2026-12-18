@@ -91,13 +91,6 @@ type Settings struct {
 	GitHubPagesBranch string          `json:"github_pages_branch"`
 }
 
-// legacyFolderSettings decodes deprecated folder keys from older settings.json files
-// so they can be migrated transparently into ScanFolders on load.
-type legacyFolderSettings struct {
-	MediaFolderPath string   `json:"media_folder_path"`
-	MediaSources    []string `json:"media_sources"`
-}
-
 // SettingsLoadResult reports the outcome of loading or recovering settings.json.
 type SettingsLoadResult struct {
 	Settings   Settings
@@ -214,28 +207,6 @@ func mergeUniqueFolderRoots(existing, additions []string) []string {
 	return cleanFolderList(combined)
 }
 
-func migrateLegacyFolders(raw []byte, s *Settings) {
-	if len(cleanFolderList(s.ScanFolders)) > 0 {
-		return
-	}
-	var legacy legacyFolderSettings
-	if err := json.Unmarshal(raw, &legacy); err != nil {
-		return
-	}
-	var migrated []string
-	if trimmed := strings.TrimSpace(legacy.MediaFolderPath); trimmed != "" {
-		migrated = append(migrated, trimmed)
-	}
-	for _, src := range legacy.MediaSources {
-		if trimmed := strings.TrimSpace(src); trimmed != "" {
-			migrated = append(migrated, trimmed)
-		}
-	}
-	if cleaned := cleanFolderList(migrated); len(cleaned) > 0 {
-		s.ScanFolders = cleaned
-	}
-}
-
 func cleanModelList(models, fallback []string) []string {
 	out := make([]string, 0, len(models))
 	seen := make(map[string]bool, len(models))
@@ -275,7 +246,6 @@ func ReadSettingsFile(path string) (Settings, bool, error) {
 	if err := json.Unmarshal(trimmed, &s); err != nil {
 		return Settings{}, true, fmt.Errorf("parse settings.json: %w", err)
 	}
-	migrateLegacyFolders(trimmed, &s)
 	normalizeSettings(&s)
 	return s, true, nil
 }
@@ -407,7 +377,6 @@ func ParseAndValidateSettingsJSON(raw, baseDir string) (Settings, error) {
 		return Settings{}, fmt.Errorf("Непідтримуване значення log_level: %q. Допустимі значення: auto, debug, info, warn, error.", strings.TrimSpace(s.LogLevel))
 	}
 
-	migrateLegacyFolders([]byte(trimmed), &s)
 	normalizeSettings(&s)
 
 	if baseDir != "" {

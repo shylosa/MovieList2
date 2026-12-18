@@ -7,7 +7,7 @@ import { createSettingsJsonEditor, summarizeConfigStatus } from './settings-json
 import { bindAboutDialog } from './about-dialog.js';
 import { createStartupNotice } from './startup-notice.js';
 
-import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenSheet, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig, GetSettingsRaw, SaveSettingsRaw, GetStartupNotice } from '../wailsjs/go/main/App.js';
+import { GetAppVersion, GetMovies, GetStats, RunScan, StopScan, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, GetModelSelections, SetProviderModels, OpenLogs, FixSelected, SearchTMDBVariants, ConfirmTMDBCandidate, ConfirmMovieReview, GetTMDBCandidateDetails, SyncToCloud, SyncToGitHub, OpenShowcase, OpenGoogleSheet, OpenGitHubRepo, OpenGitHubPage, OpenURL, DeleteMovie, GetScanFolders, SetScanFolders, SelectScanFolder, SelectExcludedFolder, SetExcludedFolders, GetEnvConfig, SaveEnvConfig, GetSettingsRaw, SaveSettingsRaw, GetStartupNotice } from '../wailsjs/go/main/App.js';
 import { Quit, WindowMinimise, WindowToggleMaximise, EventsOn } from '../wailsjs/runtime/runtime.js';
 import logoUrl from './assets/images/appicon.png';
 import noPosterUrl from './assets/images/no-poster.jpg';

@@ -1747,15 +1747,15 @@ func TestSyncToGitHubEmptyDBDoesNotRunGit(t *testing.T) {
 	}
 }
 
-func TestSetMediaFolderAppliesAndPersistsSelection(t *testing.T) {
+func TestSetScanFoldersAppliesAndPersistsSelection(t *testing.T) {
 	a, _ := newTestAppDB(t, nil)
 	mediaDir := t.TempDir()
-	got, err := a.setMediaFolder(mediaDir)
-	if err != nil {
+	if err := a.SetScanFolders([]string{mediaDir}); err != nil {
 		t.Fatal(err)
 	}
-	if got != filepath.Clean(mediaDir) || a.cfg.MediaFolderPath != got {
-		t.Fatalf("selected folder not applied: got=%q cfg=%q", got, a.cfg.MediaFolderPath)
+	want := filepath.Clean(mediaDir)
+	if a.cfg.MediaFolderPath != want {
+		t.Fatalf("selected folder not applied: cfg=%q want=%q", a.cfg.MediaFolderPath, want)
 	}
 	if saved := a.db.GetState(context.Background(), "media_folder_path"); saved != "" {
 		t.Fatalf("media_folder_path must not be written to SQLite: got %q", saved)
@@ -1764,8 +1764,8 @@ func TestSetMediaFolderAppliesAndPersistsSelection(t *testing.T) {
 	if err := a.reloadSettings(); err != nil {
 		t.Fatal(err)
 	}
-	if a.cfg.MediaFolderPath != got {
-		t.Fatalf("persisted folder not restored from settings.json: got %q want %q", a.cfg.MediaFolderPath, got)
+	if a.cfg.MediaFolderPath != want {
+		t.Fatalf("persisted folder not restored from settings.json: got %q want %q", a.cfg.MediaFolderPath, want)
 	}
 }
 

@@ -54,7 +54,7 @@ func TestSheetHelpers(t *testing.T) {
 	}
 }
 
-func TestSyncMoviesLegacyHeaderDiagnostics(t *testing.T) {
+func TestSyncMoviesRefusesMismatchedHeader(t *testing.T) {
 	const metadataPath = "/v4/spreadsheets/fixture"
 	const valuesPath = metadataPath + "/values/"
 	const batchPath = metadataPath + ":batchUpdate"
@@ -64,11 +64,11 @@ func TestSyncMoviesLegacyHeaderDiagnostics(t *testing.T) {
 		case req.Method == http.MethodGet && req.URL.Path == metadataPath:
 			return sheetFixtureResponse(req, 200, `{"sheets":[{"properties":{"sheetId":0,"title":"O'Reilly","sheetType":"GRID","gridProperties":{"rowCount":20,"columnCount":10}}}]}`)
 		case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, valuesPath):
-			legacy := [][]interface{}{
+			mismatched := [][]interface{}{
 				{"File", "Title (UA)", "Title (EN)", "Year", "Genre", "Cast", "Plot", "Poster URL"},
 				{"Old.mkv", "Старий фільм", "Old", "2020", "Drama", "Cast", "Plot", ""},
 			}
-			body, err := json.Marshal(map[string]any{"values": legacy})
+			body, err := json.Marshal(map[string]any{"values": mismatched})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,12 +84,12 @@ func TestSyncMoviesLegacyHeaderDiagnostics(t *testing.T) {
 
 	err := client.SyncMovies(t.Context(), []storage.Movie{{Filename: "New.mkv", TitleUA: "Новий"}})
 	if err == nil {
-		t.Fatal("expected legacy header diagnostic error")
+		t.Fatal("expected protection error on mismatched header")
 	}
-	if !strings.Contains(err.Error(), "застарілий формат заголовка каталогу (8 колонок замість 10)") {
+	if !strings.Contains(err.Error(), "містить дані поза підтвердженою областю каталогу") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if batchCalled {
-		t.Fatal("SyncMovies must not overwrite sheet on legacy header mismatch")
+		t.Fatal("SyncMovies must not overwrite sheet on header mismatch")
 	}
 }

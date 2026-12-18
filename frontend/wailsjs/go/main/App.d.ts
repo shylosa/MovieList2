@@ -10,13 +10,9 @@ export function ConfirmTMDBCandidate(arg1:main.CandidateConfirmRequest):Promise<
 
 export function DeleteMovie(arg1:string):Promise<void>;
 
-export function FixIndividual(arg1:main.FixRequest):Promise<main.IndividualFixResult>;
-
 export function FixSelected(arg1:Array<main.FixRequest>):Promise<void>;
 
 export function GetAIModelCatalog():Promise<main.AIModelCatalog>;
-
-export function GetAIModels():Promise<Array<string>>;
 
 export function GetAppVersion():Promise<string>;
 
@@ -48,8 +44,6 @@ export function OpenGoogleSheet():Promise<void>;
 
 export function OpenLogs():Promise<void>;
 
-export function OpenSheet():Promise<void>;
-
 export function OpenShowcase():Promise<void>;
 
 export function OpenURL(arg1:string):Promise<void>;
@@ -62,17 +56,11 @@ export function SaveEnvConfig(arg1:string,arg2:string):Promise<string>;
 
 export function SaveSettingsRaw(arg1:string,arg2:string):Promise<main.SaveSettingsResult>;
 
-export function SearchTMDBCandidates(arg1:main.CandidateSearchRequest):Promise<Array<tmdb.TMDBCandidate>>;
-
 export function SearchTMDBVariants(arg1:main.CandidateSearchRequest):Promise<main.CandidateSearchResult>;
 
 export function SelectExcludedFolder():Promise<void>;
 
-export function SelectMediaFolder():Promise<string>;
-
 export function SelectScanFolder():Promise<void>;
-
-export function SetAIModels(arg1:Array<string>):Promise<void>;
 
 export function SetExcludedFolders(arg1:Array<string>):Promise<void>;
 

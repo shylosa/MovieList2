@@ -597,118 +597,6 @@ func (a *App) OpenLogs() {
 	}
 	a.openInExplorer(path)
 }
-func (a *App) SelectMediaFolder() (string, error) {
-	ctx, release, err := a.beginOperation()
-	if err != nil {
-		return "", err
-	}
-	defer release()
-	path, err := wailsRuntime.OpenDirectoryDialog(ctx, wailsRuntime.OpenDialogOptions{
-		Title: "Виберіть папку з медіафайлами",
-	})
-	if err != nil {
-		return "", err
-	}
-	if path == "" {
-		return "", nil
-	}
-	return a.setMediaFolderWithContext(ctx, path)
-}
-
-func (a *App) setMediaFolder(path string) (string, error) {
-	ctx, release, err := a.beginOperation()
-	if err != nil {
-		return "", err
-	}
-	defer release()
-	return a.setMediaFolderWithContext(ctx, path)
-}
-
-func (a *App) setMediaFolderWithContext(ctx context.Context, path string) (string, error) {
-	a.scanMutex.Lock()
-	defer a.scanMutex.Unlock()
-	if a.isScanning {
-		return "", fmt.Errorf("cannot change media folder while scanning")
-	}
-	path = filepath.Clean(path)
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", fmt.Errorf("selected media folder: %w", err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("selected media path is not a directory")
-	}
-	a.cfgMu.RLock()
-	prevRoot := ""
-	var prevFolders, sources []string
-	if a.cfg != nil {
-		prevRoot = a.cfg.MediaFolderPath
-		prevFolders = append([]string(nil), a.cfg.MediaFolders...)
-		sources = append([]string(nil), a.cfg.MediaSources...)
-	}
-	a.cfgMu.RUnlock()
-
-	anchor := strings.TrimSpace(prevRoot)
-	if anchor != "" {
-		if abs, err := filepath.Abs(anchor); err == nil {
-			anchor = abs
-		} else {
-			anchor = filepath.Clean(anchor)
-		}
-	}
-	if anchor == "" {
-		anchor = path
-	}
-	appendUniqueRoot := func(list []string, root string) []string {
-		root = strings.TrimSpace(root)
-		if root == "" {
-			return list
-		}
-		if abs, err := filepath.Abs(root); err == nil {
-			root = abs
-		} else {
-			root = filepath.Clean(root)
-		}
-		for _, old := range list {
-			if strings.EqualFold(filepath.Clean(old), root) {
-				return list
-			}
-		}
-		return append(list, root)
-	}
-	sources = appendUniqueRoot(sources, anchor)
-	for _, oldFolder := range prevFolders {
-		sources = appendUniqueRoot(sources, oldFolder)
-	}
-	sources = appendUniqueRoot(sources, path)
-
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if err := a.updateSettings(func(s *config.Settings) error {
-		s.ScanFolders = []string{path}
-		return nil
-	}); err != nil {
-		return "", fmt.Errorf("save selected media folder: %w", err)
-	}
-	a.cfgMu.Lock()
-	if a.cfg != nil {
-		a.cfg.MediaFolderPath = anchor
-		a.cfg.MediaSources = sources
-	}
-	a.cfgMu.Unlock()
-	if a.tmdbClient != nil {
-		a.tmdbClient.SetMediaRoots(anchor, append([]string{path}, sources...))
-	}
-	slog.Info("media_folder_selected", slog.String("path", path))
-	return path, nil
-}
-func (a *App) OpenSheet() {
-	a.OpenGoogleSheet()
-}
 
 func (a *App) OpenGoogleSheet() {
 	ctx, release, err := a.beginOperation()
@@ -906,22 +794,6 @@ func (a *App) SyncToGitHub() {
 	}()
 }
 
-// GetAIModels is the exported Wails method (no context param).
-// It delegates to fetchAIModels using the lifecycle context and ensures
-// any error is recorded in the logs for observability.
-func (a *App) GetAIModels() ([]string, error) {
-	ctx, release, err := a.beginOperation()
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	names, err := a.fetchAIModels(utils.WithOperation(ctx, "gemini_model_catalog"))
-	if err != nil {
-		slog.Error("get_ai_models_error", slog.Any("error", err))
-	}
-	return names, err
-}
-
 // GetAIModelCatalog refreshes Gemini's model list and returns configured models
 // separately from every compatible model reported by the API.
 func (a *App) GetAIModelCatalog() (AIModelCatalog, error) {
@@ -997,10 +869,6 @@ func (a *App) getAIModelCatalog(ctx context.Context) (AIModelCatalog, error) {
 		}
 		return AIModelCatalog{Current: current, Available: res.Val.([]string)}, nil
 	}
-}
-
-func (a *App) SetAIModels(names []string) error {
-	return a.SetProviderModels("gemini", names)
 }
 
 func (a *App) configuredGeminiModels() []string {
@@ -1431,11 +1299,6 @@ type CandidateConfirmRequest struct {
 type CandidateSearchResult struct {
 	Candidates []tmdb.TMDBCandidate `json:"candidates"`
 	Warning    string               `json:"warning,omitempty"`
-}
-
-func (a *App) SearchTMDBCandidates(request CandidateSearchRequest) ([]tmdb.TMDBCandidate, error) {
-	result, err := a.SearchTMDBVariants(request)
-	return result.Candidates, err
 }
 
 func (a *App) SearchTMDBVariants(request CandidateSearchRequest) (result CandidateSearchResult, resultErr error) {
@@ -2460,7 +2323,7 @@ func (a *App) updateMovieHint(ctx context.Context, filename, hint, requestedMedi
 		return nil
 	}
 
-	_, err = a.fixManualRecognition(ctx, filename, requestedMediaType)
+	err = a.fixManualRecognition(ctx, filename, requestedMediaType)
 	return err
 }
 

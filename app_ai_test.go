@@ -93,7 +93,7 @@ func TestModelSelectionsLocalAndCatalogFailurePreservesSelection(t *testing.T) {
 	if len(app.GetModelSelections()["gemini"].Current) != 2 || calls.Load() != 0 {
 		t.Fatal("opening settings called API")
 	}
-	if err := app.SetAIModels([]string{"gemini-2.5-pro", "gemini-2.5-flash"}); err != nil {
+	if err := app.SetProviderModels("gemini", []string{"gemini-2.5-pro", "gemini-2.5-flash"}); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 0 {
@@ -167,7 +167,7 @@ func TestAIModelCatalogSeparatesAndPersistsSelection(t *testing.T) {
 	if len(catalog.Current) != 1 || catalog.Current[0] != "gemini-2.5-flash" || len(catalog.Available) != 2 {
 		t.Fatalf("catalog=%+v", catalog)
 	}
-	if err := app.SetAIModels([]string{"gemini-2.5-pro"}); err != nil {
+	if err := app.SetProviderModels("gemini", []string{"gemini-2.5-pro"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := app.configuredGeminiModels(); len(got) != 1 || got[0] != "gemini-2.5-pro" {
@@ -204,7 +204,7 @@ func TestAIModelCatalogSeparatesCurrentAndAvailableAndPersistsSelection(t *testi
 	if len(catalog.Current) != 1 || catalog.Current[0] != "gemini-2.5-flash" || len(catalog.Available) != 2 {
 		t.Fatalf("catalog=%+v", catalog)
 	}
-	if err := app.SetAIModels([]string{"gemini-2.5-pro"}); err != nil {
+	if err := app.SetProviderModels("gemini", []string{"gemini-2.5-pro"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := app.configuredGeminiModels(); len(got) != 1 || got[0] != "gemini-2.5-pro" {
@@ -235,9 +235,9 @@ func TestGetAIModels_ReturnsGeminiModels(t *testing.T) {
 	app.cfg = &config.Config{GeminiAPIKey: "fake-key"}
 	app.aiModelsHTTPClient = &http.Client{Transport: &rewriteTransport{base: http.DefaultTransport, scheme: u.Scheme, host: u.Host}}
 
-	names, err := app.GetAIModels()
+	names, err := app.fetchAIModels(t.Context())
 	if err != nil {
-		t.Fatalf("GetAIModels error: %v", err)
+		t.Fatalf("fetchAIModels error: %v", err)
 	}
 
 	found := false
@@ -293,7 +293,7 @@ func TestGetAIModels_MistralOnlyMode(t *testing.T) {
 		MistralAPIKey: "test-mistral-key",
 	}
 
-	names, err := app.GetAIModels()
+	names, err := app.fetchAIModels(t.Context())
 	if err != nil {
 		t.Fatalf("expected no error in Mistral-only mode, got: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestGetAIModels_NoKeysConfigured(t *testing.T) {
 		MistralAPIKey: "",
 	}
 
-	_, err := app.GetAIModels()
+	_, err := app.fetchAIModels(t.Context())
 	if err == nil {
 		t.Fatal("expected error when no AI keys configured, got nil")
 	}
@@ -322,7 +322,7 @@ func TestGetAIModelsDiscoveryFailureUsesConfiguredFallback(t *testing.T) {
 	app.aiModelsHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
 	})}
-	names, err := app.GetAIModels()
+	names, err := app.fetchAIModels(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestGeminiDiscoveryCompatibility(t *testing.T) {
 	if got := reopened.GetModelSelections()["gemini"].Current; !slices.Equal(got, wantSelected) || requests != 1 {
 		t.Fatalf("stored=%v requests=%d", got, requests)
 	}
-	names, err := reopened.GetAIModels()
+	names, err := reopened.fetchAIModels(t.Context())
 	t.Logf("selected=%v discovery_failure_fallback=%v total_discovery_http=%d", wantSelected, names, requests)
 	if err != nil || !slices.Equal(names, wantSelected) || requests != 2 {
 		t.Fatalf("fallback=%v err=%v requests=%d", names, err, requests)
@@ -726,57 +726,46 @@ func TestRecognitionActionsUseIndependentEvidenceAndReuseDetails(t *testing.T) {
 	}
 }
 
-func TestIndividualAndBulkSelectWithReview(t *testing.T) {
-	for _, bulk := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bulk=%t", bulk), func(t *testing.T) {
-			const filename = "Signal.2024.mkv"
-			calls := 0
-			a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				input := readRecognitionInput(t, r)
-				if len(input) != 1 || len(input[0].Candidates) != 2 || !input[0].Candidates[0].Verified {
-					t.Errorf("missing typed alternatives: %+v", input)
-				}
-				fakeInference(w, []map[string]any{{"request_id": "recognition-0", "action": "select",
-					"candidate": "movie:42", "year": nil}})
-			})
-			a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				switch r.URL.Path {
-				case "/3/search/movie":
-					if r.URL.Query().Get("query") == "Signal" {
-						return fixtureResponse(`{"results":[
-							{"id":42,"title":"Signal","release_date":"2024-01-01"},
-							{"id":43,"title":"Signal","release_date":"2024-01-01"}]}`)
-					}
-				case "/3/movie/42", "/3/movie/43":
-					id := filepath.Base(r.URL.Path)
-					return fixtureResponse(fmt.Sprintf(`{"id":%s,"title":"Сигнал","original_title":"Signal","runtime":90,
-						"release_date":"2024-01-01","overview":"Достатній український опис.","credits":{"cast":[]},
-						"alternative_titles":{"titles":[]},"translations":{"translations":[]}}`, id))
-				default:
-					if !strings.HasPrefix(r.URL.Path, "/3/search/") {
-						t.Errorf("unexpected GET: %s", r.URL.Path)
-					}
-				}
-				return fixtureResponse(`{"results":[]}`)
-			}))
-			if err := a.db.SaveMovie(t.Context(), storage.Movie{Filename: filename, NeedsReview: true}); err != nil {
-				t.Fatal(err)
+func TestBulkSelectWithReview(t *testing.T) {
+	const filename = "Signal.2024.mkv"
+	calls := 0
+	a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		input := readRecognitionInput(t, r)
+		if len(input) != 1 || len(input[0].Candidates) != 2 || !input[0].Candidates[0].Verified {
+			t.Errorf("missing typed alternatives: %+v", input)
+		}
+		fakeInference(w, []map[string]any{{"request_id": "recognition-0", "action": "select",
+			"candidate": "movie:42", "year": nil}})
+	})
+	a.tmdbClient.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/3/search/movie":
+			if r.URL.Query().Get("query") == "Signal" {
+				return fixtureResponse(`{"results":[
+					{"id":42,"title":"Signal","release_date":"2024-01-01"},
+					{"id":43,"title":"Signal","release_date":"2024-01-01"}]}`)
 			}
-			if bulk {
-				a.FixSelected([]FixRequest{{Filename: filename}})
-			} else {
-				result := a.FixIndividual(FixRequest{Filename: filename})
-				if result.Outcome != "accepted_with_review" || result.Movie == nil || !result.Movie.NeedsReview {
-					t.Fatalf("individual outcome: %+v", result)
-				}
+		case "/3/movie/42", "/3/movie/43":
+			id := filepath.Base(r.URL.Path)
+			return fixtureResponse(fmt.Sprintf(`{"id":%s,"title":"Сигнал","original_title":"Signal","runtime":90,
+				"release_date":"2024-01-01","overview":"Достатній український опис.","credits":{"cast":[]},
+				"alternative_titles":{"titles":[]},"translations":{"translations":[]}}`, id))
+		default:
+			if !strings.HasPrefix(r.URL.Path, "/3/search/") {
+				t.Errorf("unexpected GET: %s", r.URL.Path)
 			}
-			movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), filename)
-			if err != nil || movie == nil || movie.TmdbID != 42 || !movie.NeedsReview ||
-				movie.ReviewReason != "ai_selected_ambiguous" || hint.Valid() || calls != 1 {
-				t.Fatalf("committed result: %+v hint=%+v AI=%d err=%v", movie, hint, calls, err)
-			}
-		})
+		}
+		return fixtureResponse(`{"results":[]}`)
+	}))
+	if err := a.db.SaveMovie(t.Context(), storage.Movie{Filename: filename, NeedsReview: true}); err != nil {
+		t.Fatal(err)
+	}
+	a.FixSelected([]FixRequest{{Filename: filename}})
+	movie, hint, err := a.db.GetMovieAndReviewCandidate(t.Context(), filename)
+	if err != nil || movie == nil || movie.TmdbID != 42 || !movie.NeedsReview ||
+		movie.ReviewReason != "ai_selected_ambiguous" || hint.Valid() || calls != 1 {
+		t.Fatalf("committed result: %+v hint=%+v AI=%d err=%v", movie, hint, calls, err)
 	}
 }
 
@@ -895,39 +884,6 @@ func TestRecognitionBatchesOfTenAndNoSemanticRetry(t *testing.T) {
 
 // --- app_r6_l2_test.go ---
 
-// R6: ai_resolutions — історична таблиця. Фікстури сідають й перевіряються
-// сирим SQL, щоб цей файл компілювався і проти бази R5 (A, overlay), і проти R6 (B).
-
-func seedHistoricalL2(t *testing.T, dir, filename, title string, year int, mediaType string, confidence float64, pipelineVersion int) {
-	t.Helper()
-	raw, err := sql.Open("sqlite", filepath.Join(dir, "movies.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = raw.ExecContext(t.Context(), `INSERT INTO ai_resolutions (original_filename, resolved_title, year, media_type, confidence, pipeline_version, provider, model, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'gemini', 'gemini-2.5-flash', '2026-01-01T00:00:00Z')`,
-		filename, title, year, mediaType, confidence, pipelineVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func countAIResolutions(t *testing.T, dir string) int {
-	t.Helper()
-	raw, err := sql.Open("sqlite", filepath.Join(dir, "movies.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-	var n int
-	if err := raw.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM ai_resolutions").Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
 func deleteMovieRow(t *testing.T, dir, filename string) {
 	t.Helper()
 	raw, err := sql.Open("sqlite", filepath.Join(dir, "movies.db"))
@@ -1043,14 +999,12 @@ func setupR6App(t *testing.T, seed []storage.Movie, wire *r6WireFixture, aiProv 
 	return a, dir, cancel
 }
 
-// TestR6AutomaticScanWithoutL2 — R6-A: автоматичний шлях A/B.
-// B-очікування: NO_MATCH → AI → TMDB-верифікація → commit; ai_resolutions не читається й не пишеться.
+// TestR6AutomaticScanWithoutL2 перевіряє автоматичний шлях: NO_MATCH → AI → TMDB-верифікація → commit.
 func TestR6AutomaticScanWithoutL2(t *testing.T) {
 	const alphaFile, charlieFile = "Alpha.2024.mkv", "Charlie.2024.mkv"
 
 	for _, mode := range []string{
-		"fresh_no_l2", "l2_hit_divergent_ai", "l2_hit_same_as_ai", "l2_stale_pipeline",
-		"l2_low_confidence", "l2_wrong_year", "l2_wrong_type", "confirmed_protected",
+		"fresh", "unverified_ai", "confirmed_protected",
 		"tmdb_outage", "stop_before_ai", "commit_rollback",
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -1061,54 +1015,26 @@ func TestR6AutomaticScanWithoutL2(t *testing.T) {
 			// Базовий filename-пошук завжди чистий промах, крім окремих режимів.
 			wire.search["Alpha Hypothesis"] = `{"results":[{"id":201,"title":"Alpha Hypothesis","original_title":"Alpha Hypothesis","release_date":"2024-01-01"}]}`
 			wire.details["/3/movie/201"] = `{"id":201,"title":"Українська назва","original_title":"Alpha Hypothesis","alternative_titles":{"titles":[{"title":"Alpha"}]},"translations":{"translations":[]},"credits":{"cast":[]},"release_date":"2024-01-01","overview":"Український опис."}`
-			wire.search["Cached Film"] = `{"results":[{"id":555,"title":"Cached Film","original_title":"Cached Film","release_date":"2024-01-01"}]}`
-			wire.details["/3/movie/555"] = `{"id":555,"title":"Кешована назва","original_title":"Cached Film","alternative_titles":{"titles":[{"title":"Alpha"}]},"translations":{"translations":[]},"credits":{"cast":[]},"release_date":"2024-01-01","overview":"Кешований опис."}`
-			wire.search["Cached Show"] = `{"results":[{"id":777,"name":"Cached Show","original_name":"Cached Show","first_air_date":"2024-01-01"}]}`
-			wire.details["/3/tv/777"] = `{"id":777,"name":"Серіал","original_name":"Cached Show","first_air_date":"2024-01-01","overview":"Опис серіалу."}`
 
 			aiProv := &r6AIProvider{byFile: map[string]string{alphaFile: "Alpha Hypothesis", charlieFile: "Charlie Hypothesis"}}
 
 			var seed []storage.Movie
 			file := alphaFile
-			l2Seed := ""
-			l2Year := 2024
-			l2Type := "movie"
-			l2Conf := 0.99
-			l2PV := 25
 			switch mode {
-			case "l2_hit_divergent_ai":
-				l2Seed = "Cached Film"
-				aiProv.byFile[alphaFile] = "Fresh Hypothesis" // TMDB такого не знає → unresolved у B
-			case "l2_hit_same_as_ai":
-				l2Seed = "Cached Film"
-				aiProv.byFile[alphaFile] = "Cached Film"
-			case "l2_stale_pipeline":
-				l2Seed, l2PV = "Cached Film", 24
-			case "l2_low_confidence":
-				l2Seed, l2Conf = "Cached Film", 0.10
-			case "l2_wrong_year":
-				l2Seed, l2Year = "Cached Film", 1999
-			case "l2_wrong_type":
-				l2Seed, l2Type = "Cached Show", "tv"
+			case "unverified_ai":
+				aiProv.byFile[alphaFile] = "Fresh Hypothesis" // TMDB такого не знає → unresolved
 			case "confirmed_protected":
 				file = charlieFile
-				l2Seed = "Cached Film"
 				seed = []storage.Movie{{Filename: charlieFile, TmdbID: 900, MediaType: "movie",
 					TitleUA: "Підтверджена назва", TitleEN: "Confirmed", Plot: "Підтверджений опис.",
 					RecognitionSource: "manual_id", NeedsReview: true, ReviewReason: "fixture", VoteCount: 1}}
 				wire.fail500["Charlie"] = true
 			case "tmdb_outage":
-				l2Seed = "Cached Film"
 				wire.fail500["Alpha"] = true
-			case "commit_rollback":
-				l2Seed = "Cached Film"
 			}
 
 			a, dir, cancel2 := setupR6App(t, seed, wire, aiProv)
 			defer cancel2()
-			if l2Seed != "" {
-				seedHistoricalL2(t, dir, file, l2Seed, l2Year, l2Type, l2Conf, l2PV)
-			}
 			if mode == "commit_rollback" {
 				raw, err := sql.Open("sqlite", filepath.Join(dir, "movies.db"))
 				if err != nil {
@@ -1126,7 +1052,6 @@ func TestR6AutomaticScanWithoutL2(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			l2Before := countAIResolutions(t, dir)
 
 			path := filepath.Join(dir, file)
 			movies, queue, _ := a.processScanResults(ctx, a.runTMDBScan(ctx, []string{path}))
@@ -1146,46 +1071,18 @@ func TestR6AutomaticScanWithoutL2(t *testing.T) {
 			}
 			aiMetrics := a.aiClient.CallMetrics()
 			tmdbMetrics := a.tmdbClient.RequestMetrics()
-			l2After := countAIResolutions(t, dir)
-			cachedSearched := wire.count("/3/search/movie query=Cached Film") + wire.count("/3/search/tv query=Cached Show")
-			t.Logf("R6A %s stored=%v queue=%v accepted=%v saveErr=%v aiBatches=%d aiInputs=%v searchHTTP=%d detailsHTTP=%d l2 %d→%d cachedTitleSearched=%d",
+			t.Logf("R6A %s stored=%v queue=%v accepted=%v saveErr=%v aiBatches=%d aiInputs=%v searchHTTP=%d detailsHTTP=%d",
 				mode, map[string]int{file: stored[file].TmdbID}, queue, accepted, saveErr != nil,
-				aiMetrics.RecognitionBatch, aiProv.inputs, tmdbMetrics.SearchCalls, tmdbMetrics.DetailsCalls, l2Before, l2After, cachedSearched)
+				aiMetrics.RecognitionBatch, aiProv.inputs, tmdbMetrics.SearchCalls, tmdbMetrics.DetailsCalls)
 
-			// R6 інваріанти B: жодних читань/записів L2 у робочій логіці.
-			// (Якщо свіжа AI-гіпотеза випадково збігається з L2-назвою, пошук цієї назви —
-			// це верифікація нової гіпотези, а не читання кешу; тому режим із збігом звільнено.)
-			if cachedSearched != 0 && aiProv.byFile[file] != l2Seed {
-				t.Errorf("R6: історична L2-назва пішла в TMDB-пошук (%d разів)", cachedSearched)
-			}
-			if l2After != l2Before {
-				t.Errorf("R6: ai_resolutions змінено робочою логікою: %d → %d", l2Before, l2After)
-			}
-
-			// Очікування B per mode.
 			switch mode {
-			case "fresh_no_l2":
+			case "fresh":
 				if stored[file].TmdbID != 201 || aiMetrics.RecognitionBatch != 1 || len(accepted) != 1 {
 					t.Errorf("fresh: stored=%d ai=%d accepted=%v", stored[file].TmdbID, aiMetrics.RecognitionBatch, accepted)
 				}
-			case "l2_hit_divergent_ai":
-				// B: свіжа AI-гіпотеза не верифікується → unresolved, але AI витрачено.
+			case "unverified_ai":
 				if stored[file].TmdbID != 0 || aiMetrics.RecognitionBatch != 1 || len(queue) != 1 {
-					t.Errorf("divergent: stored=%d ai=%d queue=%v", stored[file].TmdbID, aiMetrics.RecognitionBatch, queue)
-				}
-			case "l2_hit_same_as_ai":
-				// Та сама identity, що й L2 у A, але ціною одного AI inference у B.
-				if stored[file].TmdbID != 555 || aiMetrics.RecognitionBatch != 1 {
-					t.Errorf("same_as_ai: stored=%d ai=%d", stored[file].TmdbID, aiMetrics.RecognitionBatch)
-				}
-			case "l2_stale_pipeline", "l2_low_confidence", "l2_wrong_year":
-				if stored[file].TmdbID != 201 || aiMetrics.RecognitionBatch != 1 {
-					t.Errorf("%s: stored=%d ai=%d", mode, stored[file].TmdbID, aiMetrics.RecognitionBatch)
-				}
-			case "l2_wrong_type":
-				// B: AI-гіпотеза movie верифікується як movie:201; історичний tv-хвіст ігнорується.
-				if stored[file].TmdbID != 201 || stored[file].MediaType != "movie" || aiMetrics.RecognitionBatch != 1 {
-					t.Errorf("wrong_type: stored=%+v ai=%d", stored[file], aiMetrics.RecognitionBatch)
+					t.Errorf("unverified_ai: stored=%d ai=%d queue=%v", stored[file].TmdbID, aiMetrics.RecognitionBatch, queue)
 				}
 			case "confirmed_protected":
 				m := stored[file]
@@ -1219,9 +1116,8 @@ func TestR6AutomaticScanWithoutL2(t *testing.T) {
 	}
 }
 
-// TestR6RescanReplaySameDB — №18: повторний scan тієї самої тимчасової SQLite.
-// A (R5): після втрати рядка movies історичний L2 відтворює identity без AI.
-// B (R6): тем самий результат через свіжу AI-гіпотезу + TMDB-верифікацію, L2 не читається.
+// TestR6RescanReplaySameDB перевіряє повторний scan тієї самої тимчасової SQLite:
+// після видалення рядка movies identity відновлюється через свіжу AI-гіпотезу + TMDB-верифікацію.
 func TestR6RescanReplaySameDB(t *testing.T) {
 	ctx := context.Background()
 	wire := newR6Wire()
@@ -1242,9 +1138,8 @@ func TestR6RescanReplaySameDB(t *testing.T) {
 		t.Fatalf("first scan: %+v err=%v", first, err)
 	}
 	aiAfterFirst := a.aiClient.CallMetrics().RecognitionBatch
-	l2AfterFirst := countAIResolutions(t, dir)
 
-	// Імітуємо втрату рядка каталогу (файл повернувся на диск): L2 у A залишається.
+	// Імітуємо втрату рядка каталогу (файл повернувся на диск).
 	deleteMovieRow(t, dir, "Alpha.2024.mkv")
 
 	a.RunScan()
@@ -1254,37 +1149,29 @@ func TestR6RescanReplaySameDB(t *testing.T) {
 		t.Fatalf("rescan: %+v err=%v", second, err)
 	}
 	aiAfterSecond := a.aiClient.CallMetrics().RecognitionBatch // RunScan скидає метрики на старті
-	l2AfterSecond := countAIResolutions(t, dir)
-	cachedSearched := wire.count("/3/search/movie query=Cached Film")
-	t.Logf("R6A rescan_replay firstID=%d aiAfterFirst=%d l2AfterFirst=%d | rescan ID=%d aiSecondRun=%d l2AfterSecond=%d cachedSearched=%d searchHTTP=%d detailsHTTP=%d",
-		first.TmdbID, aiAfterFirst, l2AfterFirst, second.TmdbID, aiAfterSecond, l2AfterSecond, cachedSearched,
+	t.Logf("R6A rescan_replay firstID=%d aiAfterFirst=%d | rescan ID=%d aiSecondRun=%d searchHTTP=%d detailsHTTP=%d",
+		first.TmdbID, aiAfterFirst, second.TmdbID, aiAfterSecond,
 		a.tmdbClient.RequestMetrics().SearchCalls, a.tmdbClient.RequestMetrics().DetailsCalls)
 
-	// R6 інваріанти B: повторний scan не читає й не пише L2; identity відновлено через AI+TMDB.
-	if l2AfterFirst != 0 || l2AfterSecond != 0 {
-		t.Errorf("R6: L2 written during scans: %d → %d", l2AfterFirst, l2AfterSecond)
-	}
 	if aiAfterSecond != 1 {
-		t.Errorf("R6: rescan should spend exactly one fresh AI batch, got %d", aiAfterSecond)
+		t.Errorf("rescan should spend exactly one fresh AI batch, got %d", aiAfterSecond)
 	}
 }
 
-// r6CandidateFixture — опис фікстури R6-B.
+// r6CandidateFixture — опис фікстури джерел запитів редактора кандидатів.
 type r6CandidateFixture struct {
 	name        string
 	current     *storage.Movie
-	seedL2      string // порожній — без історичного L2
-	l2PV        int
 	manualTitle string
 	// results — відповідь сервера за query (порожній масив, якщо немає ключа).
 	results map[string]string
-	// wantQueries — очікувана послідовність app-level запитів без L2 (всі виконуються, якщо сервер порожній).
+	// wantQueries — очікувана послідовність app-level запитів (всі виконуються, якщо сервер порожній).
 	wantQueries []string
 	wantIDs     []int
 }
 
-// TestR6CandidateSearchWithoutL2 — R6-B: джерела запитів редактора кандидатів.
-// B: лише manual / stored_title (TitleEN, TitleUA) / filename / parent; історичний L2 не читається.
+// TestR6CandidateSearchWithoutL2 перевіряє джерела запитів редактора кандидатів:
+// manual / stored_title (TitleEN, TitleUA) / filename / parent.
 func TestR6CandidateSearchWithoutL2(t *testing.T) {
 	const filename = "Dir/Name.2024.mkv"
 	confirmed := &storage.Movie{Filename: filename, TmdbID: 100, MediaType: "movie", TitleEN: "Alpha", TitleUA: "Альфа", Year: "2024"}
@@ -1294,22 +1181,14 @@ func TestR6CandidateSearchWithoutL2(t *testing.T) {
 	empty := map[string]string{}
 	alphaHit := map[string]string{"Alpha": `{"results":[{"id":201,"title":"Alpha","original_title":"Alpha","release_date":"2024-01-01","popularity":10}]}`}
 	manualHit := map[string]string{"Manual Title": `{"results":[{"id":202,"title":"Manual Title","original_title":"Manual Title","release_date":"2024-01-01","popularity":20}]}`}
-	l2Hit := map[string]string{"Ghost Alias": `{"results":[{"id":999,"title":"Ghost Alias","original_title":"Ghost Alias","release_date":"2024-01-01"}]}`}
 	fiveCap := map[string]string{"Name": `{"results":[{"id":301,"title":"Name 301","release_date":"2024-01-01","popularity":50},{"id":302,"title":"Name 302","release_date":"2024-01-01","popularity":40},{"id":303,"title":"Name 303","release_date":"2024-01-01","popularity":30},{"id":304,"title":"Name 304","release_date":"2024-01-01","popularity":20},{"id":305,"title":"Name 305","release_date":"2024-01-01","popularity":10},{"id":306,"title":"Name 306","release_date":"2024-01-01","popularity":5}]}`}
 
 	fixtures := []r6CandidateFixture{
-		{name: "l2_equals_titleEN", current: confirmed, seedL2: "Alpha", l2PV: 25, results: empty, wantQueries: []string{"Alpha", "Альфа", "Name", "Dir"}, wantIDs: nil},
-		{name: "l2_equals_titleUA", current: confirmed, seedL2: "Альфа", l2PV: 25, results: empty, wantQueries: []string{"Alpha", "Альфа", "Name", "Dir"}, wantIDs: nil},
-		{name: "l2_different_title", current: confirmed, seedL2: "Ghost Alias", l2PV: 25, results: empty, wantQueries: []string{"Alpha", "Альфа", "Name", "Dir"}, wantIDs: nil},
-		{name: "l2_wrong_title", current: confirmed, seedL2: "Totally Wrong", l2PV: 25, results: empty, wantQueries: []string{"Alpha", "Альфа", "Name", "Dir"}, wantIDs: nil},
-		{name: "l2_other_type_title", current: confirmed, seedL2: "Some Show", l2PV: 25, results: empty, wantQueries: []string{"Alpha", "Альфа", "Name", "Dir"}, wantIDs: nil},
-		{name: "l2_stale_pipeline", current: confirmed, seedL2: "Ghost Alias", l2PV: 24, results: empty, wantQueries: []string{"Alpha", "Альфа", "Name", "Dir"}, wantIDs: nil},
-		{name: "no_l2", current: confirmed, results: empty, wantQueries: []string{"Alpha", "Альфа", "Name", "Dir"}, wantIDs: nil},
-		{name: "unresolved_no_l2", current: unresolved, results: empty, wantQueries: []string{"Name", "Dir"}, wantIDs: nil},
-		{name: "unresolved_with_l2_only_source", current: unresolved, seedL2: "Ghost Alias", l2PV: 25, results: l2Hit, wantQueries: []string{"Name", "Dir"}, wantIDs: nil},
-		{name: "manual_title_first", current: unresolved, seedL2: "Ghost Alias", l2PV: 25, manualTitle: "Manual Title", results: manualHit, wantQueries: []string{"Manual Title"}, wantIDs: []int{202}},
-		{name: "confirmed_needs_review_current_first", current: review, seedL2: "Ghost Alias", l2PV: 25, results: alphaHit, wantQueries: []string{"Alpha"}, wantIDs: []int{100, 201}},
-		{name: "five_cap_deterministic", current: nil, seedL2: "Ghost Alias", l2PV: 25, results: fiveCap, wantQueries: []string{"Name"}, wantIDs: []int{301, 302, 303, 304, 305}},
+		{name: "confirmed_fallback_order", current: confirmed, results: empty, wantQueries: []string{"Alpha", "Альфа", "Name", "Dir"}, wantIDs: nil},
+		{name: "unresolved_fallback_order", current: unresolved, results: empty, wantQueries: []string{"Name", "Dir"}, wantIDs: nil},
+		{name: "manual_title_first", current: unresolved, manualTitle: "Manual Title", results: manualHit, wantQueries: []string{"Manual Title"}, wantIDs: []int{202}},
+		{name: "confirmed_needs_review_current_first", current: review, results: alphaHit, wantQueries: []string{"Alpha"}, wantIDs: []int{100, 201}},
+		{name: "five_cap_deterministic", current: nil, results: fiveCap, wantQueries: []string{"Name"}, wantIDs: []int{301, 302, 303, 304, 305}},
 	}
 
 	for _, fx := range fixtures {
@@ -1352,9 +1231,6 @@ func TestR6CandidateSearchWithoutL2(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if fx.seedL2 != "" {
-				seedHistoricalL2(t, dbDir, filename, fx.seedL2, 2024, "movie", 0.99, fx.l2PV)
-			}
 
 			cfg := &config.Config{TMDBAPIKey: "test", PostersDir: t.TempDir()}
 			client := tmdb.NewClient(cfg)
@@ -1363,10 +1239,11 @@ func TestR6CandidateSearchWithoutL2(t *testing.T) {
 			app := NewApp()
 			app.ctx, app.db, app.tmdbClient = ctx, db, client
 
-			got, err := app.SearchTMDBCandidates(CandidateSearchRequest{Filename: filename, Title: fx.manualTitle, MediaType: "auto"})
+			searchRes, err := app.SearchTMDBVariants(CandidateSearchRequest{Filename: filename, Title: fx.manualTitle, MediaType: "auto"})
 			if err != nil {
 				t.Fatal(err)
 			}
+			got := searchRes.Candidates
 			var ids []int
 			for _, c := range got {
 				ids = append(ids, c.TMDBID)
@@ -1386,16 +1263,8 @@ func TestR6CandidateSearchWithoutL2(t *testing.T) {
 					queries = append(queries, q)
 				}
 			}
-			t.Logf("R6B %s rawQueries=%v filtered=%v candidates=%v l2Rows=%d", fx.name, rawQueries, queries, ids, countAIResolutions(t, dbDir))
+			t.Logf("R6B %s rawQueries=%v filtered=%v candidates=%v", fx.name, rawQueries, queries, ids)
 
-			// R6-B інваріант: L2-only назва не є запитом.
-			if fx.seedL2 != "" && !allowed[fx.seedL2] {
-				for _, q := range rawQueries {
-					if q == fx.seedL2 {
-						t.Errorf("R6-B: історична L2-назва %q пішла в пошук кандидатів: %v", q, rawQueries)
-					}
-				}
-			}
 			if !slices.Equal(queries, fx.wantQueries) {
 				t.Errorf("queries=%v, want %v (raw=%v)", queries, fx.wantQueries, rawQueries)
 			}

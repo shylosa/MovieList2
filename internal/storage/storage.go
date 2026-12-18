@@ -45,10 +45,6 @@ type Movie struct {
 	VoteCount             int     `json:"vote_count"`
 }
 
-// Таблиця ai_resolutions залишається в схемі для сумісності з наявними БД,
-// але робоча логіка її більше не читає й не пише (R6). Фізичне видалення —
-// окреме майбутнє рішення.
-
 type DB struct {
 	db                  *sql.DB
 	posterMu            sync.Mutex
@@ -222,17 +218,6 @@ func (db *DB) InitSchema(ctx context.Context) error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_tmdb_id ON movies(tmdb_id);
 	CREATE INDEX IF NOT EXISTS idx_title_en ON movies(title_en);
-	CREATE TABLE IF NOT EXISTS ai_resolutions (
-		original_filename TEXT PRIMARY KEY,
-		resolved_title TEXT,
-		year INTEGER,
-		media_type TEXT,
-		confidence REAL,
-		pipeline_version INTEGER NOT NULL DEFAULT 0,
-		provider TEXT NOT NULL DEFAULT '',
-		model TEXT NOT NULL DEFAULT '',
-		updated_at TEXT NOT NULL DEFAULT ''
-	);
 	`
 	_, err := db.db.ExecContext(ctx, query)
 	if err != nil {
@@ -300,10 +285,9 @@ func (db *DB) InitSchema(ctx context.Context) error {
 		}
 		rows.Close()
 	}
-	_, _ = db.db.ExecContext(ctx, `ALTER TABLE ai_resolutions ADD COLUMN pipeline_version INTEGER NOT NULL DEFAULT 0;`)
-	_, _ = db.db.ExecContext(ctx, `ALTER TABLE ai_resolutions ADD COLUMN provider TEXT NOT NULL DEFAULT '';`)
-	_, _ = db.db.ExecContext(ctx, `ALTER TABLE ai_resolutions ADD COLUMN model TEXT NOT NULL DEFAULT '';`)
-	_, _ = db.db.ExecContext(ctx, `ALTER TABLE ai_resolutions ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';`)
+	if _, err := db.db.ExecContext(ctx, `DROP TABLE IF EXISTS ai_resolutions;`); err != nil {
+		return fmt.Errorf("drop legacy ai_resolutions: %w", err)
+	}
 
 	return nil
 }
