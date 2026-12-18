@@ -14,7 +14,7 @@ import noPosterUrl from './assets/images/no-poster.jpg';
 import { metadataValues, matchesCollectionSearch } from './metadata.js';
 import { createMetadataPopover } from './metadata-popover.js';
 import { RepairMetadata } from '../wailsjs/go/main/App.js';
-import { candidateConfirmPayload, candidateSearchPayload, fixPayload, reviewReasonLabel, mediaTypeLabel, candidateTMDBURL, formatRuntime, formatTMDBRating, candidateStatus, scanLifecycleTransition, cacheEditorValue, filterAndSortEditorMovies, shouldKeepEditorInspector, applyMetadataRepair, updateEditorSelection as changeEditorSelection } from './editor-state.js';
+import { candidateConfirmPayload, candidateSearchPayload, fixPayload, reviewReasonLabel, mediaTypeLabel, candidateTMDBURL, formatRuntime, formatTMDBRating, candidateStatus, scanLifecycleTransition, cacheEditorValue, filterAndSortEditorMovies, shouldKeepEditorInspector, applyMetadataRepair, updateEditorSelection as changeEditorSelection, nextEditorFilenameAfterRemoval, adjacentEditorFilename, shouldHandleEditorArrowKey, editorRowActionKind } from './editor-state.js';
 
 document.querySelector('#app').innerHTML = `
   <div class="titlebar">
@@ -213,7 +213,7 @@ document.querySelector('#app').innerHTML = `
         </dialog>
         <div id="panel-editor" class="panel">
             <div class="editor-toolbar">
-                <div class="editor-heading"><h1>Редактор</h1><span id="editor-count">—</span></div>
+                <div class="editor-heading"><h1>Редактор</h1><span id="editor-count">—</span><span id="editor-confirm-toast" class="editor-confirm-toast" role="status" aria-live="polite" hidden></span></div>
                 <div class="editor-search">
                     <span aria-hidden="true">⌕</span>
                     <input type="text" id="search-input" placeholder="Назва або файл…" aria-label="Пошук у редакторі" />
@@ -233,6 +233,7 @@ document.querySelector('#app').innerHTML = `
                 </div>
                 <aside id="editor-inspector" class="editor-inspector" aria-label="Вибраний запис">
                     <div id="editor-inspector-content" class="editor-inspector-content"></div>
+                    <div id="editor-inspector-feedback" class="inspector-confirm-banner" role="status" aria-live="polite" hidden></div>
                 </aside>
             </div>
             <div id="editor-bulk" class="editor-bulk" hidden>
@@ -486,14 +487,20 @@ async function runExport(label, action, button) {
     finally { button.disabled = button === btnSyncGitHub ? isGitHubSyncing : false; }
 }
 
-const folderTables = createFolderTables({api: {GetScanFolders, SetScanFolders, SetExcludedFolders, SelectScanFolder, SelectExcludedFolder}});
+const folderTables = createFolderTables({
+    api: {GetScanFolders, SetScanFolders, SetExcludedFolders, SelectScanFolder, SelectExcludedFolder},
+    onChanged: () => settingsJsonEditor.invalidate(),
+});
 document.getElementById('btn-folders').onclick = async () => {
     switchTab('folders', 'Папки сканування');
     try { await folderTables.load(); }
     catch (error) { document.getElementById('folders-status').textContent = String(error); }
 };
 
-const modelTables = createModelTables({api: {GetModelSelections, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, SetProviderModels}});
+const modelTables = createModelTables({
+    api: {GetModelSelections, GetAIModelCatalog, GetGroqModelCatalog, GetMistralModelCatalog, SetProviderModels},
+    onChanged: () => settingsJsonEditor.invalidate(),
+});
 document.getElementById('btn-models').onclick = async () => {
  switchTab('models', 'Моделі ШІ');
  document.getElementById('models-status').textContent = '';
@@ -636,26 +643,83 @@ function needsReview(movie) { return !movie.tmdb_id || movie.needs_review; }
 
 // Швидке підтвердження поточної TMDB identity: один клік — без TMDB/AI запитів.
 const confirmingReviewFilenames = new Set();
+let editorConfirmFeedbackTimer = null;
+
+function clearEditorConfirmFeedback() {
+    if (editorConfirmFeedbackTimer) {
+        clearTimeout(editorConfirmFeedbackTimer);
+        editorConfirmFeedbackTimer = null;
+    }
+    const inspectorBanner = document.getElementById('editor-inspector-feedback');
+    if (inspectorBanner) { inspectorBanner.hidden = true; inspectorBanner.textContent = ''; }
+    const headerToast = document.getElementById('editor-confirm-toast');
+    if (headerToast) { headerToast.hidden = true; headerToast.textContent = ''; }
+}
+
+function showEditorConfirmFeedback(title, { inInspector = false } = {}) {
+    clearEditorConfirmFeedback();
+    const text = `✓ Підтверджено: «${title}»`;
+    const target = document.getElementById(inInspector ? 'editor-inspector-feedback' : 'editor-confirm-toast');
+    if (!target) return;
+    target.textContent = text;
+    target.title = text;
+    target.hidden = false;
+    editorConfirmFeedbackTimer = setTimeout(() => {
+        target.hidden = true;
+        target.textContent = '';
+        editorConfirmFeedbackTimer = null;
+    }, 3000);
+}
+
+function scrollActiveEditorRowIntoView() {
+    if (!editorActiveFilename) return;
+    const rows = document.querySelectorAll('#movie-list .movie-row');
+    for (const row of rows) {
+        if (row.dataset.filename === editorActiveFilename) {
+            row.scrollIntoView({ block: 'nearest' });
+            break;
+        }
+    }
+}
 
 async function confirmMovieIdentity(movie, button) {
     if (confirmingReviewFilenames.has(movie.filename)) return;
     confirmingReviewFilenames.add(movie.filename);
     const label = button.textContent;
+    const isIconButton = button.classList.contains('editor-row-confirm');
     button.disabled = true;
-    button.textContent = '…';
+    if (!isIconButton) button.textContent = '…';
     try {
+        const visibleBefore = [...visibleEditorMovies];
+        const wasInspecting = editorActiveFilename === movie.filename;
         const updated = await ConfirmMovieReview(movie.filename, movie.tmdb_id, movie.media_type);
         allMovies = allMovies.map(item => item.filename === movie.filename
             ? { ...updated, file_label: updated.file_label || item.file_label, file_path: updated.file_path || item.file_path }
             : item);
+        const confirmedTitle = updated.title_ua || updated.title_en || movie.title_ua || movie.title_en || movie.file_label || movie.filename;
         renderLibrary();
+        const query = document.getElementById('search-input').value;
+        const sort = document.getElementById('editor-sort').value;
+        const visibleAfter = filterAndSortEditorMovies(allMovies, query, editorFilter, sort);
+        let autoAdvanced = false;
+        if (wasInspecting && !visibleAfter.some(item => item.filename === movie.filename)) {
+            const nextFilename = nextEditorFilenameAfterRemoval(visibleBefore, visibleAfter, movie.filename);
+            if (nextFilename) {
+                setEditorActiveFilename(nextFilename);
+                autoAdvanced = true;
+            }
+        }
         renderFilteredMovies(true);
-        if (editorActiveFilename === movie.filename) renderEditorInspector();
+        if (autoAdvanced || wasInspecting) renderEditorInspector();
+        if (autoAdvanced) scrollActiveEditorRowIntoView();
+        if (document.getElementById('panel-editor').classList.contains('active')) {
+            showEditorConfirmFeedback(confirmedTitle, { inInspector: wasInspecting });
+        }
         if (document.getElementById('panel-movie').classList.contains('active') && activeMovieFilename === movie.filename) renderMovieView(allMovies.find(item => item.filename === movie.filename));
         await loadStats();
     } catch (error) {
         button.disabled = false;
-        button.textContent = label;
+        if (!isIconButton) button.textContent = label;
         alert(`Не вдалося підтвердити запис: ${error}`);
     } finally {
         confirmingReviewFilenames.delete(movie.filename);
@@ -1050,9 +1114,19 @@ document.getElementById('editor-batch-apply-type').onclick = () => {
 };
 document.getElementById('editor-batch-fix').onclick = () => runEditorFix(checkedCache);
 document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !document.getElementById('editor-batch-panel').hidden) {
+    const batchPanel = document.getElementById('editor-batch-panel');
+    if (event.key === 'Escape' && !batchPanel.hidden) {
         event.preventDefault(); closeEditorBatchPanel(); document.getElementById('editor-batch-open').focus();
+        return;
     }
+    const panelActive = document.getElementById('panel-editor').classList.contains('active');
+    const dialogOpen = Boolean(document.getElementById('about-dialog')?.open);
+    if (!shouldHandleEditorArrowKey(event, { panelActive, batchOpen: !batchPanel.hidden, dialogOpen })) return;
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    const nextFilename = adjacentEditorFilename(visibleEditorMovies, editorActiveFilename, delta);
+    if (!nextFilename) return;
+    event.preventDefault();
+    selectEditorMovie(nextFilename, { scrollIntoView: true });
 });
 
 function renderMovies(movies) {
@@ -1097,6 +1171,53 @@ function renderMovies(movies) {
         statusCell.title = status.label;
         statusCell.setAttribute('aria-label', status.label);
         const actionCell = editorElement('div', 'col-action');
+        const rowAction = editorRowActionKind(movie);
+        if (rowAction === 'confirm') {
+            const quickConfirm = editorElement('button', 'editor-icon-button editor-row-confirm');
+            const check = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            check.setAttribute('viewBox', '0 0 24 24');
+            check.setAttribute('width', '16'); check.setAttribute('height', '16'); check.setAttribute('aria-hidden', 'true');
+            const checkPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            checkPath.setAttribute('d', 'M5 13l4 4L19 7');
+            checkPath.setAttribute('fill', 'none'); checkPath.setAttribute('stroke', 'currentColor'); checkPath.setAttribute('stroke-width', '2.2');
+            checkPath.setAttribute('stroke-linecap', 'round'); checkPath.setAttribute('stroke-linejoin', 'round');
+            check.appendChild(checkPath); quickConfirm.appendChild(check);
+            quickConfirm.type = 'button';
+            quickConfirm.title = 'Підтвердити поточний запис TMDB';
+            quickConfirm.setAttribute('aria-label', `Підтвердити запис: ${movie.title_ua || movie.title_en || movie.file_label || movie.filename}`);
+            quickConfirm.disabled = confirmingReviewFilenames.has(movie.filename) || repairingFilename === movie.filename;
+            quickConfirm.onclick = event => {
+                event.stopPropagation();
+                hideEditorPreview();
+                confirmMovieIdentity(movie, quickConfirm);
+            };
+            actionCell.appendChild(quickConfirm);
+        } else if (rowAction === 'variants') {
+            const quickVariants = editorElement('button', 'editor-icon-button editor-row-variants');
+            const searchIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            searchIcon.setAttribute('viewBox', '0 0 24 24');
+            searchIcon.setAttribute('width', '15'); searchIcon.setAttribute('height', '15'); searchIcon.setAttribute('aria-hidden', 'true');
+            const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            circle.setAttribute('cx', '11'); circle.setAttribute('cy', '11'); circle.setAttribute('r', '7');
+            circle.setAttribute('fill', 'none'); circle.setAttribute('stroke', 'currentColor'); circle.setAttribute('stroke-width', '2');
+            const handle = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            handle.setAttribute('d', 'm20 20-3.5-3.5');
+            handle.setAttribute('fill', 'none'); handle.setAttribute('stroke', 'currentColor'); handle.setAttribute('stroke-width', '2');
+            handle.setAttribute('stroke-linecap', 'round');
+            searchIcon.append(circle, handle); quickVariants.appendChild(searchIcon);
+            quickVariants.type = 'button';
+            quickVariants.title = 'Знайти варіанти в TMDB';
+            quickVariants.setAttribute('aria-label', `Знайти варіанти: ${movie.file_label || movie.filename}`);
+            quickVariants.disabled = !!repairingFilename;
+            quickVariants.onclick = event => {
+                event.stopPropagation();
+                hideEditorPreview();
+                selectEditorMovie(movie.filename);
+                if (editorVariants?.busy) return;
+                searchEditorVariants(movie.filename);
+            };
+            actionCell.appendChild(quickVariants);
+        }
         const view = editorElement('button', 'editor-icon-button');
         const eye = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         eye.setAttribute('viewBox', '0 0 24 24');
@@ -1125,17 +1246,22 @@ function renderMovies(movies) {
     if (document.getElementById('editor-inspector-content').dataset.filename !== editorActiveFilename) renderEditorInspector();
 }
 
-function selectEditorMovie(filename) {
-    if (editorActiveFilename === filename && document.getElementById('editor-inspector').classList.contains('open')) return;
+function selectEditorMovie(filename, { scrollIntoView = false } = {}) {
+    if (editorActiveFilename === filename && document.getElementById('editor-inspector').classList.contains('open')) {
+        if (scrollIntoView) scrollActiveEditorRowIntoView();
+        return;
+    }
     setEditorActiveFilename(filename);
     document.querySelectorAll('#movie-list .movie-row').forEach(row => row.classList.toggle('active', row.dataset.filename === filename));
     renderEditorInspector();
     document.getElementById('editor-inspector').classList.add('open');
     document.querySelector('.editor-workspace').classList.add('has-selection');
+    if (scrollIntoView) scrollActiveEditorRowIntoView();
 }
 
 function closeEditorInspector() {
     inspectorMetadataPopover.hide();
+    clearEditorConfirmFeedback();
     setEditorActiveFilename('');
     document.getElementById('editor-inspector').classList.remove('open');
     document.querySelector('.editor-workspace').classList.remove('has-selection');
@@ -1161,12 +1287,10 @@ function renderEditorInspector() {
         content.appendChild(editorElement('div', 'editor-inspector-empty', 'Виберіть запис у списку, щоб переглянути й змінити його.'));
         return;
     }
-    const top = editorElement('div', 'inspector-top');
     const close = editorElement('button', 'editor-inspector-close', '✕');
     close.type = 'button'; close.title = 'Закрити панель'; close.setAttribute('aria-label', 'Закрити панель');
     close.onclick = closeEditorInspector;
-    top.appendChild(close);
-    content.appendChild(top);
+    content.appendChild(close);
     const hero = editorElement('div', 'inspector-hero');
     const poster = editorElement('img', 'inspector-hero-poster');
     poster.src = safePosterURL(movie.poster_url);

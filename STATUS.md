@@ -2,21 +2,36 @@
 
 ## Version / HEAD
 - **Version:** `3.2.0` (`internal/version/VERSION`)
-- **HEAD:** `988ba71` (`main`)
+- **HEAD:** `5697325` (`main`)
 - **Date:** 2026-12-18
 
 ## Last Completed
-- **Підготовка релізу `3.2.0` (у робочому дереві, без коміту):**
-  - **Порядок моделей Gemini (`internal/ai/model_selection.go`, `internal/config/settings.go`):** прибрано пересортування `orderGeminiModelsForOperation`/`geminiModelTier`, яке ставило `gemini-3.7-flash` і `gemini-4-hydrogen` попереду `gemini-2.5-flash` (через `ThinkingBudget=0`) та перемішувало `-lite` для локалізації; тепер точний порядок із `settings.json` зберігається на всіх операціях, а warmup-фільтрація вимикає недоступні моделі без перестановки. Оновлено дефолт `ai_models.gemini` (`gemini-2.5-flash`, `gemini-3.5-flash`, `gemini-flash-latest`, `gemini-2.5-flash-lite`, `gemini-3.5-flash-lite`, `gemini-flash-lite-latest`).
-  - **Спрощення папок у `settings.json` та `settings.example.json` (`internal/config/`, `app.go`, `app_folders.go`, `app_settings.go`):** серіалізуються лише `scan_folders` і `excluded_folders` (без `media_folder_path`/`media_sources`), дефолтні `github_*` порожні, додано автоміграцію legacy `media_folder_path`/`media_sources` → `scan_folders` при завантаженні та закомічуваний шаблон `settings.example.json`.
-  - **`BuildMode`-залежний `log_level` і `build.ps1` (`internal/version/`, `internal/config/`, `build.ps1`):** `build.ps1` інжектить `version.BuildMode=release` і `version.GitCommit` через `-ldflags` (у `wails dev` і звичайних збірках лишається `dev`); `DefaultLogLevel()` повертає `"debug"` у `dev` і `"info"` у `release`; підтримано `"auto"`/`""` та ручні перевизначення (`debug`/`info`/`warn`/`error`).
-  - **Консолідація кореневих тестів і версія `3.2.0`:** 37 кросплатформових `app_*_test.go` об’єднано у 4 файли (`app_scan_test.go`, `app_candidates_test.go`, `app_ai_test.go`, `app_config_test.go`) зі збереженням `app_pages_process_windows_test.go` і 100% тестових функцій (+2 нові тести); версію синхронізовано до `3.2.0`.
-  - **Фікс розсинхрону підсвітки й курсора в редакторах `settings.json` / `.env` (`frontend/src/style.css`, `settings-json-editor.js`, `config-editor.js`):** усунуто зсув на 1 рядок при прокрутці донизу через колапс фінального `\n` у `<pre>` (`::after { content: '\200b'; }`), вирівняно `overflow: auto` і цілочисельний `line-height` між `<pre>` та `<textarea>`, додано синхронізацію скролу після `input` (`requestAnimationFrame`) і прозоре виділення без дублювання тексту.
+- **Пріоритет домінуючого `vote_count` над `newest()` із `NeedsReview` (`internal/tmdb/recognition_votes.go`, `recognition_rank.go`, у робочому дереві):**
+  - Коли серед кількох `exact`-фіналістів різних років без року у файлі один статистично домінує за голосами (`voteDominates`: `>= 100` і `>= 10×`), `choose()` через `dominantVotesForReview` обирає саме його (наприклад, *Sherlock* 2010 `tv:19885` замість 4-голосного `tv:224755` 2023) із `NeedsReview = true` (`ambiguous_exact`) і `reason_code = "dominant_vote_count_review"`. Додано `TestDominantVotesBeatsNewestWithReview`.
+- **Захист AI `select`, резерв слоту `ru-RU` і зниження пріоритету `SU` (`internal/tmdb/`, у робочому дереві):**
+  - `plausibleAISelection` відхиляє слабкий вибір AI (`dominant_verified_competitor` / `dominant_unverified_competitor`), якщо в пулі є `exact`-конкурент не гіршого року з домінуючим `vote_count` (`voteDominates`).
+  - Для кириличних запитів без року (`!filtered && len(r.ukSearches) > 0`) `verifyCandidates(titleExact, ...)` резервує 1 слот Details під `ru-RU` fallback, щоб сильніший сучасний кандидат із `ru-RU` отримував Details.
+  - У `countryPolicy` введено `countrySU` (`countryNeutral < countrySU < countryRUPre2000 < countryRU2000s < countryBlocked`): `SU` не блокується жорстко як `RU >= 2010`, але програє нейтральним країнам у `compare` і опускається після них у `reviewOptions`. Додано тести `TestCyrillicNoYearReservesRuSlotAndRejectsWeakSUAgainstDominantModern` і оновлено `scan_gaps_test.go`.
+  - У ручному пошуку «Варіантів» (`SearchManualCandidates`, `internal/tmdb/search.go`) для запитів без року з російськими маркерами (`LanguageRussian`) або неоднозначною кирилицею без популярного `exact` на `uk-UA` (`votes < 100`) каскад добирає також `ru-RU`, тож популярні локалізовані фільми (як `movie:13972`, 2008) піднімаються на перші позиції без ручної підказки. Додано тести в `candidate_search_test.go`.
+- **Фікс `compatible_candidates` у AI `propose` (`internal/tmdb/recognition_ai.go`, у робочому дереві):**
+  - `rankHypothesis` тепер рахує `compatible_candidates` як `len(proposed) + len(outside)` (без відсіяних `insufficient_search_title_evidence`), тож супутні `partial`-записи на кшталт `"The Making of …"` не блокують захищене прийняття з `NeedsReview` (`filename_title_unverified`). Додано тест `TestAIProposeGuardedReviewIgnoresWeakPartialMakingOfCompetitor`.
+- **UX підтвердження в Редакторі (`frontend/src/editor-state.js`, `main.js`, `style.css`, у робочому дереві):**
+  - В інспекторі додано конвеєр перевірки: після `✓ Підтвердити` у фільтрі «Потребують перевірки» показується 3-сек банер `✓ Підтверджено: «…»` і автоматично відкривається наступний запис (якщо залишився), плюс клавіатурна навігація `↑`/`↓`.
+  - У рядках таблиці Редактора поруч з іконкою ока додано швидку кнопку підтвердження `✓` (для `tmdb_id > 0 && needs_review`, із 3-сек плашкою в заголовку) та кнопку пошуку «Варіанти» (`🔍`, для нерозпізнаних `tmdb_id == 0` — одразу відкриває інспектор і запускає пошук варіантів). Додано тести в `frontend/src/test-runner.mjs`.
+  - Синхронізовано редактор `settings.json` (`settingsJsonEditor.invalidate()` у `frontend/src/settings-json-editor.js`, `folder-tables.js`, `model-tables.js`, `main.js`): зміни з вкладок «Папки сканування» і «Моделі ШІ» автоматично оновлюють вкладку «Конфігурація» при повторному відкритті (без втрати незбережених ручних правок).
+- **Фікс повторного прапорця `duplicate_tmdb_id` після `ConfirmMovieReview` (`internal/storage/storage.go`, `app.go`, у робочому дереві):**
+  - `ConfirmMovieReviewWithChange` позначає підтверджений автоматичний запис `recognition_source = "manual_confirmed"` (зберігаючи явні `manual_id`/`manual_title`/`imdb`), а `duplicateMovieIdentitiesForReview` пропускає `manual_confirmed`, щоб аудит дублікатів на старті не повертав підтверджені записи до списку перевірки. Додано тест `TestConfirmMovieReviewSurvivesDuplicateIdentityAudit`.
+- **Захист від хибного `movie → tv` розпізнавання (`internal/tmdb/`, `recognition_coordinator.go`, у робочому дереві):**
+  - `yearClass`, `recognitionReview`, `authoritativeCountryBlock` і `plausibleYear` тепер перевіряють явний `targetYear` (`year_role == "release"`) також для не-strict `tv` (у детермінованому маршруті та AI-верифікації), не зачіпаючи `StrictTV` (`targetYear == 0`).
+  - Додано `ParsedFile.SingleVideoFile` з фактичної кількості відеофайлів на диску (`runTMDBScan`, `applyManualGroupedTV`): одиничний файл без серіальних маркерів не виконує автоматичний fallback `movie → tv` (включно з `recognizeDualTitle` та AI `propose`), зберігаючи виняток `weak_episode_number` у підпапках і ручний явний вибір `tv`.
+  - Додано регресійні тести `TestNonStrictTVYearAndSingleVideoFileGuard` та `TestAutomaticScanAndManualFixSingleFileSkipTVFallback`.
+- **Реліз `3.2.0` (`5697325`):**
+  - Порядок моделей Gemini зі збереженням порядку з `settings.json`, спрощення `scan_folders` / `excluded_folders` + `settings.example.json`, `BuildMode`-залежний `log_level` + `build.ps1`, консолідація кореневих тестів і фікс синхронізації скролу/підсвітки редакторів `settings.json` / `.env`.
 - **Об’єднана панель «Конфігурація» (`988ba71`):** вкладки «Конфігурація» (`settings.json`) і «Ключі API» (`.env`) зі спільним бейджем стану.
 - **Сиквели, двомовні назви, парсер і ручний підбір кандидатів (`078083e`..`988ba71`):** підтримка римських цифр, франшизних слів-зв’язок, двомовних назв `RU + EN`, апострофів, парсера `go-ptn`, єдиний розумний пошук кандидатів і фікс Groq `json_schema`.
 
 ## Current Focus (WIP)
-- Релізні зміни `3.2.0` у робочому дереві (готові до перевірки та коміту користувачем).
+- Правки розпізнавання (`movie → tv`, `propose`, `SU`/голоси/`ru-RU` слот), `ConfirmMovieReview` та UX Редактора в робочому дереві (очікують перевірки та коміту користувачем).
 
 ## Known Issues / Backlog
 - Відкладені позиції аудиту (`00-action-plan.md`): `02/C-1` (ключ серіальної папки `movies.filename`), `03/M-3` (`score > 0.95` у `matchTitle`), `02/L-2` (`ProviderModels` у `models.ts`).
@@ -24,4 +39,4 @@
 - Оновити історичні згадки Grok і `.env`/SQLite-налаштувань у `AGENTS.md` та `docs/` окремим doc-комітом.
 
 ## Next Step
-- Перевірити `git diff` у робочому дереві, виконати коміт і збірку релізу `3.2.0` (`.\build.ps1`) за рішенням користувача.
+- Перевірити `git diff` / прогнати скан користувачем і за рішенням користувача закомітити правки.

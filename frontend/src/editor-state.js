@@ -111,3 +111,46 @@ export function cacheEditorValue(cache, filename, value) {
     cache[filename] = value;
     return cache;
 }
+
+export function nextEditorFilenameAfterRemoval(visibleBefore, visibleAfter, currentFilename) {
+    if (!currentFilename || !Array.isArray(visibleAfter) || visibleAfter.length === 0) return '';
+    if (visibleAfter.some(movie => movie.filename === currentFilename)) return currentFilename;
+    const remaining = new Set(visibleAfter.map(movie => movie.filename));
+    const beforeList = Array.isArray(visibleBefore) ? visibleBefore : [];
+    const oldIndex = beforeList.findIndex(movie => movie.filename === currentFilename);
+    if (oldIndex >= 0) {
+        for (let i = oldIndex + 1; i < beforeList.length; i++) {
+            if (remaining.has(beforeList[i].filename)) return beforeList[i].filename;
+        }
+        for (let i = oldIndex - 1; i >= 0; i--) {
+            if (remaining.has(beforeList[i].filename)) return beforeList[i].filename;
+        }
+    }
+    return visibleAfter[0].filename;
+}
+
+export function adjacentEditorFilename(visibleMovies, currentFilename, delta) {
+    if (!Array.isArray(visibleMovies) || visibleMovies.length === 0 || !delta) return '';
+    const index = visibleMovies.findIndex(movie => movie.filename === currentFilename);
+    if (index === -1) return delta > 0 ? visibleMovies[0].filename : visibleMovies[visibleMovies.length - 1].filename;
+    const nextIndex = index + (delta > 0 ? 1 : -1);
+    if (nextIndex < 0 || nextIndex >= visibleMovies.length) return '';
+    return visibleMovies[nextIndex].filename;
+}
+
+export function shouldHandleEditorArrowKey(event, { panelActive = false, batchOpen = false, dialogOpen = false } = {}) {
+    if (!event || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return false;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+    if (!panelActive || batchOpen || dialogOpen) return false;
+    const target = event.target;
+    const tag = String(target?.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return false;
+    return true;
+}
+
+export function editorRowActionKind(movie) {
+    if (!movie) return '';
+    if (movie.tmdb_id > 0 && movie.needs_review) return 'confirm';
+    if (!movie.tmdb_id) return 'variants';
+    return '';
+}

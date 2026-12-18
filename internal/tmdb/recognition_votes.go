@@ -135,6 +135,34 @@ func (r *fileRecognition) voteTiebreaker(finalists []*recognitionCandidate) (*re
 	return leader, "dominant_vote_count"
 }
 
+// dominantVotesForReview picks a statistically dominant finalist among
+// competing exact candidates of different years (when newest() would otherwise
+// pick a low-vote recent namesake). Callers keep NeedsReview=true.
+func (r *fileRecognition) dominantVotesForReview(finalists []*recognitionCandidate) *recognitionCandidate {
+	if len(finalists) < 2 {
+		return nil
+	}
+	kind := finalists[0].key.kind
+	var leader *recognitionCandidate
+	for _, p := range finalists {
+		if p.key.kind != kind || p.votes.state != "known" {
+			return nil
+		}
+		if leader == nil || p.votes.n > leader.votes.n {
+			leader = p
+		}
+	}
+	if leader == nil || (kind == MediaTypeMovie && leader.runtime > 0 && leader.runtime < 60) {
+		return nil
+	}
+	for _, p := range finalists {
+		if p != leader && !voteDominates(leader.votes, p.votes) {
+			return nil
+		}
+	}
+	return leader
+}
+
 func (r *fileRecognition) logUnverifiedCompetitor(leader, other *recognitionCandidate, reason string, outsideHypothesisBudget bool) {
 	utils.LoggerWithTrace(other.ctx).Debug("recognition_candidate_unverified",
 		"reason_code", reason, "tmdb_id", other.key.id, "media_type", other.key.kind,

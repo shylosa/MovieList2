@@ -232,6 +232,7 @@ dispatch:
 				logger.Info("grouped_tv_applied", "reason", groupDecision.reason, "reason_code", groupDecision.reason, "episode_count", groupDecision.episodeCount,
 					"title", utils.DiagnosticText(parsed.CleanTitle))
 			}
+			parsed.SingleVideoFile = !parsed.StrictTV && mainCount == 1
 			unit.parsed = parsed
 			unit.lookup = a.tmdbClient.NewFileRecognition(fileCtx, parsed, path)
 			info, unresolved, err := unit.lookup.Lookup()
@@ -381,9 +382,11 @@ func (a *App) applyManualGroupedTV(ctx context.Context, path string, parsed *tmd
 	inScanRoot := cfg != nil && cfg.RootForPath(cleanPath) != "" &&
 		strings.EqualFold(dir, filepath.Clean(cfg.RootForPath(cleanPath)))
 
+	singleVideoFile := inScanRoot
 	groupPaths := []string{cleanPath}
 	if !inScanRoot && dir != "" && dir != "." {
 		if mainVideos, err := scanner.NewScanner(cfg).MainVideosInDir(ctx, dir); err == nil && len(mainVideos) > 0 {
+			singleVideoFile = len(mainVideos) == 1
 			seen := false
 			groupPaths = make([]string, 0, len(mainVideos)+1)
 			for _, v := range mainVideos {
@@ -406,6 +409,7 @@ func (a *App) applyManualGroupedTV(ctx context.Context, path string, parsed *tmd
 		grouped = false
 	}
 	if !grouped {
+		parsed.SingleVideoFile = !parsed.StrictTV && singleVideoFile
 		return
 	}
 	parsed.MediaType = tmdb.MediaTypeTV

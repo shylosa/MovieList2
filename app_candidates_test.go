@@ -333,6 +333,7 @@ func TestDuplicateMovieIdentitiesNeedReview(t *testing.T) {
 		{Filename: "Show.S01E01.mkv", TmdbID: 200, MediaType: "tv"},
 		{Filename: "Show.S01E02.mkv", TmdbID: 200, MediaType: "tv"},
 		{Filename: "Manual.Copy.mkv", TmdbID: 100, MediaType: "movie", RecognitionSource: "manual_id"},
+		{Filename: "Confirmed.Copy.mkv", TmdbID: 100, MediaType: "movie", RecognitionSource: "manual_confirmed"},
 	}
 	patches := duplicateMovieIdentitiesForReview(movies)
 	if len(patches) != 2 {
@@ -1174,6 +1175,7 @@ func TestConfirmMovieReviewClearsFlagAndKeepsMetadata(t *testing.T) {
 	want := reviewTestMovie()
 	want.NeedsReview = false
 	want.ReviewReason = ""
+	want.RecognitionSource = "manual_confirmed"
 	stored.ID = 0 // rowid не є частиною review-контракту
 	if *stored != want {
 		t.Fatalf("stored record changed beyond review state:\n got %+v\nwant %+v", *stored, want)
@@ -1181,6 +1183,56 @@ func TestConfirmMovieReviewClearsFlagAndKeepsMetadata(t *testing.T) {
 	if stored.TmdbID != 12345 || stored.MediaType != "movie" || stored.TitleUA != "Зміна долі" ||
 		stored.Plot != "Два друга міняються тілами." || stored.PosterURL == "" || stored.VoteCount != 1200 {
 		t.Fatalf("metadata must stay untouched, got %+v", *stored)
+	}
+}
+
+func TestConfirmMovieReviewSurvivesDuplicateIdentityAudit(t *testing.T) {
+	app, db := newConfirmTestApp(t)
+	ctx := t.Context()
+	first := storage.Movie{
+		Filename:          "BloodShot.2020.mkv",
+		TmdbID:            338762,
+		TitleUA:           "Бладшот",
+		TitleEN:           "Bloodshot",
+		Year:              "2020",
+		MediaType:         "movie",
+		RecognitionSource: "tmdb",
+	}
+	second := storage.Movie{
+		Filename:          "Бладшот - Bloodshot.2020.mkv",
+		TmdbID:            338762,
+		TitleUA:           "Бладшот",
+		TitleEN:           "Bloodshot",
+		Year:              "2020",
+		MediaType:         "movie",
+		RecognitionSource: "tmdb",
+	}
+	seedReviewMovie(t, db, first)
+	seedReviewMovie(t, db, second)
+
+	if err := app.auditDuplicateMovieIdentities(ctx); err != nil {
+		t.Fatalf("initial auditDuplicateMovieIdentities: %v", err)
+	}
+	for _, filename := range []string{first.Filename, second.Filename} {
+		row, err := db.GetMovieByFilename(ctx, filename)
+		if err != nil || row == nil || !row.NeedsReview || row.ReviewReason != "duplicate_tmdb_id" {
+			t.Fatalf("expected %s flagged as duplicate_tmdb_id, got %+v (err=%v)", filename, row, err)
+		}
+		updated, err := app.ConfirmMovieReview(filename, 338762, "movie")
+		if err != nil || updated == nil || updated.NeedsReview || updated.RecognitionSource != "manual_confirmed" {
+			t.Fatalf("ConfirmMovieReview(%s) = (%+v, %v), want NeedsReview=false manual_confirmed", filename, updated, err)
+		}
+	}
+
+	// Simulate app restart: duplicate audit must not re-flag confirmed records.
+	if err := app.auditDuplicateMovieIdentities(ctx); err != nil {
+		t.Fatalf("restart auditDuplicateMovieIdentities: %v", err)
+	}
+	for _, filename := range []string{first.Filename, second.Filename} {
+		row, err := db.GetMovieByFilename(ctx, filename)
+		if err != nil || row == nil || row.NeedsReview || row.ReviewReason != "" || row.RecognitionSource != "manual_confirmed" {
+			t.Fatalf("confirmed %s re-flagged after restart audit: %+v (err=%v)", filename, row, err)
+		}
 	}
 }
 

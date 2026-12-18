@@ -461,7 +461,7 @@ const (
 )
 
 func (r *fileRecognition) yearClass(kind MediaType, year int) int {
-	if kind != MediaTypeMovie || r.targetYear <= 0 || year <= 0 {
+	if (kind == MediaTypeTV && r.parsed.StrictTV) || r.targetYear <= 0 || year <= 0 {
 		return yearUnknown
 	}
 	switch abs(r.targetYear - year) {
@@ -597,12 +597,16 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 	}
 	ambiguous := len(finalists) > 1
 	best := finalists[0]
-	statistical, newest := false, false
+	statistical, newest, dominantReview := false, false, false
 	statisticalRejection := ""
 	numericTitle := best.key.kind == MediaTypeMovie && r.targetYear == 0 && reOnlyDigits.MatchString(r.parsed.CleanTitle)
 	if ambiguous && !numericTitle && best.proof.class >= titleExact {
 		if leader, ok := r.newest(finalists); ok {
-			best, newest = leader, true
+			if dominant := r.dominantVotesForReview(finalists); dominant != nil {
+				best, dominantReview = dominant, true
+			} else {
+				best, newest = leader, true
+			}
 		} else if leader, reason := r.voteTiebreaker(finalists); leader != nil {
 			best, statistical = leader, true
 		} else {
@@ -673,14 +677,14 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 		}
 		r.logUnverifiedCompetitor(best, other, reason, fromHypothesis)
 	}
-	if blocking || ambiguous && statistical && !newest && reviewCompetitor {
+	if blocking || ambiguous && statistical && !newest && !dominantReview && reviewCompetitor {
 		if statistical || len(finalists) > 1 {
 			r.logVoteDecision(finalists, recognitionDecision{}, competitors, "unverified_competitor")
 		}
 		return recognitionDecision{}
 	}
 	weakEpisode := strings.HasPrefix(best.proof.source, "weak_episode_folder:")
-	if statistical && !newest && !numericTitle && best.proof.class >= titleExact && !reviewCompetitor {
+	if statistical && !newest && !dominantReview && !numericTitle && best.proof.class >= titleExact && !reviewCompetitor {
 		decision := recognitionDecision{winner: best, statistical: true}
 		if weakEpisode {
 			decision.review = "weak_episode_number"
@@ -728,7 +732,9 @@ func (r *fileRecognition) choose(outsideHypothesisBudget ...*recognitionCandidat
 		}
 		return recognitionDecision{winner: best, review: "ambiguous_exact"}
 	}
-	if newest {
+	if dominantReview {
+		r.logVoteDecision(finalists, recognitionDecision{winner: best, review: "ambiguous_exact"}, competitors, "dominant_vote_count_review")
+	} else if newest {
 		r.logVoteDecision(finalists, recognitionDecision{winner: best, review: "ambiguous_exact"}, competitors, "existing_newest_rule")
 	}
 	review := recognitionReview(best, r.targetYear, ambiguous)
@@ -751,7 +757,7 @@ func (r *fileRecognition) logCompetitor(candidate, competitor *recognitionCandid
 // movie from a different known release year is not an authoritative match for
 // the file's year and must not suppress valid matches or AI escalation.
 func (r *fileRecognition) authoritativeCountryBlock(denied *recognitionCandidate) bool {
-	if r.targetYear > 0 && denied.key.kind == MediaTypeMovie && denied.year > 0 && denied.year != r.targetYear {
+	if r.targetYear > 0 && denied.year > 0 && denied.year != r.targetYear {
 		return false
 	}
 	return true
@@ -857,7 +863,7 @@ func (r *fileRecognition) newest(candidates []*recognitionCandidate) (*recogniti
 }
 
 func recognitionReview(p *recognitionCandidate, targetYear int, ambiguous bool) string {
-	if p.key.kind == MediaTypeMovie && targetYear > 0 && p.year > 0 && abs(p.year-targetYear) == 2 {
+	if targetYear > 0 && p.year > 0 && abs(p.year-targetYear) == 2 {
 		return "year_conflict"
 	}
 	if ambiguous {

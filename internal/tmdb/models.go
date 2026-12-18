@@ -31,10 +31,11 @@ type ParsedFile struct {
 	ParentDir      string // назва батьківської папки
 	CleanTitle     string
 	Year           int // 0 якщо не знайдено
-	YearUncertain  bool
-	StrictTV       bool
-	ExplicitType   MediaType // явний вибір користувача для пошуку
-	UseParentTitle bool      // підтверджена групова ознака епізодного basename
+	YearUncertain   bool
+	StrictTV        bool
+	SingleVideoFile bool      // на диску лише один основний відеофайл (без TV-маркерів не шукати TV)
+	ExplicitType    MediaType // явний вибір користувача для пошуку
+	UseParentTitle  bool      // підтверджена групова ознака епізодного basename
 	MediaType      MediaType
 	TitleLang      TitleLanguage
 	IMDBID         string // IMDb ID (tt1234567) якщо знайдено

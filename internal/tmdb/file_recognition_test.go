@@ -97,15 +97,28 @@ func TestStage26DecisionBoundaries(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		year string
-		want int
+		countries string
+		year      string
+		want      int
 	}{
-		{"1999", countryRUPre2000}, {"2000", countryRU2000s}, {"2009", countryRU2000s}, {"2010", countryBlocked},
+		{`[{"iso_3166_1":" ru "},{"iso_3166_1":"RU"}]`, "1999", countryRUPre2000},
+		{`[{"iso_3166_1":" ru "},{"iso_3166_1":"RU"}]`, "2000", countryRU2000s},
+		{`[{"iso_3166_1":" ru "},{"iso_3166_1":"RU"}]`, "2009", countryRU2000s},
+		{`[{"iso_3166_1":" ru "},{"iso_3166_1":"RU"}]`, "2010", countryBlocked},
+		{`[{"iso_3166_1":" su "}]`, "1965", countrySU},
+		{`[{"iso_3166_1":"SU"}]`, "", countrySU},
+		{`[{"iso_3166_1":"SU"},{"iso_3166_1":"FR"}]`, "1965", countryNeutral},
+		{`[{"iso_3166_1":"SU"},{"iso_3166_1":"RU"}]`, "2015", countryBlocked},
+		{`[{"iso_3166_1":"SU"},{"iso_3166_1":"RU"}]`, "1995", countryRUPre2000},
 	} {
-		m := recognitionMetadata{ProductionCountries: []byte(`[{"iso_3166_1":" ru "},{"iso_3166_1":"RU"}]`)}
+		m := recognitionMetadata{ProductionCountries: []byte(tc.countries)}
 		if got := m.countryPolicy(tc.year); got != tc.want {
-			t.Errorf("year %s country policy %d, want %d", tc.year, got, tc.want)
+			t.Errorf("countries=%s year=%s country policy %d, want %d", tc.countries, tc.year, got, tc.want)
 		}
+	}
+	if !(countryNeutral < countrySU && countrySU < countryRUPre2000 && countryRUPre2000 < countryRU2000s && countryRU2000s < countryBlocked) {
+		t.Fatalf("unexpected country priority ordering: neutral=%d su=%d ruPre2000=%d ru2000s=%d blocked=%d",
+			countryNeutral, countrySU, countryRUPre2000, countryRU2000s, countryBlocked)
 	}
 }
 
@@ -342,4 +355,397 @@ func TestStage26RootAndSectionReuse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNonStrictTVYearAndSingleVideoFileGuard(t *testing.T) {
+	const tvSearchOfficeGirls = `{"results":[{"id":40480,"name":"Office Girls","original_name":"小資女孩向前衝","first_air_date":"2011-08-21","vote_count":10}]}`
+	const tvDetailsOfficeGirls = `{"id":40480,"name":"Office Girls","original_name":"小資女孩向前衝","first_air_date":"2011-08-21","overview":"Тайванський серіал.","production_countries":[{"iso_3166_1":"TW"},{"iso_3166_1":"US"}],"credits":{"cast":[]}}`
+
+	t.Run("non_strict_tv_rejects_incompatible_release_year", func(t *testing.T) {
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				return r2Response(200, r2Empty)
+			case "/3/search/tv":
+				return r2Response(200, tvSearchOfficeGirls)
+			case "/3/tv/40480":
+				return r2Response(200, tvDetailsOfficeGirls)
+			default:
+				t.Fatalf("unexpected endpoint %s", req.URL.Path)
+				return nil, nil
+			}
+		})
+		parsed := ParseFilename("Office Girls (1989).avi")
+		info, unresolved, err := c.RecognizeFromParsed(t.Context(), parsed, "Office Girls (1989).avi")
+		if err != nil || info != nil || unresolved != "" {
+			t.Fatalf("expected clean miss for 1989 vs 2011 TV, got info=%+v unresolved=%q err=%v", info, unresolved, err)
+		}
+	})
+
+	t.Run("non_strict_tv_accepts_matching_year_and_reviews_two_year_gap", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			tvYear     int
+			wantReview string
+		}{
+			{"exact_year", 2024, ""},
+			{"two_year_gap", 2026, "year_conflict"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Path {
+					case "/3/search/movie":
+						return r2Response(200, r2Empty)
+					case "/3/search/tv":
+						return r2Response(200, fmt.Sprintf(`{"results":[{"id":40480,"name":"Signal","original_name":"Signal","first_air_date":"%d-01-01"}]}`, tc.tvYear))
+					case "/3/tv/40480":
+						return r2Response(200, fmt.Sprintf(`{"id":40480,"name":"Сигнал","original_name":"Signal","first_air_date":"%d-01-01","overview":"Український опис серіалу.","credits":{"cast":[]}}`, tc.tvYear))
+					default:
+						t.Fatalf("unexpected endpoint %s", req.URL.Path)
+						return nil, nil
+					}
+				})
+				info, unresolved, err := c.RecognizeFromParsed(t.Context(), ParseFilename("Signal (2024).mkv"), "Signal (2024).mkv")
+				if err != nil || unresolved != "" || info == nil || info.TMDBID != 40480 || info.MediaType != MediaTypeTV ||
+					info.ReviewReason != tc.wantReview || info.NeedsReview != (tc.wantReview != "") {
+					t.Fatalf("got info=%+v unresolved=%q err=%v, want tv:40480 review=%q", info, unresolved, err, tc.wantReview)
+				}
+			})
+		}
+	})
+
+	t.Run("strict_tv_still_ignores_episode_year_mismatch", func(t *testing.T) {
+		c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/tv":
+				return r2Response(200, `{"results":[{"id":60625,"name":"Rick and Morty","original_name":"Rick and Morty","first_air_date":"2013-12-02"}]}`)
+			case "/3/tv/60625":
+				return r2Response(200, `{"id":60625,"name":"Рік та Морті","original_name":"Rick and Morty","first_air_date":"2013-12-02","overview":"Анімаційний серіал.","credits":{"cast":[]}}`)
+			default:
+				t.Fatalf("unexpected endpoint %s", req.URL.Path)
+				return nil, nil
+			}
+		})
+		parsed := ParseFilename("Rick and Morty S07E05 (2023).mkv")
+		parsed.SingleVideoFile = true
+		info, unresolved, err := c.RecognizeFromParsed(t.Context(), parsed, "Rick and Morty S07E05 (2023).mkv")
+		if err != nil || unresolved != "" || info == nil || info.TMDBID != 60625 || info.MediaType != MediaTypeTV || info.NeedsReview {
+			t.Fatalf("strict TV regressed: info=%+v unresolved=%q err=%v calls=%v", info, unresolved, err, *calls)
+		}
+	})
+
+	t.Run("single_video_file_skips_tv_fallback_in_deterministic_and_ai_propose", func(t *testing.T) {
+		tvCalls := 0
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/3/search/tv" {
+				tvCalls++
+				return r2Response(200, tvSearchOfficeGirls)
+			}
+			return r2Response(200, r2Empty)
+		})
+		parsed := ParseFilename("Office Girls.avi")
+		parsed.SingleVideoFile = true
+		lookup := c.NewFileRecognition(t.Context(), parsed, "Office Girls.avi")
+		info, unresolved, err := lookup.Lookup()
+		if err != nil || info != nil || unresolved != "" {
+			t.Fatalf("deterministic lookup = (%+v, %q, %v), want clean miss", info, unresolved, err)
+		}
+		aiInfo, hint, reason, err := lookup.VerifyHypothesis(t.Context(), "", "Office Girls", 0)
+		if err != nil || aiInfo != nil || hint.TMDBID != 0 || reason != "tmdb_no_match" {
+			t.Fatalf("AI propose = (%+v, %+v, %q, %v), want tmdb_no_match", aiInfo, hint, reason, err)
+		}
+		if tvCalls != 0 {
+			t.Fatalf("expected 0 /3/search/tv calls for single video file without TV markers, got %d", tvCalls)
+		}
+	})
+
+	t.Run("ai_propose_rejects_non_strict_tv_with_incompatible_release_year", func(t *testing.T) {
+		detailsCalls := 0
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				return r2Response(200, r2Empty)
+			case "/3/search/tv":
+				return r2Response(200, tvSearchOfficeGirls)
+			case "/3/tv/40480":
+				detailsCalls++
+				return r2Response(200, tvDetailsOfficeGirls)
+			default:
+				t.Fatalf("unexpected endpoint %s", req.URL.Path)
+				return nil, nil
+			}
+		})
+		parsed := ParseFilename("Office Girls (1989).avi")
+		lookup := c.NewFileRecognition(t.Context(), parsed, "Office Girls (1989).avi")
+		info, hint, reason, err := lookup.VerifyHypothesis(t.Context(), "", "Office Girls", 0)
+		if err != nil || info != nil || hint.TMDBID != 0 || reason != "tmdb_no_match" || detailsCalls != 0 {
+			t.Fatalf("AI propose search-year 1989 vs 2011 TV = (%+v, %+v, %q, %v) details=%d, want tmdb_no_match without Details GET", info, hint, reason, err, detailsCalls)
+		}
+
+		// When Search omits first_air_date, Details verification must still reject the mismatch.
+		c2, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				return r2Response(200, r2Empty)
+			case "/3/search/tv":
+				return r2Response(200, `{"results":[{"id":40480,"name":"Office Girls","original_name":"小資女孩向前衝"}]}`)
+			case "/3/tv/40480":
+				return r2Response(200, tvDetailsOfficeGirls)
+			default:
+				t.Fatalf("unexpected endpoint %s", req.URL.Path)
+				return nil, nil
+			}
+		})
+		lookup2 := c2.NewFileRecognition(t.Context(), parsed, "Office Girls (1989).avi")
+		info2, hint2, reason2, err2 := lookup2.VerifyHypothesis(t.Context(), "", "Office Girls", 0)
+		if err2 != nil || info2 != nil || hint2.TMDBID != 0 || reason2 != "filename_year_mismatch" {
+			t.Fatalf("AI propose details-year 1989 vs 2011 TV = (%+v, %+v, %q, %v), want filename_year_mismatch", info2, hint2, reason2, err2)
+		}
+	})
+
+	t.Run("single_video_file_preserves_weak_episode_folder_fallback", func(t *testing.T) {
+		var tvQueries []string
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				return r2Response(200, r2Empty)
+			case "/3/search/tv":
+				tvQueries = append(tvQueries, req.URL.Query().Get("query"))
+				if req.URL.Query().Get("query") == "Скарпетта" {
+					return r2Response(200, `{"results":[{"id":777,"name":"Скарпетта","original_name":"Scarpetta","first_air_date":"2026-03-01"}]}`)
+				}
+				return r2Response(200, r2Empty)
+			case "/3/tv/777":
+				return r2Response(200, `{"id":777,"name":"Скарпетта","original_name":"Scarpetta","first_air_date":"2026-03-01","overview":"Детективний серіал.","credits":{"cast":[]}}`)
+			default:
+				t.Fatalf("unexpected endpoint %s", req.URL.Path)
+				return nil, nil
+			}
+		})
+		path := filepath.FromSlash("D:/Media/Скарпетта/Скарпетта 8.WEB-DLRip.mkv")
+		parsed := ParseFilename(path)
+		parsed.SingleVideoFile = true
+		info, unresolved, err := c.RecognizeFromParsed(t.Context(), parsed, path)
+		if err != nil || unresolved != "" || info == nil || info.TMDBID != 777 || info.MediaType != MediaTypeTV ||
+			!info.NeedsReview || info.ReviewReason != "weak_episode_number" {
+			t.Fatalf("weak episode single file = (%+v, %q, %v), want tv:777 weak_episode_number", info, unresolved, err)
+		}
+		if len(tvQueries) != 1 || tvQueries[0] != "Скарпетта" {
+			t.Fatalf("expected only parent folder TV query, got %v", tvQueries)
+		}
+	})
+}
+
+func TestCyrillicNoYearReservesRuSlotAndRejectsWeakSUAgainstDominantModern(t *testing.T) {
+	t.Run("ru_fallback_verifies_dominant_modern_movie_and_demotes_SU", func(t *testing.T) {
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				if req.URL.Query().Get("language") == "ru-RU" {
+					return r2Response(200, `{"results":[
+						{"id":13972,"title":"Женщины","original_title":"The Women","release_date":"2008-09-12","vote_count":393},
+						{"id":77770,"title":"Женщины","original_title":"Женщины","release_date":"1965-03-07","vote_count":8}
+					]}`)
+				}
+				return r2Response(200, `{"results":[
+					{"id":77770,"title":"Женщины","original_title":"Женщины","release_date":"1965-03-07","vote_count":8},
+					{"id":534230,"title":"Женщины","original_title":"Женщины","release_date":"2016-01-01","vote_count":0},
+					{"id":552391,"title":"Женщины","original_title":"Женщины","release_date":"2018-01-01","vote_count":0}
+				]}`)
+			case "/3/movie/77770":
+				return r2Response(200, stage26Movie(77770, "Женщины", 1965, 106, `[{"iso_3166_1":"SU"}]`,
+					`,"vote_count":8,"alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}`))
+			case "/3/movie/534230":
+				return r2Response(200, stage26Movie(534230, "Женщины", 2016, 14, `[{"iso_3166_1":"RU"}]`,
+					`,"vote_count":0,"alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}`))
+			case "/3/movie/552391":
+				return r2Response(200, stage26Movie(552391, "Женщины", 2018, 61, `[{"iso_3166_1":"RU"}]`,
+					`,"vote_count":0,"alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}`))
+			case "/3/movie/13972":
+				return r2Response(200, `{"id":13972,"title":"Жінки","original_title":"The Women","release_date":"2008-09-12","runtime":114,"overview":"Український опис фільму.","production_countries":[{"iso_3166_1":"US"}],"vote_count":393,"alternative_titles":{"titles":[]},"translations":{"translations":[{"iso_639_1":"ru","iso_3166_1":"RU","data":{"title":"Женщины"}}]},"credits":{"cast":[]}}`)
+			default:
+				return r2Response(200, r2Empty)
+			}
+		})
+
+		file := "Женщины.mkv"
+		parsed := ParseFilename(file)
+		parsed.SingleVideoFile = true
+		lookup := c.NewFileRecognition(t.Context(), parsed, file)
+		info, unresolved, err := lookup.Lookup()
+		if err != nil || info != nil || unresolved != "" {
+			t.Fatalf("expected AI escalation, got info=%+v unresolved=%q err=%v", info, unresolved, err)
+		}
+
+		evidence := lookup.Evidence()
+		if len(evidence.Candidates) < 2 {
+			t.Fatalf("expected at least 2 AI candidates, got %+v", evidence.Candidates)
+		}
+		if evidence.Candidates[0].Identity != "movie:13972" || !evidence.Candidates[0].Verified {
+			t.Fatalf("expected verified movie:13972 first in AI evidence, got %+v", evidence.Candidates)
+		}
+
+		rejectedSU, _, suReason, err := lookup.VerifyHypothesis(t.Context(), "movie:77770", "", 0)
+		if err != nil || rejectedSU != nil || suReason != "b1_competitor_equal_or_stronger" {
+			t.Fatalf("AI selection of 1965 SU film must be rejected, got info=%+v reason=%q err=%v", rejectedSU, suReason, err)
+		}
+
+		selectedUS, _, selReason, err := lookup.VerifyHypothesis(t.Context(), "movie:13972", "", 0)
+		if err != nil || selectedUS == nil || selectedUS.TMDBID != 13972 || !selectedUS.NeedsReview || selReason != "ai_selected_ambiguous" {
+			t.Fatalf("AI selection of 2008 US film = (%+v, %q, %v), want movie:13972 ai_selected_ambiguous", selectedUS, selReason, err)
+		}
+	})
+
+	t.Run("plausible_ai_selection_rejects_weak_candidate_against_dominant_unverified_competitor", func(t *testing.T) {
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				return r2Response(200, `{"results":[
+					{"id":101,"title":"Shadow","original_title":"Shadow","release_date":"1970-01-01","vote_count":8},
+					{"id":102,"title":"Shadow","original_title":"Shadow","release_date":"1990-01-01","vote_count":5},
+					{"id":103,"title":"Shadow","original_title":"Shadow","release_date":"2001-01-01","vote_count":4},
+					{"id":104,"title":"Shadow","original_title":"Shadow","release_date":"2015-01-01","vote_count":500}
+				]}`)
+			case "/3/movie/101":
+				return r2Response(200, stage26Movie(101, "Shadow", 1970, 95, `[{"iso_3166_1":"US"}]`, `,"vote_count":8,"credits":{"cast":[]}`))
+			case "/3/movie/102":
+				return r2Response(200, stage26Movie(102, "Shadow", 1990, 95, `[{"iso_3166_1":"US"}]`, `,"vote_count":5,"credits":{"cast":[]}`))
+			case "/3/movie/103":
+				return r2Response(200, stage26Movie(103, "Shadow", 2001, 95, `[{"iso_3166_1":"US"}]`, `,"vote_count":4,"credits":{"cast":[]}`))
+			case "/3/movie/104":
+				return r2Response(200, stage26Movie(104, "Shadow", 2015, 110, `[{"iso_3166_1":"US"}]`, `,"vote_count":500,"credits":{"cast":[]}`))
+			default:
+				return r2Response(200, r2Empty)
+			}
+		})
+
+		file := "Shadow.mkv"
+		parsed := ParseFilename(file)
+		parsed.SingleVideoFile = true
+		lookup := c.NewFileRecognition(t.Context(), parsed, file)
+		// Verify 101..103 directly while leaving 104 (500 votes) unverified in the pool.
+		if err := lookup.search(MediaTypeMovie, titleQuery{"Shadow", "basename"}, 0); err != nil {
+			t.Fatalf("search failed: %v", err)
+		}
+		for _, id := range []int{101, 102, 103} {
+			cand := lookup.candidates[recognitionID{MediaTypeMovie, id}]
+			if err := lookup.verify(cand, ""); err != nil {
+				t.Fatalf("verify %d failed: %v", id, err)
+			}
+			cand.proof = lookup.candidateProof(cand)
+		}
+		if lookup.candidates[recognitionID{MediaTypeMovie, 104}].verified() {
+			t.Fatalf("expected movie:104 to remain unverified")
+		}
+
+		rejected, _, reason, err := lookup.VerifyHypothesis(t.Context(), "movie:101", "", 0)
+		if err != nil || rejected != nil || reason != "b1_competitor_equal_or_stronger" {
+			t.Fatalf("expected weak candidate rejected against dominant unverified 500-vote competitor, got info=%+v reason=%q err=%v", rejected, reason, err)
+		}
+	})
+
+	t.Run("neutral_movie_outranks_SU_when_no_year_and_no_blocked_competitor", func(t *testing.T) {
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				return r2Response(200, `{"results":[
+					{"id":77770,"title":"Женщины","original_title":"Женщины","release_date":"1965-03-07","vote_count":8},
+					{"id":13972,"title":"Женщины","original_title":"The Women","release_date":"2008-09-12","vote_count":393}
+				]}`)
+			case "/3/movie/77770":
+				return r2Response(200, stage26Movie(77770, "Женщины", 1965, 106, `[{"iso_3166_1":"SU"}]`,
+					`,"vote_count":8,"alternative_titles":{"titles":[]},"translations":{"translations":[]},"credits":{"cast":[]}`))
+			case "/3/movie/13972":
+				return r2Response(200, `{"id":13972,"title":"Жінки","original_title":"The Women","release_date":"2008-09-12","runtime":114,"overview":"Український опис фільму.","production_countries":[{"iso_3166_1":"US"}],"vote_count":393,"alternative_titles":{"titles":[]},"translations":{"translations":[{"iso_639_1":"ru","iso_3166_1":"RU","data":{"title":"Женщины"}}]},"credits":{"cast":[]}}`)
+			default:
+				return r2Response(200, r2Empty)
+			}
+		})
+
+		file := "Женщины.mkv"
+		parsed := ParseFilename(file)
+		parsed.SingleVideoFile = true
+		info, unresolved, err := c.RecognizeFromParsed(t.Context(), parsed, file)
+		if err != nil || unresolved != "" || info == nil || info.TMDBID != 13972 {
+			t.Fatalf("expected neutral US movie:13972 to outrank SU movie:77770, got info=%+v unresolved=%q err=%v", info, unresolved, err)
+		}
+	})
+}
+
+func TestDominantVotesBeatsNewestWithReview(t *testing.T) {
+	t.Run("sherlock_tv_dominant_votes_beats_newest_with_review", func(t *testing.T) {
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/tv":
+				return r2Response(200, `{"results":[
+					{"id":19885,"name":"Sherlock","original_name":"Sherlock","first_air_date":"2010-07-25","vote_count":6967},
+					{"id":224755,"name":"SHErlock","original_name":"女子推理社","first_air_date":"2023-04-20","vote_count":4}
+				]}`)
+			case "/3/tv/19885":
+				return r2Response(200, `{"id":19885,"name":"Шерлок","original_name":"Sherlock","first_air_date":"2010-07-25","overview":"Британський детективний серіал.","production_countries":[{"iso_3166_1":"GB"}],"vote_count":6967,"alternative_titles":{"results":[]},"translations":{"translations":[]},"credits":{"cast":[]}}`)
+			case "/3/tv/224755":
+				return r2Response(200, `{"id":224755,"name":"SHErlock","original_name":"女子推理社","first_air_date":"2023-04-20","overview":"Chinese variety show.","production_countries":[{"iso_3166_1":"CN"}],"vote_count":4,"alternative_titles":{"results":[{"title":"SHErlock"}]},"translations":{"translations":[]},"credits":{"cast":[]}}`)
+			default:
+				return r2Response(200, r2Empty)
+			}
+		})
+
+		path := filepath.FromSlash("D:/TestMovies/Sherlock_S01_04/Season 1/Sherlock.s01e01.avi")
+		info, unresolved, err := c.RecognizeFromParsed(t.Context(), ParseFilename(path), path)
+		if err != nil || unresolved != "" || info == nil || info.TMDBID != 19885 || info.MediaType != MediaTypeTV ||
+			!info.NeedsReview || info.ReviewReason != "ambiguous_exact" {
+			t.Fatalf("Sherlock recognition = (%+v, %q, %v), want tv:19885 ambiguous_exact with NeedsReview", info, unresolved, err)
+		}
+	})
+
+	t.Run("movie_no_year_dominant_votes_beats_newest_with_review", func(t *testing.T) {
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/movie":
+				return r2Response(200, `{"results":[
+					{"id":101,"title":"Signal","original_title":"Signal","release_date":"2010-05-01","vote_count":1500},
+					{"id":102,"title":"Signal","original_title":"Signal","release_date":"2024-05-01","vote_count":5}
+				]}`)
+			case "/3/movie/101":
+				return r2Response(200, stage26Movie(101, "Signal", 2010, 105, `[{"iso_3166_1":"US"}]`, `,"vote_count":1500,"credits":{"cast":[]}`))
+			case "/3/movie/102":
+				return r2Response(200, stage26Movie(102, "Signal", 2024, 92, `[{"iso_3166_1":"US"}]`, `,"vote_count":5,"credits":{"cast":[]}`))
+			default:
+				return r2Response(200, r2Empty)
+			}
+		})
+
+		parsed := ParseFilename("Signal.mkv")
+		parsed.SingleVideoFile = true
+		info, unresolved, err := c.RecognizeFromParsed(t.Context(), parsed, "Signal.mkv")
+		if err != nil || unresolved != "" || info == nil || info.TMDBID != 101 ||
+			!info.NeedsReview || info.ReviewReason != "ambiguous_exact" {
+			t.Fatalf("Signal movie recognition = (%+v, %q, %v), want movie:101 ambiguous_exact with NeedsReview", info, unresolved, err)
+		}
+	})
+
+	t.Run("tv_without_vote_dominance_keeps_newest_with_review", func(t *testing.T) {
+		c, _ := r2Fixture(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/tv":
+				return r2Response(200, `{"results":[
+					{"id":19885,"name":"Sherlock","original_name":"Sherlock","first_air_date":"2010-07-25","vote_count":200},
+					{"id":224755,"name":"Sherlock","original_name":"Sherlock","first_air_date":"2023-04-20","vote_count":80}
+				]}`)
+			case "/3/tv/19885":
+				return r2Response(200, `{"id":19885,"name":"Шерлок","original_name":"Sherlock","first_air_date":"2010-07-25","overview":"Опис 1.","production_countries":[{"iso_3166_1":"GB"}],"vote_count":200,"alternative_titles":{"results":[]},"translations":{"translations":[]},"credits":{"cast":[]}}`)
+			case "/3/tv/224755":
+				return r2Response(200, `{"id":224755,"name":"Шерлок","original_name":"Sherlock","first_air_date":"2023-04-20","overview":"Опис 2.","production_countries":[{"iso_3166_1":"US"}],"vote_count":80,"alternative_titles":{"results":[]},"translations":{"translations":[]},"credits":{"cast":[]}}`)
+			default:
+				return r2Response(200, r2Empty)
+			}
+		})
+
+		path := filepath.FromSlash("D:/TestMovies/Sherlock_S01_04/Season 1/Sherlock.s01e01.avi")
+		info, unresolved, err := c.RecognizeFromParsed(t.Context(), ParseFilename(path), path)
+		if err != nil || unresolved != "" || info == nil || info.TMDBID != 224755 ||
+			!info.NeedsReview || info.ReviewReason != "ambiguous_exact" {
+			t.Fatalf("non-dominant TV recognition = (%+v, %q, %v), want tv:224755 ambiguous_exact", info, unresolved, err)
+		}
+	})
 }

@@ -13,7 +13,7 @@ export function moveModel(current, name, offset) {
     return next;
 }
 
-export function createModelTables({api, document: doc = document}) {
+export function createModelTables({api, document: doc = document, onChanged}) {
     const host = doc.getElementById('models-content');
     const columns = {};
     let activeProvider = 'gemini';
@@ -172,6 +172,7 @@ export function createModelTables({api, document: doc = document}) {
                     await api.SetProviderModels(provider, next);
                     current = next;
                     statusMessage = 'Збережено';
+                    if (typeof onChanged === 'function') onChanged();
                 } catch (error) {
                     // current не змінюємо: UI залишається консистентним із фактичним станом.
                     statusMessage = `Не вдалося зберегти: ${error}`;

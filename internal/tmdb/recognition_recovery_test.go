@@ -759,3 +759,36 @@ func TestVerifyHypothesisUnverifiedProposalGuardrails(t *testing.T) {
 		})
 	}
 }
+
+func TestAIProposeGuardedReviewIgnoresWeakPartialMakingOfCompetitor(t *testing.T) {
+	const filename = "Scott.Pilgrim.Protiv.Vseh.2010.D.BDRip.x264.mkv"
+	const proposal = "Scott Pilgrim vs. the World"
+	c, calls := r2Fixture(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/3/search/movie":
+			if req.URL.Query().Get("query") == proposal {
+				return r2Response(200, `{"results":[
+					{"id":22538,"title":"Scott Pilgrim vs. the World","original_title":"Scott Pilgrim vs. the World","release_date":"2010-08-12","vote_count":9131},
+					{"id":597717,"title":"The Making of 'Scott Pilgrim vs. the World'","original_title":"The Making of 'Scott Pilgrim vs. the World'","release_date":"2010-11-09","vote_count":6}
+				]}`)
+			}
+			return r2Response(200, r2Empty)
+		case "/3/movie/22538":
+			return r2Response(200, stage26Movie(22538, proposal, 2010, 113, `[{"iso_3166_1":"US"},{"iso_3166_1":"GB"}]`,
+				`,"vote_count":9131,"alternative_titles":{"titles":[]},"translations":{"translations":[{"data":{"title":"Scott Pilgrim proti vsem"}}]},"credits":{"cast":[]}`))
+		default:
+			t.Fatalf("unexpected endpoint %s", req.URL.Path)
+			return nil, nil
+		}
+	})
+	lookup := c.NewFileRecognition(t.Context(), ParseFilename(filename), filename)
+	info, hint, reason, err := lookup.VerifyHypothesis(t.Context(), "", proposal, 2010)
+	if err != nil {
+		t.Fatalf("VerifyHypothesis error: %v, calls=%v", err, *calls)
+	}
+	if info == nil || info.TMDBID != 22538 || info.MediaType != MediaTypeMovie || !info.NeedsReview ||
+		info.ReviewReason != "filename_title_unverified" || hint.TMDBID != 0 || reason != "filename_title_unverified" {
+		t.Fatalf("got info=%+v hint=%+v reason=%q, want movie:22538 accepted with NeedsReview=true (filename_title_unverified); calls=%v",
+			info, hint, reason, *calls)
+	}
+}

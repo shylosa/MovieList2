@@ -247,4 +247,34 @@ function createFixture(apiOverrides = {}) {
     assert.match(css, /#config-highlight,\s*#config-content\s*\{[^}]*overflow:\s*auto;/);
 }
 
+// 9. invalidate() reloads clean editor after external UI changes (folders/models) without losing dirty edits.
+{
+    let loadCalls = 0;
+    let rawContent = '{\n  "excluded_folders": []\n}\n';
+    let rawRev = 'rev-1';
+    const f = createFixture({
+        GetSettingsRaw: async () => {
+            loadCalls++;
+            return {path: '/app/settings.json', content: rawContent, revision: rawRev};
+        },
+    });
+    await f.editor.load();
+    assert.equal(loadCalls, 1);
+
+    rawContent = '{\n  "excluded_folders": ["D:\\\\TestMovies\\\\Mark"]\n}\n';
+    rawRev = 'rev-2';
+    f.editor.invalidate();
+    await f.editor.load();
+    assert.equal(loadCalls, 2);
+    assert.match(f.input.value, /Mark/);
+
+    // Dirty edits are preserved even if invalidate() is called.
+    f.input.value = '{\n  "log_level": "debug"\n}\n';
+    f.input.dispatchEvent(new Event('input'));
+    f.editor.invalidate();
+    await f.editor.load();
+    assert.equal(loadCalls, 2);
+    assert.match(f.input.value, /"log_level": "debug"/);
+}
+
 console.log('settings.json editor tests passed');

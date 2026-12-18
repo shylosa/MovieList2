@@ -2844,3 +2844,94 @@ func TestChecklistLiveModelsCleanup(t *testing.T) {
 	}
 	t.Logf("verified persisted Models API selection=%v", persistedSettings.AIModels.Gemini)
 }
+
+func TestAutomaticScanAndManualFixSingleFileSkipTVFallback(t *testing.T) {
+	const tvSearchOfficeGirls = `{"results":[{"id":40480,"name":"Office Girls","original_name":"小資女孩向前衝","first_air_date":"2011-08-21","vote_count":10}]}`
+	const tvDetailsOfficeGirls = `{"id":40480,"name":"Office Girls","original_name":"小資女孩向前衝","first_air_date":"2011-08-21","overview":"Тайванський серіал.","credits":{"cast":[]}}`
+
+	t.Run("automatic_scan_skips_tv_for_single_root_and_single_subfolder_files", func(t *testing.T) {
+		a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unexpected AI call", http.StatusBadRequest)
+		})
+		a.aiClient = nil
+		root := t.TempDir()
+		a.cfg.MediaFolderPath = root
+		a.cfg.MediaSources = []string{root}
+		a.tmdbClient.SetMediaRoots(root, []string{root})
+		rootFile := filepath.Join(root, "Office Girls (1989).avi")
+		subDir := filepath.Join(root, "Office Girls")
+		subFile := filepath.Join(subDir, "Office Girls.avi")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{rootFile, subFile} {
+			if err := os.WriteFile(p, []byte("video"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		paths, folders, _, err := a.getDiskFiles(t.Context())
+		if err != nil || len(paths) != 2 {
+			t.Fatalf("getDiskFiles = (%v, %v), want 2 files", paths, err)
+		}
+		tvCalls := 0
+		a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/3/search/tv" {
+				tvCalls++
+				return fixtureResponse(tvSearchOfficeGirls)
+			}
+			return fixtureResponse(`{"results":[]}`)
+		}))
+		ctx := context.WithValue(t.Context(), scanFolderEvidenceKey{}, folders)
+		result := a.recognizeAutomaticScan(ctx, paths)
+		if result.tmdbAccepted != 0 || result.unresolved != 2 || tvCalls != 0 {
+			t.Fatalf("scan=%+v tvCalls=%d, want 0 accepted, 2 unresolved, 0 /search/tv calls", result, tvCalls)
+		}
+		for _, p := range paths {
+			row, err := a.db.GetMovieByFilename(t.Context(), a.getFileIdentifier(p))
+			if err != nil || row == nil || row.TmdbID != 0 || !row.NeedsReview {
+				t.Fatalf("file %s saved as %+v (err=%v), want unresolved placeholder", p, row, err)
+			}
+		}
+	})
+
+	t.Run("FixIndividual_skips_tv_for_single_file_auto_but_allows_explicit_tv", func(t *testing.T) {
+		a, _ := newRecognitionFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unexpected AI call", http.StatusBadRequest)
+		})
+		a.aiClient = nil
+		root := t.TempDir()
+		a.cfg.MediaFolderPath = root
+		a.cfg.MediaSources = []string{root}
+		a.tmdbClient.SetMediaRoots(root, []string{root})
+		a.eventEmitter = func(context.Context, string, ...any) {}
+		file := filepath.Join(root, "Office Girls.avi")
+		if err := os.WriteFile(file, []byte("video"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		id := a.getFileIdentifier(file)
+		if err := a.db.SaveMovie(t.Context(), buildUnresolvedMovie(id, file)); err != nil {
+			t.Fatal(err)
+		}
+		tvCalls := 0
+		a.tmdbClient.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/3/search/tv":
+				tvCalls++
+				return fixtureResponse(tvSearchOfficeGirls)
+			case "/3/tv/40480":
+				return fixtureResponse(tvDetailsOfficeGirls)
+			default:
+				return fixtureResponse(`{"results":[]}`)
+			}
+		}))
+
+		res := a.FixIndividual(FixRequest{Filename: id})
+		if res.Outcome != "unresolved" || tvCalls != 0 {
+			t.Fatalf("FixIndividual auto = %+v tvCalls=%d, want unresolved with 0 /search/tv calls", res, tvCalls)
+		}
+		resTV := a.FixIndividual(FixRequest{Filename: id, MediaType: "tv"})
+		if resTV.Outcome != "confirmed" || resTV.Movie == nil || resTV.Movie.TmdbID != 40480 || resTV.Movie.MediaType != "tv" || tvCalls == 0 {
+			t.Fatalf("FixIndividual explicit tv = %+v tvCalls=%d, want confirmed tv:40480", resTV, tvCalls)
+		}
+	})
+}

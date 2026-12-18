@@ -117,6 +117,7 @@ func (c *Client) loadTitleSection(ctx context.Context, key recognitionID, resour
 
 const (
 	countryNeutral = iota
+	countrySU
 	countryRUPre2000
 	countryRU2000s
 	countryBlocked
@@ -131,11 +132,19 @@ func (m recognitionMetadata) countryPolicy(yearText string) int {
 	if json.Unmarshal(m.ProductionCountries, &countries) != nil || len(countries) == 0 {
 		return countryNeutral
 	}
+	hasRU := false
 	for _, country := range countries {
 		code := strings.ToUpper(strings.TrimSpace(country.Code))
-		if code != "RU" {
+		switch code {
+		case "RU":
+			hasRU = true
+		case "SU":
+		default:
 			return countryNeutral
 		}
+	}
+	if !hasRU {
+		return countrySU
 	}
 	switch year := mustAtoi(yearText); {
 	case year <= 0 || year >= 2010:

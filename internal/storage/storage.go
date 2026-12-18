@@ -568,7 +568,10 @@ func (db *DB) SaveRepairedMovie(ctx context.Context, before, after Movie) error 
 // ConfirmMovieReview atomically clears the review flag of a recognized record.
 // The UPDATE is guarded by the expected identity, so a stale UI snapshot can
 // never confirm a record whose TMDB id or media type changed after rendering.
-// It also clears any hint left by an older writer; metadata stays as stored.
+// Confirming an automatically recognized record marks recognition_source as
+// "manual_confirmed" so startup duplicate audits do not re-flag it; explicit
+// manual/IMDb sources and metadata stay as stored.
+// It also clears any hint left by an older writer.
 // Re-confirming an already confirmed record is an idempotent success.
 func (db *DB) ConfirmMovieReview(ctx context.Context, filename string, expectedTmdbID int, expectedMediaType string) (*Movie, error) {
 	movie, _, err := db.ConfirmMovieReviewWithChange(ctx, filename, expectedTmdbID, expectedMediaType)
@@ -605,6 +608,11 @@ func (db *DB) ConfirmMovieReviewWithChange(ctx context.Context, filename string,
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE movies SET needs_review = 0,
 			review_reason = CASE WHEN needs_review = 1 THEN '' ELSE review_reason END,
+			recognition_source = CASE
+				WHEN needs_review = 1 AND COALESCE(recognition_source, '') NOT IN ('manual_id', 'manual_title', 'manual_confirmed', 'imdb')
+				THEN 'manual_confirmed'
+				ELSE recognition_source
+			END,
 			review_candidate = NULL
 		WHERE filename = ? AND tmdb_id = ? AND COALESCE(media_type, '') = ?`,
 		filename, expectedTmdbID, expectedMediaType); err != nil {
@@ -618,6 +626,11 @@ func (db *DB) ConfirmMovieReviewWithChange(ctx context.Context, filename string,
 	}
 	if changed {
 		current.NeedsReview, current.ReviewReason = false, ""
+		switch current.RecognitionSource {
+		case "manual_id", "manual_title", "manual_confirmed", "imdb":
+		default:
+			current.RecognitionSource = "manual_confirmed"
+		}
 	}
 	return current, changed, nil
 }

@@ -127,8 +127,8 @@ func (c *Client) SearchManualCandidates(ctx context.Context, title string, year 
 searchQueries:
 	for _, query := range queries {
 		queryNorms[normalizeForCompare(query)] = true
+		foundReliable := false
 		for _, language := range manualSearchLanguages(query) {
-			reliable := false
 			for _, kind := range types {
 				if manual != nil {
 					key := (searchKey{kind: kind, query: query, locale: language, year: queryYear}).index()
@@ -167,7 +167,7 @@ searchQueries:
 					if reason != "" {
 						continue
 					}
-					reliable = reliable || reliableManualCandidate(candidate, year)
+					foundReliable = foundReliable || reliableManualCandidate(candidate, year)
 					strength = max(strength, matchTitle(query, candidate.Title).class, matchTitle(query, candidate.OriginalTitle).class)
 					out = append(out, candidate)
 				}
@@ -175,9 +175,12 @@ searchQueries:
 					manual.next, manual.strength = searchKey{kind: kind, query: query, locale: language, year: queryYear}, strength
 				}
 			}
-			if reliable {
+			if foundReliable {
 				if manual != nil {
 					manual.reliable = true
+				}
+				if shouldContinueManualRussianLocale(query, language, year, out) {
+					continue
 				}
 				stopReason = "exact_match"
 				break searchQueries
@@ -194,6 +197,25 @@ func manualSearchLanguages(title string) []string {
 		return []string{"uk-UA", "ru-RU", "en-US"}
 	}
 	return []string{"en-US"}
+}
+
+func shouldContinueManualRussianLocale(query, language string, year int, out []TMDBCandidate) bool {
+	if language != "uk-UA" || year > 0 {
+		return false
+	}
+	switch utils.LocalizationLanguage(query) {
+	case utils.LanguageRussian:
+		return true
+	case utils.LanguageAmbiguousCyrillic:
+		for _, cand := range out {
+			if reliableManualCandidate(cand, year) && cand.votes.state == "known" && cand.votes.n >= minDominantVoteCount {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func logManualRow(ctx context.Context, kind MediaType, id int, candidate TMDBCandidate, queries map[string]bool, reason string) {

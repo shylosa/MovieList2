@@ -1731,7 +1731,7 @@ func duplicateMovieIdentitiesForReview(movies []storage.Movie) []storage.Movie {
 		for _, index := range indexes {
 			movie := movies[index]
 			switch movie.RecognitionSource {
-			case "manual_id", "manual_title", "imdb":
+			case "manual_id", "manual_title", "manual_confirmed", "imdb":
 				continue
 			}
 			if movie.NeedsReview && movie.ReviewReason != "" {

@@ -117,6 +117,7 @@ func (r *fileRecognition) reviewOptions() []*recognitionCandidate {
 	slices.SortStableFunc(options, func(a, b *recognitionCandidate) int {
 		return cmp.Or(cmp.Compare(max(b.proof.class, b.direct.class), max(a.proof.class, a.direct.class)),
 			cmp.Compare(r.yearClass(a.key.kind, cmp.Or(a.year, a.searchYear)), r.yearClass(b.key.kind, cmp.Or(b.year, b.searchYear))),
+			cmp.Compare(a.country, b.country),
 			compareVotesDesc(a.votes, b.votes))
 	})
 	return options
@@ -200,7 +201,7 @@ func (r *fileRecognition) VerifyHypothesis(ctx context.Context, selection, title
 	}
 
 	kinds := []MediaType{r.kind}
-	if !r.parsed.StrictTV && r.parsed.ExplicitType == "" {
+	if !r.parsed.StrictTV && r.parsed.ExplicitType == "" && !(r.kind == MediaTypeMovie && r.parsed.SingleVideoFile) {
 		other := MediaTypeTV
 		if r.kind == MediaTypeTV {
 			other = MediaTypeMovie
@@ -617,10 +618,11 @@ func (r *fileRecognition) rankHypothesis(key searchKey, page []*recognitionCandi
 				"vote_count", votes, "vote_count_state", cmp.Or(p.candidate.votes.state, "missing"), "vote_source", cmp.Or(p.candidate.voteSource, "none"))
 		}
 	}
+	competing := len(proposed) + len(outside)
 	logger.Debug("ai_hypothesis_ranked", "media_type", key.kind, "query_year", key.year,
-		"unique_candidates", len(seen), "compatible_candidates", len(compatible), "verification_candidates", candidateIDs(proposed),
+		"unique_candidates", len(seen), "compatible_candidates", competing, "verification_candidates", candidateIDs(proposed),
 		"details_budget_remaining", remaining, "equivalent_outside_budget", overflow, "outside_budget_candidates", candidateIDs(outside))
-	return proposed, outside, overflow, len(compatible)
+	return proposed, outside, overflow, competing
 }
 
 // canAcceptUnverifiedProposal permits guarded NeedsReview acceptance when AI
@@ -675,15 +677,20 @@ func (r *fileRecognition) plausibleAISelection(p *recognitionCandidate) bool {
 			switch {
 			case r.featureOutranksShort(other, p) || r.compare(other, p, true) > 0 || blockedVeto:
 				contradicted, reason = true, "stronger_verified_competitor"
+			case other.country != countryBlocked && r.compare(other, p, true) == 0 && voteDominates(other.votes, p.votes):
+				contradicted, reason = true, "dominant_verified_competitor"
 			case r.compare(other, p, true) == 0 ||
 				(other.country == countryBlocked && r.targetYear == 0 && !r.featureOutranksShort(p, other) && r.compare(other, p, false) >= 0):
 				equivalent, reason = true, "equivalent_verified_competitor"
 			}
 		} else if !other.verified() && other.eligible && other.direct.class >= p.proof.class &&
 			r.yearClass(other.key.kind, other.searchYear) != yearIncompatible {
-			if other.direct.class > p.proof.class {
+			switch {
+			case other.direct.class > p.proof.class:
 				contradicted, reason = true, "stronger_unverified_competitor"
-			} else {
+			case r.yearClass(other.key.kind, other.searchYear) <= r.movieYear(p) && voteDominates(other.votes, p.votes):
+				contradicted, reason = true, "dominant_unverified_competitor"
+			default:
 				equivalent, reason = true, "equivalent_unverified_competitor"
 			}
 		}

@@ -10,7 +10,7 @@ import './startup-notice.test.mjs';
 import './individual-fix.test.mjs';
 import './editor-variants.test.mjs';
 import { metadataValues, matchesCollectionSearch } from './metadata.js';
-import { applyMetadataRepair, shouldKeepEditorInspector } from './editor-state.js';
+import { applyMetadataRepair, shouldKeepEditorInspector, nextEditorFilenameAfterRemoval, adjacentEditorFilename, shouldHandleEditorArrowKey, editorRowActionKind } from './editor-state.js';
 
 assert.deepStrictEqual(metadataValues('Драма'), ['Драма']);
 assert.deepStrictEqual(metadataValues('Драма, Фантастика · Трилер'), ['Драма', 'Фантастика', 'Трилер']);
@@ -111,4 +111,38 @@ assert.deepStrictEqual(fixPayload(selection, batchHints, batchTypes), [
     {filename: 'A.mkv', hint: 'IMDb tt1234567', media_type: 'movie'},
     {filename: 'C.mkv', hint: 'Інша назва', media_type: 'tv'},
 ]);
+
+// Inspector conveyor auto-advance after confirming a movie out of the review filter.
+const reviewQueue = [{filename: '1.mkv'}, {filename: '2.mkv'}, {filename: '3.mkv'}];
+assert.strictEqual(nextEditorFilenameAfterRemoval(reviewQueue, [{filename: '2.mkv'}, {filename: '3.mkv'}], '1.mkv'), '2.mkv');
+assert.strictEqual(nextEditorFilenameAfterRemoval(reviewQueue, [{filename: '1.mkv'}, {filename: '3.mkv'}], '2.mkv'), '3.mkv');
+assert.strictEqual(nextEditorFilenameAfterRemoval(reviewQueue, [{filename: '1.mkv'}, {filename: '2.mkv'}], '3.mkv'), '2.mkv');
+assert.strictEqual(nextEditorFilenameAfterRemoval(reviewQueue, [], '1.mkv'), '');
+assert.strictEqual(nextEditorFilenameAfterRemoval(reviewQueue, reviewQueue, '2.mkv'), '2.mkv');
+
+// Inspector/keyboard prev & next navigation.
+assert.strictEqual(adjacentEditorFilename(reviewQueue, '', 1), '1.mkv');
+assert.strictEqual(adjacentEditorFilename(reviewQueue, '', -1), '3.mkv');
+assert.strictEqual(adjacentEditorFilename(reviewQueue, '1.mkv', -1), '');
+assert.strictEqual(adjacentEditorFilename(reviewQueue, '1.mkv', 1), '2.mkv');
+assert.strictEqual(adjacentEditorFilename(reviewQueue, '2.mkv', -1), '1.mkv');
+assert.strictEqual(adjacentEditorFilename(reviewQueue, '3.mkv', 1), '');
+assert.strictEqual(adjacentEditorFilename([], '1.mkv', 1), '');
+
+// Arrow key guard ignores inputs/selects/modifiers/modals and only fires in active editor.
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'ArrowDown', target: {tagName: 'DIV'}}, {panelActive: true}), true);
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'ArrowUp', target: {tagName: 'BUTTON'}}, {panelActive: true}), true);
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'ArrowDown', target: {tagName: 'INPUT'}}, {panelActive: true}), false);
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'ArrowDown', target: {tagName: 'SELECT'}}, {panelActive: true}), false);
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'ArrowDown', target: {tagName: 'TEXTAREA'}}, {panelActive: true}), false);
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'ArrowDown', altKey: true, target: {tagName: 'DIV'}}, {panelActive: true}), false);
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'ArrowDown', target: {tagName: 'DIV'}}, {panelActive: false}), false);
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'ArrowDown', target: {tagName: 'DIV'}}, {panelActive: true, batchOpen: true}), false);
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'ArrowDown', target: {tagName: 'DIV'}}, {panelActive: true, dialogOpen: true}), false);
+assert.strictEqual(shouldHandleEditorArrowKey({key: 'Enter', target: {tagName: 'DIV'}}, {panelActive: true}), false);
+assert.strictEqual(editorRowActionKind({tmdb_id: 22538, needs_review: true}), 'confirm');
+assert.strictEqual(editorRowActionKind({tmdb_id: 0, needs_review: true}), 'variants');
+assert.strictEqual(editorRowActionKind({tmdb_id: 0, needs_review: false}), 'variants');
+assert.strictEqual(editorRowActionKind({tmdb_id: 22538, needs_review: false}), '');
+assert.strictEqual(editorRowActionKind(null), '');
 console.log('frontend state tests passed');

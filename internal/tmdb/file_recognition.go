@@ -286,7 +286,11 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 				return decision, err
 			}
 			filtered := r.kind == MediaTypeMovie && r.targetYear > 0
-			if err := r.verifyCandidates(titleExact, recognitionCandidateLimit, filtered); err != nil {
+			exactLimit := recognitionCandidateLimit
+			if !filtered && len(r.ukSearches) > 0 {
+				exactLimit--
+			}
+			if err := r.verifyCandidates(titleExact, exactLimit, filtered); err != nil {
 				return decision, err
 			}
 			// An exact alias can settle a filtered Cyrillic search immediately.
@@ -340,7 +344,7 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 	// Leave one slot for a new exact ID from the last eligible search. Weak
 	// IDs never consume the entire budget before these reserves can run.
 	limit := recognitionCandidateLimit
-	if len(r.ukSearches) > 0 || (!r.parsed.StrictTV && normalizeForCompare(base) != "") {
+	if len(r.ukSearches) > 0 || (r.allowOtherTypeFallback(base, parent) && normalizeForCompare(base) != "") {
 		limit--
 	}
 	if err := r.verifyCandidates(titleNone, limit, false); err != nil {
@@ -351,15 +355,18 @@ func (r *fileRecognition) recognize() (recognitionDecision, error) {
 		return decision, nil
 	}
 
-	if !r.parsed.StrictTV && r.parsed.ExplicitType == "" && normalizeForCompare(base) != "" && !r.hasVerifiedExact(r.kind) {
-		other := MediaTypeTV
-		if r.kind == MediaTypeTV {
-			other = MediaTypeMovie
+	if r.allowOtherTypeFallback(base, parent) && normalizeForCompare(base) != "" && !r.hasVerifiedExact(r.kind) {
+		weakEpisode := r.isWeakSingleEpisode(base, parent)
+		if !(r.kind == MediaTypeMovie && r.parsed.SingleVideoFile && weakEpisode) {
+			other := MediaTypeTV
+			if r.kind == MediaTypeTV {
+				other = MediaTypeMovie
+			}
+			if err := r.search(other, titleQuery{query, source}, 0); err != nil {
+				return decision, err
+			}
 		}
-		if err := r.search(other, titleQuery{query, source}, 0); err != nil {
-			return decision, err
-		}
-		if r.isWeakSingleEpisode(base, parent) {
+		if weakEpisode {
 			if err := r.search(MediaTypeTV, titleQuery{parent, "weak_episode_folder"}, 0); err != nil {
 				return decision, err
 			}
@@ -476,7 +483,7 @@ func (r *fileRecognition) readSearch(key searchKey) error {
 		cand.mergeVote(row.VoteCount, "search", searchCtx)
 		cand.direct = r.prove(cand, cand.observed, false)
 		logSearchCandidate(searchCtx, key, cand, titles, year, row.VoteCount)
-		plausibleYear := key.kind == MediaTypeTV || r.targetYear == 0 || year == 0 || abs(year-r.targetYear) <= 2
+		plausibleYear := (key.kind == MediaTypeTV && r.parsed.StrictTV) || r.targetYear == 0 || year == 0 || abs(year-r.targetYear) <= 2
 		if plausibleYear {
 			eligible++
 		}
@@ -586,6 +593,16 @@ func (r *fileRecognition) localeFallback() (searchKey, bool) {
 		}
 	}
 	return best, bestClass >= 0
+}
+
+func (r *fileRecognition) allowOtherTypeFallback(base, parent string) bool {
+	if r.parsed.StrictTV || r.parsed.ExplicitType != "" {
+		return false
+	}
+	if r.kind == MediaTypeMovie && r.parsed.SingleVideoFile {
+		return r.isWeakSingleEpisode(base, parent)
+	}
+	return true
 }
 
 func (r *fileRecognition) isWeakSingleEpisode(base, parent string) bool {

@@ -39,7 +39,7 @@ func (r *fileRecognition) recognizeDualTitle(first, second string) (recognitionD
 	if decision.unresolved != "" || (decision.winner != nil && decision.review == "") {
 		return decision, nil
 	}
-	if !r.parsed.StrictTV && r.parsed.ExplicitType == "" && !r.hasVerifiedExact(r.kind) {
+	if r.allowOtherTypeFallback("", "") && !r.hasVerifiedExact(r.kind) {
 		other := MediaTypeTV
 		if r.kind == MediaTypeTV {
 			other = MediaTypeMovie

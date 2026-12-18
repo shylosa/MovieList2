@@ -1,4 +1,4 @@
-export function createFolderTables({doc = document, api}) {
+export function createFolderTables({doc = document, api, onChanged}) {
     const status = doc.getElementById('folders-status');
     let state = {folders: [], excluded: []};
     let working = false;
@@ -38,7 +38,7 @@ export function createFolderTables({doc = document, api}) {
     async function change(action) {
         if (working || scanning) return;
         working = true; updateDisabled(); status.textContent = '';
-        try { await action(); await load(); }
+        try { await action(); await load(); if (typeof onChanged === 'function') onChanged(); }
         catch (error) { status.textContent = String(error); }
         finally { working = false; updateDisabled(); }
     }

@@ -3,7 +3,6 @@ package tmdb
 import (
 	"fmt"
 	"net/http"
-	"slices"
 	"testing"
 )
 
@@ -309,7 +308,7 @@ func TestBlockedCountryCompetitorSurgicalFixes(t *testing.T) {
 			t.Fatalf("expected unresolved=\"\" for AI/ambiguity handling, got info=%+v unresolved=%q", info, unresolved)
 		}
 
-		// Evidence passed to AI must include valid non-RU / pre-1992 options and exclude the RU film.
+		// Evidence passed to AI must put the neutral US candidate ahead of SU and exclude the RU film.
 		evidence := lookup.Evidence()
 		var candidateIDs []string
 		for _, opt := range evidence.Candidates {
@@ -318,14 +317,19 @@ func TestBlockedCountryCompetitorSurgicalFixes(t *testing.T) {
 				t.Fatalf("blocked RU candidate leaked into AI evidence: %+v", evidence.Candidates)
 			}
 		}
-		if !slices.Contains(candidateIDs, "movie:65101") || !slices.Contains(candidateIDs, "movie:13523") {
-			t.Fatalf("expected non-RU / pre-1992 candidates in AI evidence, got %v", candidateIDs)
+		if len(candidateIDs) < 2 || candidateIDs[0] != "movie:13523" || candidateIDs[1] != "movie:65101" {
+			t.Fatalf("expected US candidate before SU in AI evidence, got %v", candidateIDs)
 		}
 
-		// AI selecting the 1966 SU candidate succeeds with review, while selecting or proposing the 2021 RU film is still rejected.
-		selected, _, selReason, err := lookup.VerifyHypothesis(t.Context(), "movie:65101", "", 0)
-		if err != nil || selected == nil || selected.TMDBID != su1966ID || !selected.NeedsReview {
-			t.Fatalf("AI selection of pre-1992 SU candidate failed: info=%+v reason=%q err=%v", selected, selReason, err)
+		// AI selecting the weaker 1966 SU candidate against the stronger 2008 US candidate must be rejected,
+		// while selecting the 2008 US candidate succeeds with review and selecting the 2021 RU film stays blocked.
+		rejectedSU, _, suReason, err := lookup.VerifyHypothesis(t.Context(), "movie:65101", "", 0)
+		if err != nil || rejectedSU != nil || suReason != "b1_competitor_equal_or_stronger" {
+			t.Fatalf("AI selection of weaker SU candidate must be rejected: info=%+v reason=%q err=%v", rejectedSU, suReason, err)
+		}
+		selectedUS, _, selReason, err := lookup.VerifyHypothesis(t.Context(), "movie:13523", "", 0)
+		if err != nil || selectedUS == nil || selectedUS.TMDBID != us2008ID || !selectedUS.NeedsReview {
+			t.Fatalf("AI selection of stronger US candidate failed: info=%+v reason=%q err=%v", selectedUS, selReason, err)
 		}
 		rejectedRU, _, ruReason, err := lookup.VerifyHypothesis(t.Context(), "movie:910201", "", 0)
 		if err != nil || rejectedRU != nil || ruReason != AutomaticCountryRejection {

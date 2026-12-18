@@ -235,5 +235,11 @@ export function createSettingsJsonEditor({
         input.addEventListener('scroll', syncScroll);
     }
 
-    return {load, save};
+    function invalidate() {
+        if (loaded && !loading && !saving && input.value === savedContent) {
+            loaded = false;
+        }
+    }
+
+    return {load, save, invalidate};
 }
